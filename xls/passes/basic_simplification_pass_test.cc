@@ -58,6 +58,52 @@ class BasicSimplificationPassTest : public IrTestBase {
   }
 };
 
+TEST_F(BasicSimplificationPassTest, EqAndSubset) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue selected = fb.Param("selected", p->GetBitsType(8));
+  BValue ready = fb.Param("ready", p->GetBitsType(8));
+  fb.Eq(fb.And(ready, selected), selected);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  ScopedVerifyEquivalence sve(f);
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(),
+              m::Eq(m::And(m::Param("selected"), m::Not(m::Param("ready"))),
+                    m::Literal(0)));
+}
+
+TEST_F(BasicSimplificationPassTest, NeAndSubsetCommutedNary) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(8));
+  BValue y = fb.Param("y", p->GetBitsType(8));
+  BValue z = fb.Param("z", p->GetBitsType(8));
+  fb.Ne(y, fb.And({x, y, z}));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  ScopedVerifyEquivalence sve(f);
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+  EXPECT_THAT(
+      f->return_value(),
+      m::Ne(m::And(m::Param("y"), m::Not(m::And(m::Param("x"), m::Param("z")))),
+            m::Literal(0)));
+}
+
+TEST_F(BasicSimplificationPassTest, EqAndNonOperand) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(8));
+  BValue y = fb.Param("y", p->GetBitsType(8));
+  BValue z = fb.Param("z", p->GetBitsType(8));
+  fb.Eq(fb.And(x, y), z);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  EXPECT_THAT(Run(p.get()), IsOkAndHolds(false));
+  EXPECT_THAT(f->return_value(),
+              m::Eq(m::And(m::Param("x"), m::Param("y")), m::Param("z")));
+}
+
 TEST_F(BasicSimplificationPassTest, DoubleNeg) {
   auto p = CreatePackage();
   XLS_ASSERT_OK_AND_ASSIGN(Function * f, ParseFunction(R"(

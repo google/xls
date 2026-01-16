@@ -158,6 +158,43 @@ absl::StatusOr<std::optional<Node*>> TryMatchEqNeSelectOfOperands(Node* n) {
   return selector->op() == Op::kEq ? sel->on_false : sel->on_true;
 }
 
+// Rewrites (x & mask) == x as (x & ~mask) == 0, and likewise for !=.
+// For an n-ary AND, mask is the conjunction of the other operands.
+absl::StatusOr<bool> TryRewriteAndSubset(Node* comparison) {
+  for (int64_t i : {0, 1}) {
+    Node* conjunction = comparison->operand(i);
+    Node* subset = comparison->operand(1 - i);
+    if (conjunction->op() != Op::kAnd || !conjunction->HasOperand(subset)) {
+      continue;
+    }
+
+    std::vector<Node*> others;
+    for (Node* operand : conjunction->operands()) {
+      if (operand != subset) {
+        others.push_back(operand);
+      }
+    }
+    if (others.empty()) {
+      // Duplicate and unary AND operands are simplified separately.
+      return false;
+    }
+    FunctionBase* f = comparison->function_base();
+    XLS_ASSIGN_OR_RETURN(Node * mask, NaryAndIfNeeded(f, others, /*name=*/"",
+                                                      comparison->loc()));
+    XLS_ASSIGN_OR_RETURN(Node * inverted,
+                         f->MakeNode<UnOp>(comparison->loc(), mask, Op::kNot));
+    XLS_ASSIGN_OR_RETURN(
+        Node * missing,
+        f->MakeNode<NaryOp>(comparison->loc(),
+                            std::vector<Node*>{subset, inverted}, Op::kAnd));
+    XLS_ASSIGN_OR_RETURN(Node * replacement,
+                         CompareLiteral(missing, 0, comparison->op()));
+    XLS_RETURN_IF_ERROR(comparison->ReplaceUsesWith(replacement));
+    return true;
+  }
+  return false;
+}
+
 // MatchPatterns matches simple tree patterns to find opportunities
 // for simplification.
 //
@@ -801,6 +838,10 @@ absl::StatusOr<bool> MatchPatterns(Node* n) {
     XLS_RETURN_IF_ERROR(
         n->ReplaceUsesWithNew<Literal>(Value(UBits(0, 1))).status());
     return true;
+  }
+
+  if (n->OpIn({Op::kEq, Op::kNe})) {
+    return TryRewriteAndSubset(n);
   }
 
   return false;
