@@ -142,6 +142,8 @@ TEST_P(ChannelQueueTestBase, IotaGenerator) {
   XLS_ASSERT_OK(queue->AttachGenerator(
       [&]() -> std::optional<Value> { return Value(UBits(counter++, 32)); }));
 
+  EXPECT_THAT(queue->Peek(), Optional(Value(UBits(42, 32))));
+  EXPECT_THAT(queue->Peek(), Optional(Value(UBits(42, 32))));
   EXPECT_THAT(queue->Read(), Optional(Value(UBits(42, 32))));
   EXPECT_THAT(queue->Read(), Optional(Value(UBits(43, 32))));
   EXPECT_THAT(queue->Read(), Optional(Value(UBits(44, 32))));
