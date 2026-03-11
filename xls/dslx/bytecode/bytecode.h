@@ -132,6 +132,10 @@ class Bytecode {
     kNegate,
     // Performs a bitwise OR of the top two values on the stack.
     kOr,
+    // Pops a default value, channel, and token (TOS0 through TOS2).
+    // Pushes (token, value, valid) without consuming a channel value or blocking.
+    // If the channel is empty, returns the default value and valid=false.
+    kPeek,
     // Pops the value at TOS0.
     kPop,
     // Creates an array of values [TOS1, TOS0).
@@ -396,6 +400,7 @@ class Bytecode {
   static Bytecode MakeLoad(Span span, SlotIndex slot_index);
   static Bytecode MakeLogicalOr(Span span);
   static Bytecode MakeMatchArm(Span span, MatchArmItem item);
+  static Bytecode MakePeek(Span span, ChannelData channel_data);
   static Bytecode MakePop(Span span);
   static Bytecode MakeRecv(Span span, ChannelData channel_data);
   static Bytecode MakeRecvNonBlocking(Span span, ChannelData channel_data);

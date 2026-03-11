@@ -1831,6 +1831,16 @@ proc P {
       TypecheckFails(HasTypeMismatch("chan<u32>[2] in", "chan<Any> in")));
 }
 
+TEST(TypecheckV2BuiltinTest, PeekOutsideProc) {
+  EXPECT_THAT(
+      R"(
+fn f(c: chan<u8> in) -> () {
+  peek(token(), c, u8:0);
+}
+)",
+      TypecheckFails(HasSubstr("Cannot call `peek` outside a `proc`")));
+}
+
 TEST(TypecheckV2BuiltinTest, RecvOutsideProc) {
   EXPECT_THAT(
       R"(

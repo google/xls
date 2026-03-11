@@ -1684,6 +1684,7 @@ class PopulateInferenceTableVisitor : public PopulateTableVisitor,
   bool ProcOnlyFunction(const Expr* callee) {
     static const absl::flat_hash_set<std::string> kShouldBeInProc = {
         "join",
+        "peek",
         "recv",
         "recv_if",
         "send",
