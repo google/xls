@@ -191,6 +191,23 @@ TEST_F(ScheduleGraphTest, SynchronousGraphMultipleProcsWithMultipleStateReads) {
   EXPECT_FALSE(graph.GetScheduleNode(send_a.node()).is_live_out);
 }
 
+TEST_F(ScheduleGraphTest, SynchronousGraphRejectsPeek) {
+  auto p = CreatePackage();
+  TokenlessProcBuilder pb(NewStyleProc(), TestName(), "tkn", p.get());
+  BReceiveChannel in = pb.AddInputChannel("in", p->GetBitsType(32));
+  pb.Peek(in);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build({}));
+  XLS_ASSERT_OK(p->SetTop(proc));
+  XLS_ASSERT_OK_AND_ASSIGN(ProcElaboration elab,
+                           ProcElaboration::Elaborate(proc));
+
+  EXPECT_THAT(
+      ScheduleGraph::CreateSynchronousGraph(p.get(), /*loopback_channels=*/{},
+                                            elab, /*dead_after_synthesis=*/{}),
+      StatusIs(absl::StatusCode::kUnimplemented,
+               HasSubstr("Peeks are not supported in synchronous scheduling")));
+}
+
 TEST_F(ScheduleGraphTest, StateElementWithZeroReadsFails) {
   auto p = CreatePackage();
   TokenlessProcBuilder pb("proc_no_reads", "tkn", p.get());

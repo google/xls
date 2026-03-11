@@ -517,28 +517,35 @@ absl::Status SDCSchedulingModel::AddSchedulingConstraint(
     return AddSameChannelConstraint(
         std::get<SameChannelConstraint>(constraint));
   }
+  if (std::holds_alternative<PeekWithReceiveConstraint>(constraint)) {
+    return AddPeekWithReceiveConstraint(
+        std::get<PeekWithReceiveConstraint>(constraint));
+  }
   return absl::InternalError("Unhandled scheduling constraint type");
 }
 
 absl::Status SDCSchedulingModel::AddIOConstraint(
     const IOConstraint& constraint) {
-  // Map from channel name to set of nodes that send/receive on that channel.
+  // Map from channel name to the nodes that send, receive or peek on that
+  // channel.
   absl::flat_hash_map<std::string, std::vector<Node*>> channel_to_nodes;
   for (const ScheduleNode& schedule_node : graph_.nodes()) {
     Node* node = schedule_node.node;
-    if (node->Is<Receive>() || node->Is<Send>()) {
+    if (node->Is<Receive>() || node->Is<Send>() || node->Is<Peek>()) {
       channel_to_nodes[node->As<ChannelNode>()->channel_name()].push_back(node);
     }
   }
 
   // We use `channel_to_nodes[...]` instead of `channel_to_nodes.at(...)`
   // below because we don't want to error out if a constraint is specified
-  // that affects a channel with no associated send/receives in this proc.
+  // that affects a channel with no associated sends, receives or peeks in this
+  // proc.
   for (Node* source : channel_to_nodes[constraint.SourceChannel()]) {
     for (Node* target : channel_to_nodes[constraint.TargetChannel()]) {
       auto node_matches_direction = [](Node* node, IODirection dir) -> bool {
         return (node->Is<Send>() && dir == IODirection::kSend) ||
-               (node->Is<Receive>() && dir == IODirection::kReceive);
+               (node->Is<Receive>() && dir == IODirection::kReceive) ||
+               (node->Is<Peek>() && dir == IODirection::kReceive);
       };
       if (!node_matches_direction(source, constraint.SourceDirection())) {
         continue;
@@ -598,11 +605,13 @@ absl::Status SDCSchedulingModel::AddRFSLConstraint(
     const RecvsFirstSendsLastConstraint& constraint) {
   for (const ScheduleNode& schedule_node : graph_.nodes()) {
     Node* node = schedule_node.node;
-    if (node->Is<Receive>()) {
-      VLOG(2) << "Setting receive-in-first-cycle constraint: "
+    if (node->Is<Receive>() || node->Is<Peek>()) {
+      VLOG(2) << "Setting receive/peek-in-first-cycle constraint: "
               << absl::StrFormat("cycle[%s] ≤ 0", node->GetName());
-      model_.AddLinearConstraint(cycle_var_.at(node) <= 0,
-                                 absl::StrFormat("recv_%s", node->GetName()));
+      auto constr_name = node->Is<Receive>() ? "recv" : "peek";
+      model_.AddLinearConstraint(
+          cycle_var_.at(node) <= 0,
+          absl::StrFormat("%s_%s", constr_name, node->GetName()));
     } else if (node->Is<Send>()) {
       VLOG(2) << "Setting send-in-last-cycle constraint: "
               << absl::StrFormat("%s ≤ cycle[%s]", last_stage_.name(),
@@ -624,18 +633,12 @@ absl::Status SDCSchedulingModel::AddSendThenRecvConstraint(
 
   for (const ScheduleNode& schedule_node : graph_.nodes()) {
     Node* recv = schedule_node.node;
-    if (!recv->Is<Receive>()) {
+    if (!recv->Is<Receive>() && !recv->Is<Peek>()) {
       continue;
     }
 
-    // Look for a Send dependency.
-    //
-    // Technically, we probably don't need to trace back through the predicate
-    // operand; the only operation we have today that takes a token and returns
-    // data is a Receive (and technically tuple construction, but that just gets
-    // weird), so we'd end up terminating our search before reaching a Send
-    // anyway. But - just in case we ever add some other operation, we'll trace
-    // up both paths to be sure.
+    // Trace token and predicate dependencies to find sends that must finish
+    // before this receive or peek can execute.
     std::vector<Node*> stack(recv->operands().begin(), recv->operands().end());
     absl::flat_hash_set<Node*> seen;
     while (!stack.empty()) {
@@ -647,14 +650,15 @@ absl::Status SDCSchedulingModel::AddSendThenRecvConstraint(
       seen.insert(node);
 
       if (node->Is<Send>()) {
-        // Ensure that this send happens before the receive that depends on it.
+        // Ensure this send happens before the receive or peek that depends on
+        // it.
         DiffAtLeastConstraint(recv, node, constraint.MinimumLatency(),
                               "send_then_recv");
         // We don't need to trace any further back on this line, since any
         // earlier sends are transitively handled.
         continue;
       }
-      if (node->Is<Receive>()) {
+      if (node->Is<Receive>() || node->Is<Peek>()) {
         // No need to trace any further back on this line; this node will also
         // be the root of a search, and will get a similar appropriate delay.
         continue;
@@ -697,7 +701,8 @@ absl::Status SDCSchedulingModel::AddSameChannelConstraint(
       }
     }
 
-    if (!node->Is<ChannelNode>()) {
+    // Peeks do not consume, so they need no spacing.
+    if (!node->Is<ChannelNode>() || node->Is<Peek>()) {
       continue;
     }
     XLS_ASSIGN_OR_RETURN(ChannelRef channel,
@@ -743,6 +748,68 @@ absl::Status SDCSchedulingModel::AddSameChannelConstraint(
       }
       new_dependencies.insert(schedule_node.node);
       dependencies = std::move(new_dependencies);
+    }
+  }
+  return absl::OkStatus();
+}
+
+absl::Status SDCSchedulingModel::AddPeekWithReceiveConstraint(
+    const PeekWithReceiveConstraint& constraint) {
+  // For each node, the receives and peeks it depends on.
+  absl::flat_hash_map<Node*, absl::flat_hash_set<Node*>> io_predecessors;
+  absl::flat_hash_map<ChannelRef, std::vector<Node*>> receives;
+  absl::flat_hash_map<ChannelRef, std::vector<Node*>> peeks;
+  for (const ScheduleNode& schedule_node : graph_.nodes()) {
+    Node* node = schedule_node.node;
+    absl::flat_hash_set<Node*>& node_predecessors = io_predecessors[node];
+    for (Node* predecessor : schedule_node.predecessors) {
+      const absl::flat_hash_set<Node*>& transitive =
+          io_predecessors.at(predecessor);
+      node_predecessors.insert(transitive.begin(), transitive.end());
+      if (predecessor->Is<Receive>() || predecessor->Is<Peek>()) {
+        node_predecessors.insert(predecessor);
+      }
+    }
+    if (node->Is<Receive>() || node->Is<Peek>()) {
+      XLS_ASSIGN_OR_RETURN(ChannelRef channel,
+                           node->As<ChannelNode>()->GetChannelRef());
+      if (node->Is<Receive>()) {
+        receives[channel].push_back(node);
+      } else {
+        peeks[channel].push_back(node);
+      }
+    }
+  }
+
+  // A peek before a receive sees the value that receive takes, so it shares the
+  // cycle of the first receive after it; a peek after a receive sees the next
+  // value, one cycle after the last receive before it.
+  auto before = [&](Node* earlier, Node* later) {
+    return io_predecessors.at(later).contains(earlier);
+  };
+  for (const auto& [channel, channel_peeks] : peeks) {
+    const std::vector<Node*>& channel_receives = receives[channel];
+    for (Node* peek : channel_peeks) {
+      for (Node* receive : channel_receives) {
+        if (before(peek, receive)) {
+          if (absl::c_none_of(channel_receives, [&](Node* other) {
+                return before(peek, other) && before(other, receive);
+              })) {
+            DiffEqualsConstraint(peek, receive, 0, "peek_before_receive");
+          }
+        } else if (before(receive, peek)) {
+          if (absl::c_none_of(channel_receives, [&](Node* other) {
+                return before(receive, other) && before(other, peek);
+              })) {
+            DiffEqualsConstraint(peek, receive, 1, "peek_after_receive");
+          }
+        } else {
+          return absl::InvalidArgumentError(absl::StrFormat(
+              "Peek %s and receive %s on channel %s are unordered; order them "
+              "with a token.",
+              peek->GetName(), receive->GetName(), ChannelRefName(channel)));
+        }
+      }
     }
   }
   return absl::OkStatus();

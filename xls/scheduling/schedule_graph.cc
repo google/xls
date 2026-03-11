@@ -73,6 +73,12 @@ GetSendReceivePairs(const ProcElaboration& elab) {
   absl::flat_hash_map<ChannelInstance*, SendReceivePair> pairs;
   for (Proc* proc : elab.procs()) {
     for (Node* node : proc->nodes()) {
+      if (node->Is<Peek>()) {
+        // Synchronous edges currently represent consuming receives only.
+        return absl::UnimplementedError(absl::StrFormat(
+            "Peeks are not supported in synchronous scheduling: %s in proc %s",
+            node->GetName(), proc->name()));
+      }
       if (node->Is<ChannelNode>()) {
         ChannelNode* channel_node = node->As<ChannelNode>();
         XLS_ASSIGN_OR_RETURN(

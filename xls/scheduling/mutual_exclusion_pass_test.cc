@@ -450,6 +450,33 @@ TEST_P(MutualExclusionPassTest, TwoSequentialReceivesWithDataDep) {
   EXPECT_EQ(NumberOfOp(proc, Op::kReceive), 2);
 }
 
+TEST_P(MutualExclusionPassTest, TwoReceivesDependingOnPeek) {
+  auto package = CreatePackage();
+  XLS_ASSERT_OK_AND_ASSIGN(Channel * input, package->CreateStreamingChannel(
+                                                "in", ChannelOps::kReceiveOnly,
+                                                package->GetBitsType(8)));
+  XLS_ASSERT_OK_AND_ASSIGN(Channel * output, package->CreateStreamingChannel(
+                                                 "out", ChannelOps::kSendOnly,
+                                                 package->GetBitsType(8)));
+  ProcBuilder pb("main", package.get());
+  BValue peek = pb.Peek(input, pb.AfterAll({}));
+  BValue token = pb.TupleIndex(peek, 0);
+  BValue valid = pb.TupleIndex(peek, 2);
+  BValue large = pb.UGt(pb.TupleIndex(peek, 1), pb.Literal(UBits(4, 8)));
+  BValue first = pb.ReceiveIf(input, token, pb.And(valid, large));
+  BValue second = pb.ReceiveIf(input, token, pb.And(valid, pb.Not(large)));
+  pb.Send(output,
+          pb.AfterAll({pb.TupleIndex(first, 0), pb.TupleIndex(second, 0)}),
+          pb.Add(pb.TupleIndex(first, 1), pb.TupleIndex(second, 1)));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+  XLS_ASSERT_OK(package->SetTop(proc));
+
+  EXPECT_THAT(RunMutualExclusionPass(proc), IsOkAndHolds(true));
+  EXPECT_EQ(NumberOfOp(proc, Op::kReceive), 1);
+  EXPECT_EQ(NumberOfOp(proc, Op::kPeek), 1);
+  XLS_EXPECT_OK(VerifyProc(proc, true));
+}
+
 TEST_P(MutualExclusionPassTest, TwoReceivesDependingOnReceive) {
   XLS_ASSERT_OK_AND_ASSIGN(std::unique_ptr<Package> p, ParsePackage(R"(
      package test_module

@@ -254,6 +254,18 @@ class RecvsFirstSendsLastConstraint {
   }
 };
 
+// When this is present, a peek before a receive on the same channel shares the
+// receive's cycle, and a peek after a receive is one cycle later.
+class PeekWithReceiveConstraint {
+ public:
+  PeekWithReceiveConstraint() = default;
+  friend std::ostream& operator<<(std::ostream& os,
+                                  const PeekWithReceiveConstraint& constraint) {
+    os << "PeekWithReceiveConstraint";
+    return os;
+  }
+};
+
 // When this is present, state backedges will be forced to span over at most II
 // cycles.
 class BackedgeConstraint {
@@ -271,8 +283,8 @@ class BackedgeConstraint {
   }
 };
 
-// When this is present, whenever we have a receive with a dependency on a send,
-// the receive will always be scheduled at least `MinimumLatency()` cycles
+// When this is present, whenever a receive or peek has a dependency on a send,
+// the receive or peek will be scheduled at least `MinimumLatency()` cycles
 // later. Since codegen currently blocks all execution within a stage if it
 // contains a blocked receive, having this present with minimum latency 1 more
 // accurately represents the user's expressed dependencies.
@@ -331,7 +343,8 @@ class SameChannelConstraint {
 using SchedulingConstraint =
     std::variant<IOConstraint, NodeInCycleConstraint, DifferenceConstraint,
                  RecvsFirstSendsLastConstraint, BackedgeConstraint,
-                 SendThenRecvConstraint, SameChannelConstraint>;
+                 SendThenRecvConstraint, SameChannelConstraint,
+                 PeekWithReceiveConstraint>;
 
 template <typename Sink>
 void AbslStringify(Sink& sink, const SchedulingConstraint& constraint) {
@@ -403,6 +416,7 @@ class SchedulingOptions {
             BackedgeConstraint(),
             SendThenRecvConstraint(/*minimum_latency=*/1),
             SameChannelConstraint(/*minimum_latency=*/1),
+            PeekWithReceiveConstraint(),
         }),
         use_fdo_(false),
         fdo_iteration_number_(5),

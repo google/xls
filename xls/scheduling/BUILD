@@ -296,6 +296,7 @@ cc_library(
         "//xls/ir:channel",
         "//xls/ir:op",
         "//xls/ir:xls_ir_interface_cc_proto",
+        "@abseil-cpp//absl/algorithm:container",
         "@abseil-cpp//absl/container:btree",
         "@abseil-cpp//absl/container:flat_hash_map",
         "@abseil-cpp//absl/container:flat_hash_set",

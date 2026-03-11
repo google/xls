@@ -175,17 +175,20 @@ class ConstraintConverter {
   absl::Status AddSpecificConstraint(const SendThenRecvConstraint& strc) {
     std::vector<ChannelNode*> sends;
     std::vector<ChannelNode*> receives;
-    for (const auto& [chan, ops] : channel_ops_) {
-      sends.reserve(sends.size() + ops.send_ops.size());
-      receives.reserve(receives.size() + ops.recv_ops.size());
-      sends.insert(sends.end(), ops.send_ops.begin(), ops.send_ops.end());
-      receives.insert(receives.end(), ops.recv_ops.begin(), ops.recv_ops.end());
+    for (const ScheduleNode& schedule_node : graph_.nodes()) {
+      Node* node = schedule_node.node;
+      if (node->Is<Send>()) {
+        sends.push_back(node->As<ChannelNode>());
+      } else if (node->Is<Receive>() || node->Is<Peek>()) {
+        receives.push_back(node->As<ChannelNode>());
+      }
     }
     XLS_RET_CHECK(strc.MinimumLatency() >= 0);
     for (ChannelNode* send : sends) {
       XLS_RET_CHECK(send->Is<Send>()) << send->ToString();
       for (ChannelNode* recv : receives) {
-        XLS_RET_CHECK(recv->Is<Receive>()) << recv->ToString();
+        XLS_RET_CHECK(recv->Is<Receive>() || recv->Is<Peek>())
+            << recv->ToString();
         if (forward_dependency_analysis_.IsDependent(send, recv)) {
           node_constraints_.emplace_back(NodeDifferenceConstraint{
               .anchor = send,
@@ -299,6 +302,11 @@ class ConstraintConverter {
     // outside of ECO flows so maybe we can just remove it.
     return absl::UnimplementedError(
         "Unsupported constraint type: DifferenceConstraint");
+  }
+
+  absl::Status AddSpecificConstraint(
+      const PeekWithReceiveConstraint& constraint) {
+    return absl::OkStatus();
   }
 
   absl::StatusOr<std::vector<NodeSchedulingConstraint>> Finalize() && {

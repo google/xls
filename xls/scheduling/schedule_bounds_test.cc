@@ -943,6 +943,37 @@ TEST_F(ScheduleBoundsTest, ConvertSendThenRecvConstraint) {
   EXPECT_EQ(ndc.max_after, 100);
 }
 
+TEST_F(ScheduleBoundsTest, ConvertSendThenPeekConstraint) {
+  auto p = CreatePackage();
+  XLS_ASSERT_OK_AND_ASSIGN(Channel * ch_a,
+                           p->CreateStreamingChannel("a", ChannelOps::kSendOnly,
+                                                     p->GetBitsType(32)));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_b, p->CreateStreamingChannel("b", ChannelOps::kReceiveOnly,
+                                                p->GetBitsType(32)));
+  ProcBuilder pb(TestName(), p.get());
+  BValue send =
+      pb.Send(ch_a, pb.Literal(Value::Token()), pb.Literal(UBits(42, 32)));
+  BValue peek = pb.Peek(ch_b, send);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ScheduleGraph graph,
+      ScheduleGraph::Create(proc, /*dead_after_synthesis=*/{}));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      std::vector<ScheduleBounds::NodeSchedulingConstraint> converted,
+      ScheduleBounds::ConvertSchedulingConstraints(
+          graph, {SendThenRecvConstraint(/*latency=*/3)}, /*ii=*/std::nullopt,
+          /*max_upper_bound=*/100));
+
+  ASSERT_EQ(converted.size(), 1);
+  ASSERT_TRUE(converted[0].Is<NodeDifferenceConstraint>());
+  auto ndc = converted[0].As<NodeDifferenceConstraint>();
+  EXPECT_EQ(ndc.anchor, send.node());
+  EXPECT_EQ(ndc.subject, peek.node());
+  EXPECT_EQ(ndc.min_after, 3);
+  EXPECT_EQ(ndc.max_after, 100);
+}
+
 TEST_F(ScheduleBoundsTest, ConvertSameChannelConstraint) {
   auto p = CreatePackage();
   XLS_ASSERT_OK_AND_ASSIGN(

@@ -16,12 +16,14 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <iterator>
 #include <optional>
 #include <string>
 #include <utility>
 #include <variant>
 #include <vector>
 
+#include "absl/algorithm/container.h"
 #include "absl/container/btree_set.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
@@ -437,7 +439,7 @@ absl::Status PipelineSchedule::VerifyConstraints(
   XLS_ASSIGN_OR_RETURN(std::vector<Node*> topo_sort_nodes,
                        TopoSort(function_base_));
   for (Node* node : topo_sort_nodes) {
-    if (node->Is<Receive>() || node->Is<Send>()) {
+    if (node->Is<Receive>() || node->Is<Send>() || node->Is<Peek>()) {
       channel_to_nodes[node->As<ChannelNode>()->channel_name()].push_back(node);
     }
     if (!IsUntimed(node)) {
@@ -469,7 +471,7 @@ absl::Status PipelineSchedule::VerifyConstraints(
   auto matches_direction = [](IODirection direction, Node* node) -> bool {
     switch (direction) {
       case IODirection::kReceive:
-        return node->Is<Receive>();
+        return node->Is<Receive>() || node->Is<Peek>();
       case IODirection::kSend:
         return node->Is<Send>();
     }
@@ -552,11 +554,12 @@ absl::Status PipelineSchedule::VerifyConstraints(
     } else if (std::holds_alternative<RecvsFirstSendsLastConstraint>(
                    constraint)) {
       for (Node* node : function_base_->nodes()) {
-        if (node->Is<Receive>() && cycle_map_.at(node) != 0) {
+        if ((node->Is<Receive>() || node->Is<Peek>()) &&
+            cycle_map_.at(node) != 0) {
           return absl::ResourceExhaustedError(absl::StrFormat(
               "Scheduling constraint violated: node %s was scheduled in "
-              "cycle %d which violates the constraint that all receives must "
-              "be in cycle 0.",
+              "cycle %d which violates the constraint that all receives "
+              "and peeks must be in cycle 0.",
               node->ToString(), cycle_map_.at(node)));
         }
         if (node->Is<Send>() && cycle_map_.at(node) != last_cycle) {
@@ -618,7 +621,7 @@ absl::Status PipelineSchedule::VerifyConstraints(
       const SendThenRecvConstraint str_const =
           std::get<SendThenRecvConstraint>(constraint);
       for (Node* recv : function_base_->nodes()) {
-        if (!recv->Is<Receive>()) {
+        if (!recv->Is<Receive>() && !recv->Is<Peek>()) {
           continue;
         }
         for (Node* send : send_predecessors.at(recv)) {
@@ -628,8 +631,8 @@ absl::Status PipelineSchedule::VerifyConstraints(
             return absl::ResourceExhaustedError(absl::StrFormat(
                 "Scheduling constraint violated: node %s was scheduled for %d "
                 "cycle%s before node %s, which violates the constraint that "
-                "all receives must be scheduled at least %d cycle%s after "
-                "sends on which they depend.",
+                "all receives and peeks must be scheduled at least %d cycle%s "
+                "after sends on which they depend.",
                 send->ToString(), send_then_recv_latency,
                 plural_s(send_then_recv_latency), recv->ToString(),
                 str_const.MinimumLatency(),
@@ -641,7 +644,8 @@ absl::Status PipelineSchedule::VerifyConstraints(
       const SameChannelConstraint same_channel_const =
           std::get<SameChannelConstraint>(constraint);
       for (Node* node : function_base_->nodes()) {
-        if (!node->Is<ChannelNode>()) {
+        // Peeks do not consume, so they need no spacing.
+        if (!node->Is<ChannelNode>() || node->Is<Peek>()) {
           continue;
         }
         XLS_ASSIGN_OR_RETURN(ChannelRef channel,
@@ -677,6 +681,54 @@ absl::Status PipelineSchedule::VerifyConstraints(
           }
         }
       }
+    } else if (std::holds_alternative<PeekWithReceiveConstraint>(constraint)) {
+      // Same rule as SDCSchedulingModel::AddPeekWithReceiveConstraint.
+      auto before = [&](Node* earlier, Node* later) {
+        return io_predecessors.at(later).contains(earlier);
+      };
+      // An unordered pair is reported before any cycle mismatch, which it may
+      // cause.
+      absl::Status cycle_error = absl::OkStatus();
+      for (auto& [channel_name, channel_nodes] : channel_to_nodes) {
+        std::vector<Node*> receives;
+        absl::c_copy_if(channel_nodes, std::back_inserter(receives),
+                        [](Node* node) { return node->Is<Receive>(); });
+        for (Node* peek : channel_nodes) {
+          if (!peek->Is<Peek>()) {
+            continue;
+          }
+          for (Node* receive : receives) {
+            int64_t expected_cycle;
+            if (before(peek, receive)) {
+              if (absl::c_any_of(receives, [&](Node* other) {
+                    return before(peek, other) && before(other, receive);
+                  })) {
+                continue;
+              }
+              expected_cycle = cycle_map_.at(receive);
+            } else if (before(receive, peek)) {
+              if (absl::c_any_of(receives, [&](Node* other) {
+                    return before(receive, other) && before(other, peek);
+                  })) {
+                continue;
+              }
+              expected_cycle = cycle_map_.at(receive) + 1;
+            } else {
+              return absl::InvalidArgumentError(absl::StrFormat(
+                  "Peek %s and receive %s on channel %s are unordered; order "
+                  "them with a token.",
+                  peek->GetName(), receive->GetName(), channel_name));
+            }
+            if (cycle_map_.at(peek) != expected_cycle) {
+              cycle_error.Update(absl::ResourceExhaustedError(absl::StrFormat(
+                  "Scheduling constraint violated: peek %s is not scheduled "
+                  "in the cycle required by receive %s on the same channel.",
+                  peek->GetName(), receive->GetName())));
+            }
+          }
+        }
+      }
+      XLS_RETURN_IF_ERROR(cycle_error);
     }
   }
   return absl::OkStatus();
