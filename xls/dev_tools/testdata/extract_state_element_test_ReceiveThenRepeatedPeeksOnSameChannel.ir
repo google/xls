@@ -1,0 +1,16 @@
+package ReceiveThenRepeatedPeeksOnSameChannel
+
+chan data_in(bits[32], id=0, kind=streaming, ops=receive_only, flow_control=ready_valid, strictness=proven_mutually_exclusive)
+
+top proc ReceiveThenRepeatedPeeksOnSameChannel(st: bits[32], init={0}) {
+  tkn: token = literal(value=token, id=1)
+  peek.4: (token, bits[32], bits[1]) = peek(tkn, channel=data_in, id=4)
+  peek.6: (token, bits[32], bits[1]) = peek(tkn, channel=data_in, id=6)
+  receive.2: (token, bits[32]) = receive(tkn, channel=data_in, id=2)
+  tuple_index.7: bits[32] = tuple_index(peek.4, index=1, id=7)
+  tuple_index.8: bits[32] = tuple_index(peek.6, index=1, id=8)
+  tuple_index.9: bits[32] = tuple_index(receive.2, index=1, id=9)
+  add.10: bits[32] = add(tuple_index.7, tuple_index.8, id=10)
+  add.11: bits[32] = add(tuple_index.9, add.10, id=11)
+  next_value.15: () = next_value(state_element=st, value=add.11, id=15)
+}

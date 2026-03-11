@@ -236,5 +236,23 @@ TEST_F(ExtractStateElementTest, MultipleReceivesOnSameChannel) {
   RecordProperty("ir", new_pkg->DumpIr());
   ExpectEqualToGoldenFile(TestFilePath(TestName()), new_pkg->DumpIr());
 }
+
+TEST_F(ExtractStateElementTest, ReceiveThenRepeatedPeeksOnSameChannel) {
+  auto p = CreatePackage();
+  TokenlessProcBuilder pb(NewStyleProc{}, TestName(), "tkn", p.get());
+  BReceiveChannel chan = pb.AddInputChannel("data_in", p->GetBitsType(32));
+  BStateElement st = pb.StateElement("st", Value(UBits(0, 32)));
+  BValue received = pb.Receive(chan);
+  auto [first, first_valid] = pb.Peek(chan);
+  auto [second, second_valid] = pb.Peek(chan);
+  pb.Next(st, pb.Add(received, pb.Add(first, second)));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+
+  XLS_ASSERT_OK_AND_ASSIGN(auto new_pkg, ExtractStateElementsInNewPackage(
+                                             proc, {st.state_element()},
+                                             /*send_state_values=*/false));
+  RecordProperty("ir", new_pkg->DumpIr());
+  ExpectEqualToGoldenFile(TestFilePath(TestName()), new_pkg->DumpIr());
+}
 }  // namespace
 }  // namespace xls

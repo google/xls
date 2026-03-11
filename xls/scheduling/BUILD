@@ -78,6 +78,7 @@ cc_test(
         "//xls/ir:ir_parser",
         "//xls/ir:ir_test_base",
         "//xls/ir:op",
+        "//xls/ir:source_location",
         "//xls/ir:type",
         "//xls/ir:value",
         "@abseil-cpp//absl/strings",

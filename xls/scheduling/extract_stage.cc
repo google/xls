@@ -72,7 +72,7 @@ absl::StatusOr<Function*> ExtractStage(FunctionBase* src,
       // hack to support viewing procs as functions
       Node* new_node;
       if (node->Is<StateRead>() || node->Is<Next>() || node->Is<Send>() ||
-          node->Is<Receive>()) {
+          node->Is<Receive>() || node->Is<Peek>()) {
         // NB The fact that data-dependencies is dropped is fine since prior to
         // this anything used by the Send or Next node is marked for return
         // below.
