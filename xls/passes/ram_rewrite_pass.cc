@@ -841,6 +841,18 @@ absl::Status ReplaceChannelReferences(Package* p, OptimizationContext& context,
                           new_channel_name, new_channel_type);
   };
 
+  auto handle_peek = [&](Peek* peek,
+                         std::optional<Proc*> proc_scope) -> absl::Status {
+    XLS_ASSIGN_OR_RETURN(ChannelRef channel,
+                         GetChannelRef(peek->package(), peek->channel_name(),
+                                       ChannelDirection::kReceive, proc_scope));
+    if (!reverse_from_mapping.contains(channel)) {
+      return absl::OkStatus();
+    }
+    return absl::AbortedError(absl::StrFormat(
+        "`peek` operation on RAM channel: %s", peek->ToString()));
+  };
+
   if (metadata.proc_scope.has_value()) {
     XLS_RET_CHECK(p->ChannelsAreProcScoped());
     XLS_ASSIGN_OR_RETURN(std::vector<Node*> topo_sort_nodes,
@@ -852,6 +864,9 @@ absl::Status ReplaceChannelReferences(Package* p, OptimizationContext& context,
       } else if (node->Is<Receive>()) {
         XLS_RETURN_IF_ERROR(
             handle_receive(node->As<Receive>(), metadata.proc_scope.value()));
+      } else if (node->Is<Peek>()) {
+        XLS_RETURN_IF_ERROR(
+            handle_peek(node->As<Peek>(), metadata.proc_scope.value()));
       }
     }
   } else {
@@ -866,6 +881,9 @@ absl::Status ReplaceChannelReferences(Package* p, OptimizationContext& context,
         } else if (node->Is<Receive>()) {
           XLS_RETURN_IF_ERROR(handle_receive(node->As<Receive>(),
                                              /*proc_scope=*/std::nullopt));
+        } else if (node->Is<Peek>()) {
+          XLS_RETURN_IF_ERROR(
+              handle_peek(node->As<Peek>(), /*proc_scope=*/std::nullopt));
         }
       }
     }

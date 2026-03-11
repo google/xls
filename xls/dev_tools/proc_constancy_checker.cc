@@ -62,8 +62,8 @@ bool IsConstantByConstruction(
   if (n->Is<Literal>()) {
     return true;
   }
-  if (n->OpIn({Op::kReceive, Op::kStateRead, Op::kParam, Op::kSend, Op::kNext,
-               Op::kAssert, Op::kTrace, Op::kCover})) {
+  if (n->OpIn({Op::kPeek, Op::kReceive, Op::kStateRead, Op::kParam, Op::kSend,
+               Op::kNext, Op::kAssert, Op::kTrace, Op::kCover})) {
     return false;
   }
   return absl::c_all_of(n->operands(), [&](Node* operand) {
@@ -95,8 +95,8 @@ absl::StatusOr<std::vector<Node*>> GetNodesFilteringNonSynthAndTrivialConstants(
     if (n->GetType()->IsToken() || n->GetType()->GetFlatBitCount() == 0) {
       continue;
     }
-    if (n->OpIn({Op::kParam, Op::kStateRead, Op::kReceive, Op::kSend, Op::kNext,
-                 Op::kAssert, Op::kTrace, Op::kCover})) {
+    if (n->OpIn({Op::kParam, Op::kStateRead, Op::kPeek, Op::kReceive, Op::kSend,
+                 Op::kNext, Op::kAssert, Op::kTrace, Op::kCover})) {
       continue;
     }
     target_nodes.push_back(n);

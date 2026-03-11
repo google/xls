@@ -481,6 +481,12 @@ op_models {
   }
 }
 op_models {
+  op: "kPeek"
+  estimator {
+    fixed: 0
+  }
+}
+op_models {
   op: "kPrioritySel"
   estimator {
     area_regression {

@@ -246,6 +246,12 @@ op_models {
   }
 }
 op_models {
+  op: "kPeek"
+  estimator {
+    fixed: 1
+  }
+}
+op_models {
   op: "kPrioritySel"
   estimator {
     fixed: 1

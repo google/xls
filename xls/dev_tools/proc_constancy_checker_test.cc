@@ -75,6 +75,24 @@ TEST_F(ProcConstancyCheckerTest, GetNonConstantNodes) {
   EXPECT_THAT(names, UnorderedElementsAre("add1"));
 }
 
+TEST_F(ProcConstancyCheckerTest, PeekedDataIsNotConstant) {
+  auto p = CreatePackage();
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * in_ch, p->CreateStreamingChannel("in", ChannelOps::kReceiveOnly,
+                                                 p->GetBitsType(32)));
+  ProcBuilder pb(TestName(), p.get());
+  BValue peek = pb.Peek(in_ch, pb.Literal(Value::Token()));
+  pb.TupleIndex(peek, 1, SourceInfo(), "data");
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+  XLS_ASSERT_OK_AND_ASSIGN(std::vector<Node*> targets,
+                           GetNodesFilteringNonSynthAndTrivialConstants(proc));
+  std::vector<std::string> names;
+  for (Node* n : targets) {
+    names.push_back(n->GetName());
+  }
+  EXPECT_THAT(names, UnorderedElementsAre("data"));
+}
+
 TEST_F(ProcConstancyCheckerTest, UnrollProcForConstancyTest) {
   auto p = CreatePackage();
   XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, BuildTestProc(p.get()));

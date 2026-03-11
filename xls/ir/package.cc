@@ -727,7 +727,7 @@ absl::Status Package::RemoveChannel(Channel* channel) {
   auto it = std::find(channel_vec_.begin(), channel_vec_.end(), channel);
   XLS_RET_CHECK(it != channel_vec_.end()) << "Channel not owned by package";
 
-  // Check that no send/receive nodes are associated with the channel.
+  // Check that no channel nodes are associated with the channel.
   // TODO(https://github.com/google/xls/issues/411) 2012/04/24 Avoid iterating
   // through all the nodes after channels are mapped to send/receive nodes.
   for (const auto& proc : procs()) {
@@ -735,10 +735,8 @@ absl::Status Package::RemoveChannel(Channel* channel) {
       continue;
     }
     for (Node* node : proc->nodes()) {
-      if ((node->Is<Send>() &&
-           node->As<Send>()->channel_name() == channel->name()) ||
-          (node->Is<Receive>() &&
-           node->As<Receive>()->channel_name() == channel->name())) {
+      if (node->Is<ChannelNode>() &&
+          node->As<ChannelNode>()->channel_name() == channel->name()) {
         return absl::InternalError(absl::StrFormat(
             "Channel %s (id=%d) cannot be removed because it "
             "is used by node %v in %v",
