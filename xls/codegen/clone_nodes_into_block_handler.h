@@ -159,17 +159,17 @@ class CloneNodesIntoBlockHandler {
   // Replace next values with a RegisterWrite.
   absl::Status HandleNextValue(Node* node, Stage stage);
 
-  // Don't clone Receive operations. Instead replace with a tuple
-  // containing the Receive's token operand and an InputPort operation.
+  // Don't clone receive or peek operations. Instead replace with a tuple
+  // containing the operation's token operand and an InputPort operation.
   //
   // Both data and valid ports are created in this function.  See
   // MakeInputValidPortsForInputChannels() for additional handling of
   // the valid signal.
   //
-  // In the case of handling non-blocking receives, the logic to adapt
-  // data to a tuple of (data, valid) is added here.
-  absl::StatusOr<Node*> HandleReceiveNode(Receive* receive, int64_t stage,
-                                          const ChannelConnection& connection);
+  // In the case of handling non-blocking receives and peeks, the logic to
+  // adapt data to a tuple of (data, valid) is added here.
+  absl::StatusOr<Node*> HandleReceiveOrPeek(
+      ChannelNode* node, int64_t stage, const ChannelConnection& connection);
 
   // Don't clone Send operations. Instead replace with an OutputPort
   // operation in the block.

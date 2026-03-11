@@ -245,8 +245,8 @@ absl::StatusOr<std::vector<Node*>> MakeInputValidPortsForInputChannels(
   for (Stage stage = 0; stage < stage_count; ++stage) {
     // Add a valid input port for each streaming input. Gather the valid
     // signals into a vector. Valid signals from streaming inputs generated
-    // from Receive operations are conditioned upon the optional predicate
-    // value.
+    // from receive and peek operations are conditioned upon the optional
+    // predicate value.
     std::vector<Node*> active_valids;
     for (StreamingInput& streaming_input : streaming_inputs[stage]) {
       if (!streaming_input.GetValidPort().has_value()) {
@@ -254,13 +254,13 @@ absl::StatusOr<std::vector<Node*>> MakeInputValidPortsForInputChannels(
       }
 
       // Input ports for input channels are already created during
-      // HandleReceiveNode().
+      // HandleReceiveOrPeek().
       XLS_RET_CHECK(streaming_input.GetSignalValid().has_value());
       Node* streaming_input_valid = *streaming_input.GetSignalValid();
 
       if (streaming_input.GetPredicate().has_value()) {
-        // Logic for the active valid signal for a Receive operation with a
-        // predicate `pred`.
+        // Logic for the active valid signal for a receive or peek with a
+        // predicate `pred` (a peek's predicate is literal 0).
         //
         //   active = !pred | pred && valid
         //          = !pred | valid
@@ -701,7 +701,15 @@ absl::Status MakeOutputReadyPortsForInputChannels(
   }
 
   for (auto& [ready_port, predicates_by_stage] : ready_predicates) {
-    if (predicates_by_stage.size() > 1) {
+    // A stage whose operations are all peeks (predicate 0) never asserts ready.
+    int64_t ready_stages =
+        absl::c_count_if(predicates_by_stage, [](const auto& stage_predicates) {
+          return absl::c_any_of(
+              stage_predicates.second, [](std::optional<Node*> predicate) {
+                return !predicate.has_value() || !IsLiteralZero(*predicate);
+              });
+        });
+    if (ready_stages > 1) {
       // We have more than one stage that could operate on this channel; we need
       // to ensure that there's no combinational cycle.
       ChannelRef channel = channels[ready_port];

@@ -510,6 +510,127 @@ TEST_P(CodegenProcTest, MergeReadyValidOutputChannels) {
               IsOkAndHolds(outputs));
 }
 
+TEST_P(CodegenProcTest, PeekIgnoreReadySignal) {
+  auto package = std::make_unique<Package>(TestBaseName());
+  ProcBuilder pb(NewStyleProc{}, "Peek", package.get());
+  BReceiveChannel input = pb.AddInputChannel(
+      "_req_r", package->GetBitsType(32), ChannelKind::kStreaming,
+      ChannelStrictness::kProvenMutuallyExclusive, FlowControl::kReadyValid);
+  BSendChannel output = pb.AddOutputChannel(
+      "_resp_s", package->GetBitsType(32), ChannelKind::kStreaming,
+      ChannelStrictness::kProvenMutuallyExclusive, FlowControl::kReadyValid);
+  input.channel_interface()->SetFlopKind(FlopKind::kNone);
+  output.channel_interface()->SetFlopKind(FlopKind::kNone);
+  BValue token = pb.AfterAll({});
+  BValue peek = pb.Peek(input, token);
+  BValue valid = pb.TupleIndex(peek, 2);
+  BValue should_receive =
+      pb.And(valid, pb.UGt(pb.TupleIndex(peek, 1), pb.Literal(UBits(4, 32))));
+  BValue received = pb.ReceiveIf(input, pb.TupleIndex(peek, 0), should_receive);
+  pb.SendIf(output, pb.TupleIndex(received, 0), valid,
+            pb.TupleIndex(received, 1));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+  XLS_ASSERT_OK(package->SetTop(proc));
+
+  TestDelayEstimator delay_estimator;
+  XLS_ASSERT_OK_AND_ASSIGN(
+      verilog::CodegenResult result,
+      Codegen(package.get(),
+              verilog::CodegenOptions()
+                  .clock_name("clk")
+                  .emit_as_pipeline(true)
+                  .use_system_verilog(UseSystemVerilog()),
+              SchedulingOptions().clock_period_ps(50).pipeline_stages(1),
+              &delay_estimator));
+
+  ExpectVerilogEqualToGoldenFile(GoldenFilePath(kTestName, kTestdataPath),
+                                 result.verilog_text);
+}
+
+TEST_P(CodegenProcTest, TwoPeeksOneRecv) {
+  auto package = std::make_unique<Package>(TestBaseName());
+  ProcBuilder pb(NewStyleProc{}, "Peek", package.get());
+  BReceiveChannel input = pb.AddInputChannel(
+      "_req_r", package->GetBitsType(32), ChannelKind::kStreaming,
+      ChannelStrictness::kProvenMutuallyExclusive, FlowControl::kReadyValid);
+  BSendChannel output = pb.AddOutputChannel(
+      "_resp_s", package->GetBitsType(32), ChannelKind::kStreaming,
+      ChannelStrictness::kProvenMutuallyExclusive, FlowControl::kReadyValid);
+  input.channel_interface()->SetFlopKind(FlopKind::kNone);
+  output.channel_interface()->SetFlopKind(FlopKind::kNone);
+  BValue token = pb.AfterAll({});
+  // Both peeks observe the same head before the consuming receive.
+  BValue first = pb.Peek(input, token);
+  BValue second = pb.Peek(input, token);
+  BValue valid = pb.And(pb.TupleIndex(first, 2), pb.TupleIndex(second, 2));
+  BValue received = pb.ReceiveIf(
+      input, pb.AfterAll({pb.TupleIndex(first, 0), pb.TupleIndex(second, 0)}),
+      valid);
+  pb.SendIf(output, pb.TupleIndex(received, 0), valid,
+            pb.TupleIndex(received, 1));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+  XLS_ASSERT_OK(package->SetTop(proc));
+
+  TestDelayEstimator delay_estimator;
+  XLS_ASSERT_OK_AND_ASSIGN(
+      verilog::CodegenResult result,
+      Codegen(package.get(),
+              verilog::CodegenOptions()
+                  .clock_name("clk")
+                  .emit_as_pipeline(true)
+                  .use_system_verilog(UseSystemVerilog()),
+              SchedulingOptions().clock_period_ps(50).pipeline_stages(1),
+              &delay_estimator));
+
+  ExpectVerilogEqualToGoldenFile(GoldenFilePath(kTestName, kTestdataPath),
+                                 result.verilog_text);
+}
+
+TEST_P(CodegenProcTest, OnePeekTwoRecvs) {
+  auto package = std::make_unique<Package>(TestBaseName());
+  ProcBuilder pb(NewStyleProc{}, "Peek", package.get());
+  BReceiveChannel input = pb.AddInputChannel(
+      "_req_r", package->GetBitsType(32), ChannelKind::kStreaming,
+      ChannelStrictness::kProvenMutuallyExclusive, FlowControl::kReadyValid);
+  BSendChannel output = pb.AddOutputChannel(
+      "_resp_s", package->GetBitsType(32), ChannelKind::kStreaming,
+      ChannelStrictness::kProvenMutuallyExclusive, FlowControl::kReadyValid);
+  input.channel_interface()->SetFlopKind(FlopKind::kNone);
+  output.channel_interface()->SetFlopKind(FlopKind::kNone);
+  BValue token = pb.AfterAll({});
+  BValue peek = pb.Peek(input, token);
+  BValue peek_token = pb.TupleIndex(peek, 0);
+  BValue valid = pb.TupleIndex(peek, 2);
+  BValue large = pb.UGt(pb.TupleIndex(peek, 1), pb.Literal(UBits(4, 32)));
+  // The receives are mutually exclusive. Large packets are increased by ten.
+  BValue large_received = pb.ReceiveIf(input, peek_token, pb.And(valid, large));
+  BValue small_received =
+      pb.ReceiveIf(input, peek_token, pb.And(valid, pb.Not(large)));
+  BValue data = pb.Select(large, {pb.TupleIndex(small_received, 1),
+                                  pb.Add(pb.TupleIndex(large_received, 1),
+                                         pb.Literal(UBits(10, 32)))});
+  pb.SendIf(output,
+            pb.AfterAll({pb.TupleIndex(large_received, 0),
+                         pb.TupleIndex(small_received, 0)}),
+            valid, data);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+  XLS_ASSERT_OK(package->SetTop(proc));
+
+  TestDelayEstimator delay_estimator;
+  XLS_ASSERT_OK_AND_ASSIGN(
+      verilog::CodegenResult result,
+      Codegen(package.get(),
+              verilog::CodegenOptions()
+                  .clock_name("clk")
+                  .emit_as_pipeline(true)
+                  .use_system_verilog(UseSystemVerilog()),
+              SchedulingOptions().clock_period_ps(50).pipeline_stages(1),
+              &delay_estimator));
+
+  ExpectVerilogEqualToGoldenFile(GoldenFilePath(kTestName, kTestdataPath),
+                                 result.verilog_text);
+}
+
 INSTANTIATE_TEST_SUITE_P(CodegenProcTestInstantiation, CodegenProcTest,
                          testing::ValuesIn(verilog::kDefaultSimulationTargets),
                          verilog::ParameterizedTestName<CodegenProcTest>);
