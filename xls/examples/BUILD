@@ -1562,3 +1562,89 @@ xls_dslx_verilog(
     library = ":const_match_dslx",
     verilog_file = "const_match.sv",
 )
+
+xls_dslx_library(
+    name = "content_based_arbiter_dslx",
+    srcs = ["content_based_arbiter.x"],
+)
+
+xls_dslx_test(
+    name = "content_based_arbiter_dslx_test",
+    srcs = ["content_based_arbiter.x"],
+    dslx_test_args = {"compare": "jit"},
+)
+
+xls_dslx_verilog(
+    name = "content_based_arbiter_verilog",
+    codegen_args = {
+        "module_name": "content_based_arbiter",
+        "delay_model": "unit",
+        "pipeline_stages": "4",
+        "reset": "rst",
+    },
+    dslx_top = "PeekContentBasedArbiterInst",
+    ir_conv_args = {"lower_to_proc_scoped_channels": "true"},
+    library = ":content_based_arbiter_dslx",
+    verilog_file = "content_based_arbiter.sv",
+)
+
+xls_dslx_library(
+    name = "peek_dslx",
+    srcs = ["peek.x"],
+)
+
+xls_dslx_test(
+    name = "peek_dslx_test",
+    size = "small",
+    srcs = ["peek.x"],
+)
+
+xls_dslx_ir(
+    name = "peek_ir",
+    dslx_top = "Peek",
+    ir_conv_args = {"lower_to_proc_scoped_channels": "true"},
+    ir_file = "peek.ir",
+    library = ":peek_dslx",
+)
+
+xls_dslx_opt_ir(
+    name = "peek_opt_ir",
+    srcs = ["peek.x"],
+    dslx_top = "Peek",
+    ir_conv_args = {"lower_to_proc_scoped_channels": "true"},
+)
+
+cc_xls_ir_wrapper(
+    name = "peek_jit_wrapper",
+    src = ":peek_opt_ir",
+    jit_wrapper_args = {
+        "class_name": "Peek",
+        "namespace": "xls::examples",
+    },
+    wrapper_type = "PROC",
+)
+
+cc_test(
+    name = "peek_jit_test",
+    srcs = ["peek_test.cc"],
+    deps = [
+        ":peek_jit_wrapper",
+        "//xls/common:xls_gunit_main",
+        "//xls/common/status:matchers",
+        "//xls/ir:value",
+        "@googletest//:gtest",
+    ],
+)
+
+xls_dslx_verilog(
+    name = "peek_verilog",
+    codegen_args = {
+        "module_name": "Peek",
+        "pipeline_stages": "1",
+        "reset": "rst",
+    },
+    ir_conv_args = {"lower_to_proc_scoped_channels": "true"},
+    library = ":peek_dslx",
+    dslx_top = "Peek",
+    verilog_file = "peek.sv",
+)
