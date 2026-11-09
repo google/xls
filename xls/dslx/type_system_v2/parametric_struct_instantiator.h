@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "absl/status/statusor.h"
+#include "absl/types/span.h"
 #include "xls/dslx/frontend/ast.h"
 #include "xls/dslx/frontend/pos.h"
 #include "xls/dslx/interp_value.h"
@@ -55,11 +56,18 @@ class ParametricStructInstantiator {
       const std::vector<InterpValue>& explicit_parametrics,
       std::optional<const StructInstanceBase*> instantiator_node) = 0;
 
+  // Returns an instantiated sum type annotation. Uses explicit arguments and
+  // defaults, inferring missing parametrics from the payloads of all
+  // constructors in `instantiator_nodes`.
+  //
+  // For example, given `enum Box<T: type> { Value(T) }`, the payload of
+  // `Box::Value(u8:2)` tells us that `T` is `u8`.
   virtual absl::StatusOr<const TypeAnnotation*> InstantiateParametricSum(
       Module& module, const Span& span,
       std::optional<const ParametricContext*> parent_context,
       const SumDef& sum_def,
-      const std::vector<InterpValue>& explicit_parametrics) = 0;
+      const std::vector<InterpValue>& explicit_parametrics,
+      absl::Span<const SumConstructorExpr> instantiator_nodes) = 0;
 
   // Converts the `member_type` of some member of the entity referenced by
   // `struct_or_proc_ref` into a form that has any struct parametrics replaced

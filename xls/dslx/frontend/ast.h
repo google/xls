@@ -594,10 +594,9 @@ class TupleTypeAnnotation : public TypeAnnotation {
 // cast type targets, etc.) we wrap that up in the TypeAnnotation AST construct
 // using this type.
 //
-// If a `TypeRefTypeAnnotation` originates as the type of a `StructInstance`
-// node, then it may capture that node as its `instantiator`, indicating that
-// the types of the actual member expressions in that instance should be used to
-// infer any implicit parametrics.
+// A `TypeRefTypeAnnotation` for an aggregate instance can refer back to the
+// expression that constructed it. Type inference uses the types of that
+// expression's members to infer implicit parametrics.
 class TypeRefTypeAnnotation : public TypeAnnotation {
  public:
   static constexpr TypeAnnotationKind kAnnotationKind =
@@ -606,7 +605,7 @@ class TypeRefTypeAnnotation : public TypeAnnotation {
   TypeRefTypeAnnotation(
       Module* owner, Span span, TypeRef* type_ref,
       std::vector<ExprOrType> parametrics,
-      std::optional<const StructInstanceBase*> instantiator = std::nullopt);
+      std::optional<const Expr*> construction_origin = std::nullopt);
 
   ~TypeRefTypeAnnotation() override;
 
@@ -625,14 +624,18 @@ class TypeRefTypeAnnotation : public TypeAnnotation {
 
   const std::vector<ExprOrType>& parametrics() const { return parametrics_; }
 
-  std::optional<const StructInstanceBase*> instantiator() const {
-    return instantiator_;
+  std::optional<const Expr*> construction_origin() const {
+    return construction_origin_;
+  }
+  // Updates the construction origin once the cloner has the full node map.
+  void set_construction_origin(std::optional<const Expr*> origin) {
+    construction_origin_ = origin;
   }
 
  private:
   TypeRef* type_ref_;
   std::vector<ExprOrType> parametrics_;
-  std::optional<const StructInstanceBase*> instantiator_;
+  std::optional<const Expr*> construction_origin_;
 };
 
 // A type annotation that is a reference to a type variable created either by

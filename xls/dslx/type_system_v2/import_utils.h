@@ -89,6 +89,11 @@ absl::StatusOr<std::optional<SumConstructorRef>> ResolveSumConstructor(
 absl::StatusOr<std::optional<SumConstructorRef>> ResolveSumConstructor(
     const TypeAnnotation* annotation, const ImportData& import_data);
 
+// Returns a type inference error at `ref` for an unsupported sum constructor,
+// such as `T::Some` when `T` is a type parameter.
+absl::Status UnsupportedGenericSumConstructorError(const ColonRef& ref,
+                                                   const FileTable& file_table);
+
 // Returns node if it is a StructInstance or SplatStructInstance. Returns
 // nullptr otherwise.
 const StructInstanceBase* CastToStructInstanceBase(const AstNode* node);
