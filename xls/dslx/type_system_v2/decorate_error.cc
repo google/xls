@@ -150,7 +150,9 @@ absl::StatusOr<const TypeAnnotation*> DecorateError(
               "$0. The body of function `$1` does not actually return the "
               "function's declared return type, which is `$2`",
               error.message(), (*function)->identifier(),
-              formal_return_type->annotation->ToString()),
+              (*function)->return_type() != nullptr
+                  ? (*function)->return_type()->ToString()
+                  : formal_return_type->annotation->ToString()),
           file_table);
     }
   }
