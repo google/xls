@@ -603,24 +603,53 @@ class InferenceTableImpl : public InferenceTable {
         node, [=](NodeData& data) { data.type_variable = variable; });
   }
 
-  const BoundConstruction* RegisterBoundConstruction(
-      BoundConstruction construction) override {
-    const Expr* expression = GetConstructionSource(construction.expression());
-    auto [it, inserted] = bound_constructions_.try_emplace(expression, nullptr);
-    if (inserted) {
-      it->second = std::make_unique<const BoundConstruction>(
-          expression, construction.declaration(),
-          construction.correspondence());
+  void RegisterInvocation(const Invocation* invocation) override {
+    const auto [it, inserted] = registered_invocations_.emplace(
+        invocation, registered_invocations_.size());
+    const auto data = node_data_.find(invocation);
+    if (inserted && data != node_data_.end() &&
+        data->second.type_variable.has_value()) {
+      const InferenceVariable* variable = *data->second.type_variable;
+      invocations_by_type_variable_[variable].emplace(it->second, invocation);
+      cache_.InvalidateVariable(std::nullopt, variable->name_ref());
     }
-    return it->second.get();
+  }
+
+  const BoundConstruction* RegisterBoundConstruction(
+      BoundConstruction construction,
+      std::optional<const ParametricContext*> context) override {
+    const Expr* expression = GetConstructionSource(construction.expression());
+    auto& bindings = bound_constructions_[expression];
+    const auto existing = bindings.find(context);
+    if (existing != bindings.end()) {
+      return existing->second.get();
+    }
+    auto record =
+        expression == construction.expression()
+            ? std::make_unique<const BoundConstruction>(std::move(construction))
+            : std::make_unique<const BoundConstruction>(
+                  expression, construction.declaration(),
+                  construction.correspondence());
+    const BoundConstruction* result = record.get();
+    bindings.emplace(context, std::move(record));
+    return result;
   }
 
   std::optional<const BoundConstruction*> GetBoundConstruction(
-      const Expr* expression) const override {
-    auto it = bound_constructions_.find(GetConstructionSource(expression));
-    return it == bound_constructions_.end()
+      const Expr* expression,
+      std::optional<const ParametricContext*> context) const override {
+    const auto bindings =
+        bound_constructions_.find(GetConstructionSource(expression));
+    if (bindings == bound_constructions_.end()) {
+      return std::nullopt;
+    }
+    auto binding = bindings->second.find(context);
+    if (binding == bindings->second.end() && context.has_value()) {
+      binding = bindings->second.find(std::nullopt);
+    }
+    return binding == bindings->second.end()
                ? std::nullopt
-               : std::make_optional(it->second.get());
+               : std::make_optional(binding->second.get());
   }
 
   std::optional<const TypeAnnotation*> GetTypeAnnotation(
@@ -700,12 +729,10 @@ class InferenceTableImpl : public InferenceTable {
   GetInvocationsFeedingTypeVariable(const NameRef* ref) const override {
     XLS_ASSIGN_OR_RETURN(const InferenceVariable* variable, GetVariable(ref));
     std::vector<const Invocation*> result;
-    const auto it = invocations_feeding_type_variable_.find(variable);
-    if (it != invocations_feeding_type_variable_.end()) {
-      for (const Invocation* invocation : it->second) {
-        if (!IsSumConstructor(invocation)) {
-          result.push_back(invocation);
-        }
+    const auto it = invocations_by_type_variable_.find(variable);
+    if (it != invocations_by_type_variable_.end()) {
+      for (const auto& [order, invocation] : it->second) {
+        result.push_back(invocation);
       }
     }
     return result;
@@ -798,6 +825,7 @@ class InferenceTableImpl : public InferenceTable {
     // XLS_RETURN_IF_ERROR(
     //     VerifyClone(input, all_pairs.at(input),
     //     *input->owner()->file_table()));
+    std::vector<std::pair<int64_t, const Invocation*>> cloned_invocations;
     for (const auto& [old_node, new_node] : all_pairs) {
       if (old_node != new_node) {
         const auto it = node_data_.find(old_node);
@@ -826,6 +854,16 @@ class InferenceTableImpl : public InferenceTable {
           }
         }
         if (old_node->kind() == new_node->kind()) {
+          if (old_node->kind() == AstNodeKind::kInvocation) {
+            const auto* invocation =
+                absl::down_cast<const Invocation*>(old_node);
+            const auto registration = registered_invocations_.find(invocation);
+            if (registration != registered_invocations_.end()) {
+              cloned_invocations.emplace_back(
+                  registration->second,
+                  absl::down_cast<const Invocation*>(new_node));
+            }
+          }
           // Clone intentionally represents the same use, sharing variables.
           // Keep its canonical borrowed source even if a generic target is
           // bound only later. Fresh uses go through normal AST repopulation.
@@ -835,6 +873,12 @@ class InferenceTableImpl : public InferenceTable {
           }
         }
       }
+    }
+    // `all_pairs` is unordered. Register cloned calls, including nested calls,
+    // in the order in which the original calls were registered.
+    absl::c_sort(cloned_invocations);
+    for (const auto& [order, invocation] : cloned_invocations) {
+      RegisterInvocation(invocation);
     }
     return all_pairs.at(input);
   }
@@ -1067,11 +1111,23 @@ class InferenceTableImpl : public InferenceTable {
       cache_.InvalidateVariable(/*parametric_context=*/std::nullopt,
                                 (*old_variable)->name_ref());
     }
-    if (node_data.type_variable.has_value()) {
-      if (node->kind() == AstNodeKind::kInvocation) {
-        invocations_feeding_type_variable_[*node_data.type_variable].push_back(
-            absl::down_cast<const Invocation*>(node));
+    if (old_variable != node_data.type_variable) {
+      if (node != nullptr && node->kind() == AstNodeKind::kInvocation) {
+        const auto* invocation = absl::down_cast<const Invocation*>(node);
+        const auto registration = registered_invocations_.find(invocation);
+        if (registration != registered_invocations_.end()) {
+          if (old_variable.has_value()) {
+            invocations_by_type_variable_.at(*old_variable)
+                .erase(registration->second);
+          }
+          if (node_data.type_variable.has_value()) {
+            invocations_by_type_variable_[*node_data.type_variable].emplace(
+                registration->second, invocation);
+          }
+        }
       }
+    }
+    if (node_data.type_variable.has_value()) {
       cache_.InvalidateVariable(/*parametric_context=*/std::nullopt,
                                 (*node_data.type_variable)->name_ref());
     }
@@ -1132,10 +1188,16 @@ class InferenceTableImpl : public InferenceTable {
   absl::flat_hash_map<const ParametricContext*,
                       absl::flat_hash_map<const NameDef*, ExprOrType>>
       parametric_value_exprs_;
-  absl::flat_hash_map<const InferenceVariable*, std::vector<const Invocation*>>
-      invocations_feeding_type_variable_;
+  // Index each variable's calls by registration order. If a call changes
+  // variables, move just that entry, keeping its original order.
+  absl::flat_hash_map<const Invocation*, int64_t> registered_invocations_;
+  absl::flat_hash_map<const InferenceVariable*,
+                      std::map<int64_t, const Invocation*>>
+      invocations_by_type_variable_;
   absl::flat_hash_map<
-      const Expr*, std::unique_ptr<const BoundConstruction>>
+      const Expr*,
+      absl::flat_hash_map<std::optional<const ParametricContext*>,
+                          std::unique_ptr<const BoundConstruction>>>
       bound_constructions_;
   // Only equivalent-use Clone aliases live here, never fresh generated uses.
   absl::flat_hash_map<const Expr*, const Expr*> construction_sources_;

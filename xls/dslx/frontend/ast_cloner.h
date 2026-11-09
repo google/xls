@@ -99,9 +99,10 @@ CloneReplacer NameRefReplacer(
 // used as a wholesale replacement subtree, and cloning does not delve into the
 // children of the original node.
 //
-// After cloning the subtree, the cloner updates each member projection to
-// refer to the cloned declaration if there is one. This step leaves
-// annotations returned by `replacer` unchanged.
+// After cloning the subtree, the cloner remaps construction origins to their
+// cloned constructor expressions and member projections to their cloned
+// declarations, if those nodes were also cloned. Annotations returned by
+// `replacer` remain unchanged.
 //
 // Accepts nullptr, returning nullptr.
 absl::StatusOr<AstNode*> CloneAst(const AstNode* root,
