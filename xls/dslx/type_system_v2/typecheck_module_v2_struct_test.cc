@@ -615,6 +615,17 @@ fn main() -> imported::S<32> {
   XLS_EXPECT_OK(TypecheckV2(kProgram, "main", &import_data));
 }
 
+TEST(TypecheckV2StructTest, StructComparesImportedTypeArgument) {
+  ImportData data = CreateImportDataForTest();
+  XLS_ASSERT_OK(TypecheckV2("pub type Word = u8;", "words", &data));
+  XLS_ASSERT_OK(TypecheckV2(R"(#![feature(generics)]
+import words;
+struct Wrap<T: type> { value: T }
+fn f(x: Wrap<words::Word>) -> Wrap<u8> { x }
+)",
+                            "main", &data));
+}
+
 TEST(TypecheckV2StructTest, ImportedParametricStructInstance) {
   constexpr std::string_view kImported = R"(
 pub struct S<N: u32> { field: uN[N] }

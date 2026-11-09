@@ -364,8 +364,13 @@ class StatefulResolver : public TypeAnnotationResolver {
       std::vector<const TypeAnnotation*> annotations, const Span& span,
       TypeAnnotationFilter filter, bool require_bits_like,
       bool* used_error_handler) override {
-    XLS_RETURN_IF_ERROR(ResolveIndirectTypeAnnotations(
-        parametric_context, context_node, annotations, filter));
+    FilterAnnotations(annotations, filter);
+    const ResolutionMode mode = ModeForUnification(annotations);
+    for (const TypeAnnotation*& annotation : annotations) {
+      XLS_ASSIGN_OR_RETURN(annotation,
+                           ResolveInternal(parametric_context, context_node,
+                                           annotation, filter, mode));
+    }
 
     if (require_bits_like) {
       for (const TypeAnnotation* annotation : annotations) {
@@ -439,7 +444,7 @@ class StatefulResolver : public TypeAnnotationResolver {
       std::optional<const AstNode*> context_node,
       const TypeAnnotation* annotation, TypeAnnotationFilter filter) override {
     return ResolveInternal(parametric_context, context_node, annotation, filter,
-                           /*type_refs_only=*/false);
+                           ResolutionMode::kFull);
   }
 
   absl::StatusOr<const TypeAnnotation*> ResolveTypeRefs(
@@ -448,15 +453,117 @@ class StatefulResolver : public TypeAnnotationResolver {
       const TypeAnnotation* annotation) override {
     return ResolveInternal(parametric_context, context_node, annotation,
                            TypeAnnotationFilter::None(),
-                           /*type_refs_only=*/true);
+                           ResolutionMode::kTypeRefsOnly);
   }
 
  private:
+  enum class ResolutionMode { kTypeRefsOnly, kFull, kForComparison };
+
+  // Any contributes no competing type argument.
+  static ResolutionMode ModeForUnification(
+      absl::Span<const TypeAnnotation* const> annotations) {
+    bool seen_type = false;
+    for (const TypeAnnotation* annotation : annotations) {
+      if (annotation->IsAnnotation<AnyTypeAnnotation>()) {
+        continue;
+      }
+      if (seen_type) {
+        return ResolutionMode::kForComparison;
+      }
+      seen_type = true;
+    }
+    return ResolutionMode::kFull;
+  }
+
+  // A merge of S<8> with another S<8> can introduce a default such as
+  // Leaf<words::Word>. Resolve it before comparing with a third type. Leave
+  // bare constructors and applications that still need inference alone.
+  static absl::StatusOr<bool> NeedsDefaultResolution(
+      const TypeRefTypeAnnotation* type) {
+    if (type->parametrics().empty() || type->instantiator().has_value()) {
+      return false;
+    }
+    const TypeDefinition& def = type->type_ref()->type_definition();
+    const auto* structure = std::get_if<StructDef*>(&def);
+    if (structure == nullptr) {
+      return false;
+    }
+    const auto& bindings = (*structure)->parametric_bindings();
+    NeedsResolutionDetector detector;
+    for (int64_t i = type->parametrics().size(); i < bindings.size(); ++i) {
+      const std::optional<ExprOrType> arg = bindings[i]->default_expr_or_type();
+      if (!arg.has_value()) {
+        return false;
+      }
+      if (const auto* default_type = std::get_if<TypeAnnotation*>(&*arg)) {
+        XLS_RETURN_IF_ERROR((*default_type)->Accept(&detector));
+      }
+    }
+    return detector.needs_resolution();
+  }
+
+  // In Box<words::Word>, the parser represents words::Word as an expression.
+  // Expose its annotation so the ordinary resolution loop can visit it.
+  absl::StatusOr<std::optional<AstNode*>> ExposeTypeArguments(
+      const TypeRefTypeAnnotation* annotation,
+      std::optional<const ParametricContext*> parametric_context,
+      TypeAnnotationFilter filter) {
+    const auto& arguments = annotation->parametrics();
+    std::vector<ExprOrType> exposed;
+    for (int64_t i = 0; i < arguments.size(); ++i) {
+      const auto* expr = std::get_if<Expr*>(&arguments[i]);
+      if (expr == nullptr) {
+        continue;
+      }
+      if (auto type = GetColonRefTypeArgument(table_, *expr)) {
+        if (exposed.empty()) {
+          exposed = arguments;
+        }
+        // Unwrap the alias before cloning. Substituting its borrowed target
+        // into a later clone would reparent the declaration's annotation.
+        XLS_ASSIGN_OR_RETURN(
+            std::optional<AstNode*> target,
+            ReplaceTypeAliasWithTarget(*type, parametric_context, filter));
+        exposed[i] = target.has_value()
+                         ? absl::down_cast<TypeAnnotation*>(*target)
+                         : const_cast<TypeAnnotation*>(*type);
+      }
+    }
+    XLS_ASSIGN_OR_RETURN(bool complete_defaults,
+                         NeedsDefaultResolution(annotation));
+    if (exposed.empty()) {
+      if (!complete_defaults) {
+        return std::nullopt;
+      }
+      exposed = arguments;
+    }
+    // Module::Make reparents children. Clone the view to leave borrowed types
+    // and the original arguments intact. The enclosing clone copies the flags.
+    TypeRefTypeAnnotation view(annotation->owner(), annotation->span(),
+                               annotation->type_ref(), std::move(exposed),
+                               annotation->instantiator());
+    XLS_ASSIGN_OR_RETURN(AstNode * clone,
+                         table_.Clone(&view, &NoopCloneReplacer));
+    if (!complete_defaults) {
+      return clone;
+    }
+    // Instantiate this application alone. The next pass visits any imported
+    // arguments in its defaults before the unifier compares it to a peer.
+    XLS_ASSIGN_OR_RETURN(
+        const TypeAnnotation* applied,
+        ResolveAndUnifyTypeAnnotations(
+            parametric_context, /*context_node=*/std::nullopt,
+            {absl::down_cast<TypeAnnotation*>(clone)}, annotation->span(),
+            filter, /*require_bits_like=*/false,
+            /*used_error_handler=*/nullptr));
+    return const_cast<TypeAnnotation*>(applied);
+  }
+
   absl::StatusOr<const TypeAnnotation*> ResolveInternal(
       std::optional<const ParametricContext*> parametric_context,
       std::optional<const AstNode*> context_node,
       const TypeAnnotation* annotation, TypeAnnotationFilter filter,
-      bool type_refs_only) {
+      ResolutionMode mode) {
     TypeSystemTrace trace =
         tracer_.TraceResolve(annotation, parametric_context);
     // This is purely to avoid wasting time on annotations that clearly need no
@@ -492,6 +599,15 @@ class StatefulResolver : public TypeAnnotationResolver {
           &replaced_anything,
           [&](const AstNode* node, Module*,
               const absl::flat_hash_map<const AstNode*, AstNode*>&) {
+            if (mode == ResolutionMode::kForComparison &&
+                node->kind() == AstNodeKind::kTypeAnnotation) {
+              const auto* type = absl::down_cast<const TypeAnnotation*>(node);
+              if (type->IsAnnotation<TypeRefTypeAnnotation>()) {
+                return ExposeTypeArguments(
+                    type->AsAnnotation<TypeRefTypeAnnotation>(),
+                    parametric_context, filter);
+              }
+            }
             return ReplaceIndirectTypeAnnotations(
                 node, parametric_context, context_node, annotation, filter);
           });
@@ -503,7 +619,7 @@ class StatefulResolver : public TypeAnnotationResolver {
           });
       XLS_ASSIGN_OR_RETURN(
           AstNode * clone,
-          table_.Clone(annotation, type_refs_only
+          table_.Clone(annotation, mode == ResolutionMode::kTypeRefsOnly
                                        ? std::move(replace_type_aliases)
                                        : ChainCloneReplacers(
                                              std::move(replace_indirect),
