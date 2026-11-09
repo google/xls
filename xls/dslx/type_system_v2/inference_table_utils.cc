@@ -38,6 +38,7 @@
 #include "xls/common/status/ret_check.h"
 #include "xls/common/status/status_macros.h"
 #include "xls/dslx/errors.h"
+#include "xls/dslx/frontend/aggregate_construction.h"
 #include "xls/dslx/frontend/ast.h"
 #include "xls/dslx/frontend/ast_cloner.h"
 #include "xls/dslx/frontend/ast_node_visitor_with_default.h"
@@ -81,6 +82,113 @@ absl::StatusOr<const TypeAnnotation*> GetTypeArgumentAnnotation(
 }
 
 }  // namespace
+
+absl::StatusOr<const NameRef*> DefineInternalTypeVariable(
+    const AstNode* definer, std::string_view name_piece,
+    std::optional<const TypeAnnotation*> declaration_annotation,
+    InferenceTable& table, const FileTable& file_table,
+    std::string_view module_name) {
+  const std::optional<Span> span = definer->GetSpan();
+  const std::string span_str =
+      span.has_value() ? span->ToString(file_table) : "<unknown>";
+  return table.DefineInternalVariable(
+      InferenceVariableKind::kType, const_cast<AstNode*>(definer),
+      absl::Substitute("internal_type_$0_at_$1_in_$2", name_piece, span_str,
+                       module_name),
+      declaration_annotation);
+}
+
+absl::StatusOr<std::vector<const NameRef*>> ConstrainPositionalMembers(
+    absl::Span<Expr* const> members,
+    absl::Span<const TypeAnnotation* const> annotations, InferenceTable& table,
+    const FileTable& file_table, std::string_view module_name) {
+  XLS_RET_CHECK_EQ(members.size(), annotations.size());
+  std::vector<const NameRef*> member_variables;
+  member_variables.reserve(members.size());
+  for (int64_t i = 0; i < members.size(); ++i) {
+    std::optional<const TypeAnnotation*> annotation;
+    if (annotations[i] != nullptr) {
+      annotation = annotations[i];
+      XLS_RETURN_IF_ERROR(table.SetTypeAnnotation(members[i], *annotation));
+    }
+    XLS_ASSIGN_OR_RETURN(
+        const NameRef* member_variable,
+        DefineInternalTypeVariable(members[i], absl::StrCat("member_", i),
+                                   annotation, table, file_table, module_name));
+    XLS_RETURN_IF_ERROR(table.SetTypeVariable(members[i], member_variable));
+    member_variables.push_back(member_variable);
+  }
+  return member_variables;
+}
+
+absl::StatusOr<NamedFieldCorrespondence> ValidateAndBindNamedMembers(
+    const Span& span,
+    absl::Span<const std::pair<std::string, Expr*>> actual_members,
+    const NamedFields& formal_members, std::string_view aggregate_name,
+    bool is_struct, bool requires_all_members, const FileTable& file_table,
+    bool allow_default_io_members) {
+  std::vector<std::string_view> names;
+  names.reserve(actual_members.size());
+  for (const auto& [name, expr] : actual_members) {
+    names.push_back(name);
+  }
+  NamedFieldBindingResult result = BindNamedFields(formal_members, names);
+  if (const auto* unknown = std::get_if<UnknownNamedField>(&result)) {
+    const auto& [name, expr] = actual_members[unknown->source_index];
+    return TypeInferenceErrorStatus(
+        expr->span(), nullptr,
+        is_struct
+            ? absl::Substitute(
+                  "Struct `$0` has no member `$1`, but it was provided by "
+                  "this instance.",
+                  aggregate_name, name)
+            : absl::Substitute(
+                  "Constructor `$0` has no member `$1`, but it was "
+                  "provided by this instance.",
+                  aggregate_name, name),
+        file_table);
+  }
+  if (const auto* duplicate = std::get_if<DuplicateNamedField>(&result)) {
+    const auto& [name, expr] = actual_members[duplicate->source_index];
+    return TypeInferenceErrorStatus(
+        expr->span(), nullptr,
+        is_struct ? absl::Substitute(
+                        "Duplicate value seen for `$0` in this `$1` struct "
+                        "instance.",
+                        name, aggregate_name)
+                  : absl::Substitute(
+                        "Duplicate value seen for `$0` in constructor `$1`.",
+                        name, aggregate_name),
+        file_table);
+  }
+  NamedFieldCorrespondence& correspondence =
+      std::get<NamedFieldCorrespondence>(result);
+  std::vector<std::string_view> missing;
+  if (requires_all_members) {
+    for (int64_t i = 0; i < correspondence.size(); ++i) {
+      if (!correspondence[i].has_value() &&
+          !(allow_default_io_members &&
+            IsIoObjectAnnotation(formal_members.members()[i]->type()))) {
+        missing.push_back(formal_members.members()[i]->name());
+      }
+    }
+  }
+  if (!missing.empty()) {
+    absl::c_sort(missing);
+    return TypeInferenceErrorStatus(
+        span, nullptr,
+        absl::Substitute(
+            is_struct ? "Instance of struct `$0` is missing member(s): $1"
+                      : "Instance of constructor `$0` is missing member(s): $1",
+            aggregate_name,
+            absl::StrJoin(missing, ", ",
+                          [](std::string* out, std::string_view piece) {
+                            absl::StrAppend(out, "`", piece, "`");
+                          })),
+        file_table);
+  }
+  return std::move(correspondence);
+}
 
 absl::Status ValidatePhase1SumPayloadMemberType(
     const SumDef& sum_def, const SumVariant& variant,

@@ -697,6 +697,11 @@ class Visitor : public AstNodeVisitorWithDefault {
   }
 
   absl::Status HandleInvocation(const Invocation* invocation) override {
+    if (const ColonRef* callee = GetColonRefCallee(*invocation);
+        callee != nullptr && ti_->IsSumConstructor(callee)) {
+      // Sum constructors have no function body to collect constants from.
+      return absl::OkStatus();
+    }
     if (!IsBuiltinFn(invocation->callee())) {
       std::optional<const Function*> f =
           table_.GetCalleeInCallerContext(invocation, parametric_context_);

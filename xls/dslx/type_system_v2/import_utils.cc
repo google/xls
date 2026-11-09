@@ -398,6 +398,59 @@ absl::StatusOr<std::optional<SumConstructorRef>> ResolveSumConstructor(
       import_data);
 }
 
+const StructInstanceBase* CastToStructInstanceBase(const AstNode* node) {
+  if (node != nullptr && (node->kind() == AstNodeKind::kStructInstance ||
+                          node->kind() == AstNodeKind::kSplatStructInstance)) {
+    return absl::down_cast<const StructInstanceBase*>(node);
+  }
+  return nullptr;
+}
+
+const Expr* SumConstructorView::expression() const { return expression_; }
+
+const ColonRef* SumConstructorView::constructor_ref() const {
+  if (expression_->kind() == AstNodeKind::kColonRef) {
+    return absl::down_cast<const ColonRef*>(expression_);
+  }
+  if (expression_->kind() == AstNodeKind::kInvocation) {
+    const auto* invocation = absl::down_cast<const Invocation*>(expression_);
+    return absl::down_cast<const ColonRef*>(invocation->callee());
+  }
+  const auto* instance =
+      absl::down_cast<const StructInstanceBase*>(expression_);
+  const auto* annotation =
+      instance->struct_ref()->AsAnnotation<TypeRefTypeAnnotation>();
+  return std::get<ColonRef*>(annotation->type_ref()->type_definition());
+}
+
+SumVariant::PayloadShape SumConstructorView::payload_shape() const {
+  if (expression_ != nullptr && expression_->kind() == AstNodeKind::kColonRef) {
+    return SumVariant::PayloadShape::kUnit;
+  }
+  if (expression_ != nullptr &&
+      expression_->kind() == AstNodeKind::kInvocation) {
+    return SumVariant::PayloadShape::kTuple;
+  }
+  return SumVariant::PayloadShape::kStruct;
+}
+
+absl::Span<Expr* const> SumConstructorView::tuple_args() const {
+  if (expression_ != nullptr &&
+      expression_->kind() == AstNodeKind::kInvocation) {
+    return absl::down_cast<const Invocation*>(expression_)->args();
+  }
+  return {};
+}
+
+absl::Span<const std::pair<std::string, Expr*>>
+SumConstructorView::struct_args() const {
+  if (const StructInstanceBase* instance =
+          CastToStructInstanceBase(expression_)) {
+    return instance->GetUnorderedMembers();
+  }
+  return {};
+}
+
 absl::StatusOr<std::optional<SumConstructorRef>> ResolveSumConstructor(
     const Invocation* invocation, const ImportData& import_data) {
   if (const ColonRef* constructor = GetColonRefCallee(*invocation)) {
@@ -426,6 +479,39 @@ absl::StatusOr<std::optional<SumConstructorRef>> ResolveSumConstructor(
     return resolved;
   }
   return std::nullopt;
+}
+
+absl::StatusOr<std::optional<SumConstructorRef>> ResolveSumConstructor(
+    const StructInstanceBase* instance, const ImportData& import_data) {
+  XLS_ASSIGN_OR_RETURN(
+      std::optional<SumConstructorRef> resolved,
+      ResolveSumConstructor(instance->struct_ref(), import_data));
+  if (resolved.has_value()) {
+    const auto* annotation =
+        instance->struct_ref()->AsAnnotation<TypeRefTypeAnnotation>();
+    if (!annotation->parametrics().empty()) {
+      return ParseErrorStatus(
+          instance->span(),
+          "Explicit parametrics belong on the sum type, not the "
+          "constructor; use `Name<T>::Variant { ... }`.",
+          import_data.file_table());
+    }
+    if (!resolved->variant->is_struct()) {
+      return TypeInferenceErrorStatusForAnnotation(
+          instance->span(), instance->struct_ref(),
+          absl::Substitute(
+              "Attempted to instantiate non-struct type `$0` as a struct.",
+              instance->struct_ref()->ToString()),
+          import_data.file_table());
+    }
+    if (instance->kind() == AstNodeKind::kSplatStructInstance) {
+      return TypeInferenceErrorStatusForAnnotation(
+          instance->span(), instance->struct_ref(),
+          "Struct-style sum constructors do not support splat syntax.",
+          import_data.file_table());
+    }
+  }
+  return resolved;
 }
 
 absl::StatusOr<absl::optional_ref<ModuleInfo>> GetImportedModuleInfo(

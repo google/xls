@@ -958,8 +958,11 @@ absl::StatusOr<InterpValue> BytecodeEmitter::HandleColonRefToValue(
 }
 
 absl::Status BytecodeEmitter::HandleColonRef(const ColonRef* node) {
+  if (type_info_->IsSumConstructor(node)) {
+    return absl::UnimplementedError(
+        "Semantic sum execution is not supported by the bytecode runtime.");
+  }
   XLS_ASSIGN_OR_RETURN(InterpValue value, HandleColonRefInternal(node));
-
   Add(Bytecode::MakeLiteral(node->span(), value));
   return absl::OkStatus();
 }
@@ -1303,6 +1306,10 @@ absl::Status BytecodeEmitter::PushResolvedCallee(const Invocation* invocation) {
 }
 
 absl::Status BytecodeEmitter::HandleInvocation(const Invocation* node) {
+  if (type_info_->IsSumConstructor(node)) {
+    return absl::UnimplementedError(
+        "Semantic sum execution is not supported by the bytecode runtime.");
+  }
   if (NameRef* name_ref = dynamic_cast<NameRef*>(node->callee());
       name_ref != nullptr && name_ref->IsBuiltin()) {
     VLOG(10) << "HandleInvocation; builtin name_ref: " << name_ref->ToString();
@@ -1805,6 +1812,11 @@ absl::Status BytecodeEmitter::HandleString(const String* node) {
 }
 
 absl::Status BytecodeEmitter::HandleStructInstance(const StructInstance* node) {
+  if (std::optional<Type*> type = type_info_->GetItem(node);
+      type.has_value() && (*type)->IsSum()) {
+    return absl::UnimplementedError(
+        "Semantic sum execution is not supported by the bytecode runtime.");
+  }
   XLS_ASSIGN_OR_RETURN(StructTypeBase * struct_type,
                        type_info_->GetItemAs<StructTypeBase>(node));
 
@@ -1825,11 +1837,6 @@ absl::Status BytecodeEmitter::HandleStructInstance(const StructInstance* node) {
   bytecode_.push_back(Bytecode(node->span(), Bytecode::Op::kCreateTuple,
                                Bytecode::NumElements(struct_def.size())));
   return absl::OkStatus();
-}
-
-absl::Status BytecodeEmitter::HandleSumInstance(const SumInstance*) {
-  return absl::UnimplementedError(
-      "Semantic sum execution is not supported by the bytecode runtime.");
 }
 
 absl::Status BytecodeEmitter::HandleSplatStructInstance(

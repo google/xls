@@ -20,11 +20,13 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "absl/container/flat_hash_map.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/types/span.h"
+#include "xls/dslx/frontend/aggregate_construction.h"
 #include "xls/dslx/frontend/ast.h"
 #include "xls/dslx/frontend/ast_cloner.h"
 #include "xls/dslx/frontend/pos.h"
@@ -34,6 +36,41 @@
 #include "xls/dslx/type_system_v2/inference_table.h"
 
 namespace xls::dslx {
+
+// Defines a type variable in `table` for `definer`. Its name includes
+// `name_piece`, the source location of `definer`, and `module_name`.
+absl::StatusOr<const NameRef*> DefineInternalTypeVariable(
+    const AstNode* definer, std::string_view name_piece,
+    std::optional<const TypeAnnotation*> declaration_annotation,
+    InferenceTable& table, const FileTable& file_table,
+    std::string_view module_name);
+
+// Defines and records a type variable in `table` for each tuple or
+// positional constructor member in `members` and returns the variables in
+// member order. If `annotations[i]` is non-null, records it on `members[i]`
+// and uses it to define the variable. Otherwise, leaves the type to
+// inference. `members` and `annotations` must have the same size.
+absl::StatusOr<std::vector<const NameRef*>> ConstrainPositionalMembers(
+    absl::Span<Expr* const> members,
+    absl::Span<const TypeAnnotation* const> annotations, InferenceTable& table,
+    const FileTable& file_table, std::string_view module_name);
+
+// Validates member names and returns the zero-based index in `actual_members`
+// for each field in `formal_members`, in declaration order, or nullopt for
+// an allowed omission. For example, declaring x, y and supplying y, x yields
+// [1, 0]. Does not check member types or modify the inputs or inference table.
+// The caller records the correspondence.
+//
+// Reports the first unknown or duplicate name in source order. If
+// `requires_all_members` is true, reports missing fields in alphabetical
+// order, excluding default-initialized I/O fields if `allow_default_io_members`
+// is true.
+absl::StatusOr<NamedFieldCorrespondence> ValidateAndBindNamedMembers(
+    const Span& span,
+    absl::Span<const std::pair<std::string, Expr*>> actual_members,
+    const NamedFields& formal_members, std::string_view aggregate_name,
+    bool is_struct, bool requires_all_members, const FileTable& file_table,
+    bool allow_default_io_members = false);
 
 // Rejects payload member types not supported by phase-one semantic sums.
 absl::Status ValidatePhase1SumPayloadMemberType(
