@@ -89,13 +89,14 @@ absl::StatusOr<const AstNode*> GetBareTypeConstructorDefinition(
   const AstNode* definition = nullptr;
   if (struct_or_proc_ref.has_value()) {
     if (struct_or_proc_ref->parametrics.empty() &&
-        !struct_or_proc_ref->instantiator.has_value()) {
+        !struct_or_proc_ref->construction_origin.has_value()) {
       definition = struct_or_proc_ref->def;
     }
   } else {
     XLS_ASSIGN_OR_RETURN(std::optional<SumRef> sum_ref,
                          GetSumRef(annotation, import_data));
-    if (sum_ref.has_value() && sum_ref->parametrics.empty()) {
+    if (sum_ref.has_value() && sum_ref->parametrics.empty() &&
+        !sum_ref->construction_origin.has_value()) {
       definition = sum_ref->def;
     }
   }
@@ -127,7 +128,13 @@ class Unifier {
           UnificationErrorGenerator& error_generator, Evaluator& evaluator,
           ParametricStructInstantiator& parametric_struct_instantiator,
           std::optional<const ParametricContext*> parametric_context,
-          ImportData& import_data)
+          ImportData& import_data,
+          absl::FunctionRef<
+              absl::StatusOr<const TypeAnnotation*>(const TypeAnnotation*)>
+              resolve_type_annotation,
+          absl::FunctionRef<absl::StatusOr<const TypeAnnotation*>(
+              std::vector<const TypeAnnotation*>, const Span&)>
+              resolve_group)
       : module_(module),
         table_(table),
         file_table_(file_table),
@@ -135,7 +142,9 @@ class Unifier {
         evaluator_(evaluator),
         parametric_struct_instantiator_(parametric_struct_instantiator),
         parametric_context_(parametric_context),
-        import_data_(import_data) {}
+        import_data_(import_data),
+        resolve_type_annotation_(resolve_type_annotation),
+        resolve_group_(resolve_group) {}
 
   // Overload that unifies specific type annotations.
   absl::StatusOr<const TypeAnnotation*> UnifyTypeAnnotations(
@@ -239,8 +248,7 @@ class Unifier {
                              GetStructOrProcRef(annotation, import_data_));
         if (!next_struct_or_proc.has_value() ||
             next_struct_or_proc->def != def) {
-          return error_generator_.TypeMismatchError(parametric_context_,
-                                                    annotations[0], annotation);
+          return TypeMismatchError(annotations[0], annotation);
         }
         if (def->IsParametric()) {
           annotations_to_unify.push_back(annotation);
@@ -265,7 +273,7 @@ class Unifier {
         XLS_ASSIGN_OR_RETURN(std::optional<SumRef> next_sum_ref,
                              GetSumRef(annotation, import_data_));
         if (!next_sum_ref.has_value() || next_sum_ref->def != sum_def) {
-          return error_generator_.TypeMismatchError(parametric_context_, annotations[0], annotation);
+          return TypeMismatchError(annotations[0], annotation);
         }
         if (sum_def->IsParametric()) {
           annotations_to_unify.push_back(annotation);
@@ -318,6 +326,11 @@ class Unifier {
             tuple_annotation->span(), expanded_members);
       }
       if (tuple_annotation->members().size() != max_static_member_count) {
+        // Preserve errors in declaration projections (for example an
+        // out-of-bounds destructuring slot) before reporting the outer arity.
+        for (const TupleTypeAnnotation* original : annotations) {
+          XLS_RETURN_IF_ERROR(resolve_type_annotation_(original).status());
+        }
         return TypeInferenceErrorStatus(
             tuple_annotation->span(), /*type=*/nullptr,
             absl::Substitute("Cannot match a $0-element tuple to $1 values.",
@@ -337,7 +350,7 @@ class Unifier {
         annotations_for_member.push_back(annotation->members()[i]);
       }
       XLS_ASSIGN_OR_RETURN(const TypeAnnotation* unified_member_annotation,
-                           UnifyTypeAnnotations(annotations_for_member, span));
+                           resolve_group_(annotations_for_member, span));
       unified_member_annotations[i] =
           const_cast<TypeAnnotation*>(unified_member_annotation);
     }
@@ -383,8 +396,7 @@ class Unifier {
               "Annotated array size is too small for explicit element count.",
               file_table_);
         }
-        return error_generator_.TypeMismatchError(
-            parametric_context_, annotations[i], annotations[i - 1]);
+        return TypeMismatchError(annotations[i], annotations[i - 1]);
       }
       unified_dim = *new_unified_dim;
     }
@@ -402,7 +414,7 @@ class Unifier {
         CheckArrayDimTooLarge(local_span, unified_dim->size, file_table_));
     XLS_ASSIGN_OR_RETURN(
         const TypeAnnotation* unified_element_type,
-        UnifyTypeAnnotations(element_type_annotations, local_span));
+        resolve_group_(element_type_annotations, local_span));
     XLS_ASSIGN_OR_RETURN(
         Number * size_expr,
         MakeTypeCheckedNumber(module_, table_, local_span, unified_dim->size,
@@ -478,19 +490,16 @@ class Unifier {
         }
       } else {
         if (annotation->direction() != *unified_direction) {
-          return error_generator_.TypeMismatchError(parametric_context_,
-                                                    annotations[0], annotation);
+          return TypeMismatchError(annotations[0], annotation);
         }
         if (unified_dims.has_value() ^ annotation->dims().has_value()) {
-          return error_generator_.TypeMismatchError(parametric_context_,
-                                                    annotations[0], annotation);
+          return TypeMismatchError(annotations[0], annotation);
         }
         if (annotation->dims().has_value()) {
           XLS_ASSIGN_OR_RETURN(std::vector<uint32_t> current_dims,
                                EvaluateDimensions(*annotation->dims()));
           if (current_dims != *unified_dims) {
-            return error_generator_.TypeMismatchError(
-                parametric_context_, annotations[0], annotation);
+            return TypeMismatchError(annotations[0], annotation);
           }
         }
       }
@@ -642,8 +651,11 @@ class Unifier {
       XLS_ASSIGN_OR_RETURN(std::optional<StructOrProcRef> struct_or_proc_ref,
                            GetStructOrProcRef(annotation, import_data_));
       XLS_RET_CHECK(struct_or_proc_ref.has_value());
-      if (struct_or_proc_ref->instantiator.has_value()) {
-        instantiator = struct_or_proc_ref->instantiator;
+      if (struct_or_proc_ref->construction_origin.has_value()) {
+        const auto* origin = dynamic_cast<const StructInstanceBase*>(
+            *struct_or_proc_ref->construction_origin);
+        XLS_RET_CHECK(origin != nullptr);
+        instantiator = origin;
       }
       XLS_RETURN_IF_ERROR(UnifyAggregateParametrics(
           def.parametric_bindings(), struct_or_proc_ref->parametrics,
@@ -658,13 +670,15 @@ class Unifier {
   }
 
   // Unifies multiple annotations for a parametric sum, then instantiates the
-  // sum using the explicit values.
+  // sum using explicit values and any constructor payload provenance.
   absl::StatusOr<const TypeAnnotation*> UnifyParametricSumAnnotations(
       const SumDef& sum_def, std::vector<const TypeAnnotation*> annotations,
       const Span& span) {
     VLOG(6) << "Unifying parametric sum annotations; sum def: "
             << sum_def.identifier();
     std::vector<InterpValue> explicit_parametrics;
+    std::vector<SumConstructorExpr> instantiators;
+    absl::flat_hash_set<const Expr*> origins;
     for (const TypeAnnotation* annotation : annotations) {
       XLS_ASSIGN_OR_RETURN(std::optional<SumRef> sum_ref,
                            GetSumRef(annotation, import_data_));
@@ -672,10 +686,19 @@ class Unifier {
       XLS_RETURN_IF_ERROR(UnifyAggregateParametrics(
           sum_def.parametric_bindings(), sum_ref->parametrics, "sum",
           sum_def.identifier(), annotation, span, explicit_parametrics));
+      // Effective arguments belong to each annotation, even when two
+      // annotations point to the same source construction.
+      if (sum_ref->construction_origin.has_value() &&
+          origins.insert(*sum_ref->construction_origin).second) {
+        instantiators.push_back(*sum_ref->construction_origin);
+      }
     }
     return parametric_struct_instantiator_.InstantiateParametricSum(
-        module_, annotations[0]->span(), parametric_context_, sum_def,
-        explicit_parametrics);
+        module_,
+        instantiators.empty()
+            ? annotations[0]->span()
+            : SumConstructorView(instantiators.back()).expression()->span(),
+        parametric_context_, sum_def, explicit_parametrics, instantiators);
   }
 
   absl::StatusOr<const TypeAnnotation*> UnifyBitsLikeTypeAnnotations(
@@ -698,8 +721,7 @@ class Unifier {
                           current_annotation->ToString()),
                       file_table_);
                 }
-                return error_generator_.TypeMismatchError(
-                    parametric_context_, current_annotation, annotations[0]);
+                return TypeMismatchError(current_annotation, annotations[0]);
               }));
 
       XLS_ASSIGN_OR_RETURN(
@@ -851,6 +873,16 @@ class Unifier {
     return *x;
   }
 
+  absl::Status TypeMismatchError(const TypeAnnotation* a,
+                                 const TypeAnnotation* b) {
+    // Successful structural unification resolves corresponding children
+    // together. Early category/dimension errors still need ordinary resolved
+    // spellings rather than exposing internal inference variables.
+    XLS_ASSIGN_OR_RETURN(a, resolve_type_annotation_(a));
+    XLS_ASSIGN_OR_RETURN(b, resolve_type_annotation_(b));
+    return error_generator_.TypeMismatchError(parametric_context_, a, b);
+  }
+
   // Casts all of `annotations` to type `T`, or returns a type mismatch error,
   // if any cannot be cast to T.
   template <typename T>
@@ -868,8 +900,7 @@ class Unifier {
       const TypeAnnotation* annotation = annotations[i];
       const T* casted = cast_fn(annotation);
       if (casted == nullptr) {
-        return error_generator_.TypeMismatchError(parametric_context_,
-                                                  annotations[0], annotation);
+        return TypeMismatchError(annotations[0], annotation);
       }
       result.push_back(casted);
     }
@@ -884,6 +915,12 @@ class Unifier {
   ParametricStructInstantiator& parametric_struct_instantiator_;
   std::optional<const ParametricContext*> parametric_context_;
   ImportData& import_data_;
+  absl::FunctionRef<absl::StatusOr<const TypeAnnotation*>(
+      const TypeAnnotation*)>
+      resolve_type_annotation_;
+  absl::FunctionRef<absl::StatusOr<const TypeAnnotation*>(
+      std::vector<const TypeAnnotation*>, const Span&)>
+      resolve_group_;
 };
 
 }  // namespace
@@ -910,10 +947,16 @@ absl::StatusOr<const TypeAnnotation*> UnifyTypeAnnotations(
     ParametricStructInstantiator& parametric_struct_instantiator,
     std::optional<const ParametricContext*> parametric_context,
     std::vector<const TypeAnnotation*> annotations, const Span& span,
-    ImportData& import_data) {
+    ImportData& import_data,
+    absl::FunctionRef<
+        absl::StatusOr<const TypeAnnotation*>(const TypeAnnotation*)>
+        resolve_type_annotation,
+    absl::FunctionRef<absl::StatusOr<const TypeAnnotation*>(
+        std::vector<const TypeAnnotation*>, const Span&)>
+        resolve_group) {
   Unifier unifier(module, table, file_table, error_generator, evaluator,
                   parametric_struct_instantiator, parametric_context,
-                  import_data);
+                  import_data, resolve_type_annotation, resolve_group);
   return unifier.UnifyTypeAnnotations(annotations, span);
 }
 
