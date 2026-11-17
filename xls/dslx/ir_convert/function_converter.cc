@@ -4045,6 +4045,18 @@ void FunctionConverter::PopulateChannelOrArrayIdToObject(
   }
 }
 
+absl::Status FunctionConverter::CheckArrayElementNotNamed(
+    absl::optional_ref<const IoObjectName> name) const {
+  if (!name.has_value()) {
+    return absl::OkStatus();
+  }
+  return IrConversionErrorStatus(
+      name->origin->span(),
+      "A channel that connects to an element of an io object array can't be "
+      "named yet.",
+      file_table());
+}
+
 absl::StatusOr<Channel*> FunctionConverter::GetOrDefineImplicitChannel(
     const ImplicitChannelDecl& decl, const StructMemberNode* member,
     const TypeInfo* type_info) {
@@ -4054,8 +4066,13 @@ absl::StatusOr<Channel*> FunctionConverter::GetOrDefineImplicitChannel(
     XLS_RET_CHECK(std::holds_alternative<Channel*>(it->second));
     return std::get<Channel*>(it->second);
   }
-  XLS_ASSIGN_OR_RETURN(Channel * channel, channel_scope_->DefineImplicitChannel(
-                                              decl, member, type_info));
+  std::string_view name = decl.name.has_value()
+                              ? std::string_view(decl.name->name)
+                              : decl.GetNamedMember()->name();
+  XLS_ASSIGN_OR_RETURN(
+      Channel * channel,
+      channel_scope_->DefineImplicitChannel(
+          name, member, type_info, /*is_reserved_name=*/decl.name.has_value()));
   for (const InterpValue& end : {decl.out_end, decl.in_end}) {
     PopulateChannelOrArrayIdToObject(end, channel);
   }
@@ -4147,6 +4164,20 @@ absl::Status FunctionConverter::DefineProcDefChannelOrArray(
   if (bound_channel_or_array.has_value()) {
     channel_or_array = *bound_channel_or_array;
   } else {
+    if (definer->kind() == AstNodeKind::kStructMember) {
+      for (const InterpValue& channel_ref : GetLeafChannelReferences(value)) {
+        if (absl::optional_ref<const IoObjectName> name =
+                current_type_info_->channel_manager().GetName(proc_def,
+                                                              channel_ref);
+            name.has_value()) {
+          return IrConversionErrorStatus(
+              name->origin->span(),
+              "Naming a proc's own `Source` or `Sink` port is not supported "
+              "yet.",
+              file_table());
+        }
+      }
+    }
     XLS_ASSIGN_OR_RETURN(
         channel_or_array,
         channel_scope_->DefineBoundaryChannelOrArray(
@@ -4219,6 +4250,9 @@ FunctionConverter::DefineBoundProcDefMember(const ProcDef* proc_def,
                                                     current_type_info_));
     return channel;
   }
+  for (const ImplicitChannelDecl* implicit_decl : implicit_decls) {
+    XLS_RETURN_IF_ERROR(CheckArrayElementNotNamed(implicit_decl->name));
+  }
 
   // Normally none of the elements have channels yet, so the array is made the
   // same way as for a `chan<T>[N]` declaration.
@@ -4266,6 +4300,13 @@ absl::Status FunctionConverter::InitProcDefChannels(
   proc_def_channel_scope_->EnterFunctionContext(current_type_info_,
                                                 GetParametricEnv());
   channel_scope_ = proc_def_channel_scope_.get();
+
+  for (const ImplicitChannelDecl* decl :
+       current_type_info_->channel_manager().GetNamedImplicitChannelDecls(
+           proc_def)) {
+    XLS_RETURN_IF_ERROR(channel_scope_->ReserveSetName(
+        decl->name->name, decl->name->origin, proc_def));
+  }
 
   XLS_ASSIGN_OR_RETURN(const Type* type,
                        current_type_info_->GetItemOrError(proc_def));
@@ -4457,6 +4498,18 @@ absl::Status FunctionConverter::AddProcDefIoObjectArgs(
                              proc_def->identifier()),
             file_table());
       }
+      // Only the proc that creates a channel can name it.
+      if (absl::optional_ref<const IoObjectName> parent_name =
+              constructor_ti->channel_manager().GetName(
+                  proc_def, external_channel_refs[i]);
+          parent_name.has_value()) {
+        return IrConversionErrorStatus(
+            parent_name->origin->span(),
+            absl::Substitute("`$0` binds `$1` itself, so `$2` can't name it.",
+                             callee->identifier(), member->name(),
+                             proc_def->identifier()),
+            file_table());
+      }
       continue;
     }
     if (std::optional<const ForwardedChannel*> forwarded =
@@ -4478,6 +4531,9 @@ absl::Status FunctionConverter::AddProcDefIoObjectArgs(
                            member->name(), callee->identifier(),
                            proc_def->identifier()),
           file_table());
+    }
+    if (canonical_arg.IsChannelArray()) {
+      XLS_RETURN_IF_ERROR(CheckArrayElementNotNamed((*implicit_decl)->name));
     }
     XLS_RETURN_IF_ERROR(GetOrDefineImplicitChannel(**implicit_decl, member,
                                                    callee_constructor_ti)

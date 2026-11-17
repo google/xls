@@ -31,6 +31,7 @@
 #include "absl/log/log.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/substitute.h"
@@ -64,6 +65,7 @@
 #include "xls/dslx/type_system_v2/type_annotation_utils.h"
 #include "xls/dslx/type_system_v2/type_system_tracer.h"
 #include "xls/dslx/warning_collector.h"
+#include "xls/ir/name_uniquer.h"
 
 namespace xls::dslx {
 namespace {
@@ -666,10 +668,8 @@ class Visitor : public AstNodeVisitorWithDefault {
           table_.GetCalleeInCallerContext(invocation, parametric_context_);
       XLS_RET_CHECK(f.has_value());
 
-      if (IsBuiltin(*f) && (*f)->IsMethod()) {
-        if ((*f)->identifier() == "bind" || (*f)->identifier() == "forward") {
-          return HandleBindOrForwardInvocation(invocation, (*f)->identifier());
-        }
+      if (IsChannelSetupMethod(*f)) {
+        return HandleChannelSetupInvocation(invocation, (*f)->identifier());
       }
 
       XLS_ASSIGN_OR_RETURN(
@@ -882,10 +882,9 @@ class Visitor : public AstNodeVisitorWithDefault {
     return absl::OkStatus();
   }
 
-  // Records the io object constructor method call `sink.bind(source)` or
-  // `from.forward(to)` in `ChannelManager`.
-  absl::Status HandleBindOrForwardInvocation(const Invocation* invocation,
-                                             std::string_view method) {
+  // Records a channel setup call (bind, forward, set_name) in `ChannelManager`.
+  absl::Status HandleChannelSetupInvocation(const Invocation* invocation,
+                                            std::string_view method) {
     XLS_RET_CHECK_EQ(invocation->callee()->kind(), AstNodeKind::kAttr);
     XLS_RET_CHECK_EQ(invocation->args().size(), 1);
     XLS_ASSIGN_OR_RETURN(
@@ -904,17 +903,72 @@ class Visitor : public AstNodeVisitorWithDefault {
     XLS_ASSIGN_OR_RETURN(InterpValue lhs, Evaluate(lhs_expr));
     XLS_ASSIGN_OR_RETURN(InterpValue rhs, Evaluate(rhs_expr));
     XLS_RET_CHECK(lhs.IsChannelReference());
-    XLS_RET_CHECK(rhs.IsChannelReference());
     const auto* proc_def = absl::down_cast<const ProcDef*>(*caller);
     if (method == "bind") {
+      XLS_RET_CHECK(rhs.IsChannelReference());
       XLS_RETURN_IF_ERROR(ti_->channel_manager().Bind(
           proc_def, lhs, rhs, lhs_expr, rhs_expr, invocation, file_table_));
-    } else {
-      XLS_RET_CHECK_EQ(method, "forward");
+    } else if (method == "forward") {
+      XLS_RET_CHECK(rhs.IsChannelReference());
       XLS_RETURN_IF_ERROR(ti_->channel_manager().Forward(
           proc_def, lhs, rhs, lhs_expr, rhs_expr, invocation, file_table_));
+    } else {
+      XLS_RET_CHECK_EQ(method, "set_name");
+      XLS_ASSIGN_OR_RETURN(std::string name, InterpValueAsString(rhs));
+      XLS_RETURN_IF_ERROR(ValidateChannelName(name, proc_def, invocation));
+      XLS_RETURN_IF_ERROR(ti_->channel_manager().SetName(
+          proc_def, lhs, std::move(name), lhs_expr, invocation, file_table_));
     }
     ti_->NoteConstExpr(invocation, InterpValue::MakeTuple({}));
+    return absl::OkStatus();
+  }
+
+  // Returns a `TypeInferenceErrorStatus` if `name` given by `invocation` in
+  // `proc_def` can't be used as a channel name.
+  absl::Status ValidateChannelName(std::string_view name,
+                                   const ProcDef* proc_def,
+                                   const Invocation* invocation) {
+    if (!NameUniquer::IsValidIdentifier(name)) {
+      return TypeInferenceErrorStatus(
+          invocation->span(), nullptr,
+          absl::Substitute("Channel name `$0` is not a valid identifier.",
+                           name),
+          file_table_);
+    }
+    if (absl::StrContains(name, "__")) {
+      return TypeInferenceErrorStatus(
+          invocation->span(), nullptr,
+          absl::Substitute("Channel name `$0` contains `__`, which is not "
+                           "allowed in channel names.",
+                           name),
+          file_table_);
+    }
+    // A member of `proc_def` may lower to a channel or port named after the
+    // member, which must not be renamed to make room for `name`.
+    if (proc_def->GetMemberByName(name).has_value()) {
+      return TypeInferenceErrorStatus(
+          invocation->span(), nullptr,
+          absl::Substitute("`$0` is the name of a member of `$1`; choose a "
+                           "different channel name.",
+                           name, proc_def->identifier()),
+          file_table_);
+    }
+    // Likewise, a channel parameter of the constructor may lower to a port
+    // named after the parameter.
+    if (std::optional<const Function*> constructor =
+            GetContainingFunction(invocation);
+        constructor.has_value()) {
+      for (const Param* param : (*constructor)->params()) {
+        if (param->identifier() == name) {
+          return TypeInferenceErrorStatus(
+              invocation->span(), nullptr,
+              absl::Substitute("`$0` is the name of a parameter of `$1`; "
+                               "choose a different channel name.",
+                               name, (*constructor)->identifier()),
+              file_table_);
+        }
+      }
+    }
     return absl::OkStatus();
   }
 
