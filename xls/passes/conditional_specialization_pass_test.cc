@@ -1679,5 +1679,43 @@ fn f(a: bits[1], b: bits[1]) -> bits[1] {
               m::And(m::Literal(1), m::Or(m::Param("b"), m::Param("a"))));
 }
 
+TEST_F(ConditionalSpecializationPassTest,
+       SpecializesWithSubsetWhenFullPredicateExceedsBddComplexityLimit) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  constexpr int64_t kWidth = 11;
+  BValue a = fb.Param("a", p->GetBitsType(kWidth));
+  BValue b = fb.Param("b", p->GetBitsType(kWidth));
+  BValue cond = fb.Param("cond", p->GetBitsType(1));
+  BValue x = fb.Param("x", p->GetBitsType(8));
+  BValue y = fb.Param("y", p->GetBitsType(8));
+  BValue fallback = fb.Param("fallback", p->GetBitsType(8));
+
+  // Under XLS BDD variable ordering (`a` bits precede `b` bits), conjoining all
+  // 11 bit constraints `a[i] ^ b[i] == 0` exceeds
+  // `BddQueryEngine::kDefaultComplexityLimit` (1024). `SpecializeGiven` keeps a
+  // valid prefix along with `cond == 1`, whereas redundantly passing all
+  // predicates to `ImpliedNodeValue` previously exceeded the complexity limit
+  // and discarded the `cond == 1` implication on `not_cond`.
+  BValue diff = fb.Xor(a, b);
+  BValue not_cond = fb.Not(cond);
+  BValue inner = fb.Select(not_cond, {x, y});
+  BValue guarded_by_cond = fb.Select(cond, {fallback, inner});
+  std::vector<BValue> psel_cases(kWidth, fallback);
+  fb.PrioritySelect(diff, psel_cases, guarded_by_cond);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  solvers::ScopedVerifyEquivalence sve{f};
+  EXPECT_THAT(Run(f), IsOkAndHolds(true));
+  // The `inner` arm must be bypassed directly to `x` inside `guarded_by_cond`.
+  std::vector<::testing::Matcher<const Node*>> case_matchers(
+      kWidth, m::Param("fallback"));
+  EXPECT_THAT(
+      f->return_value(),
+      m::PrioritySelect(
+          m::Xor(), /*cases=*/case_matchers,
+          m::Select(m::Param("cond"), {m::Param("fallback"), m::Param("x")})));
+}
+
 }  // namespace
 }  // namespace xls
