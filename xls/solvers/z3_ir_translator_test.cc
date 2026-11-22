@@ -2488,6 +2488,21 @@ TEST_F(Z3IrTranslatorTest, HandlesComplexAggregateEqAndNe) {
   EXPECT_THAT(proven, IsProvenTrue());
 }
 
+TEST_F(Z3IrTranslatorTest, HandlesEmptyPrioritySelect) {
+  std::unique_ptr<Package> package = CreatePackage();
+  FunctionBuilder fb(TestName(), package.get());
+  BValue sel = fb.Param("sel", package->GetBitsType(0));
+  BValue def = fb.Param("def", package->GetBitsType(8));
+  BValue psel = fb.PrioritySelect(sel, /*cases=*/{}, def);
+  BValue is_eq = fb.Eq(psel, def);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(is_eq));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ProverResult proven,
+      TryProve(f, is_eq.node(), Predicate::NotEqualToZero(),
+               absl::InfiniteDuration()));
+  EXPECT_THAT(proven, IsProvenTrue());
+}
+
 TEST_F(Z3IrTranslatorTest, HandlesUMulp) {
   std::unique_ptr<Package> package = CreatePackage();
   FunctionBuilder fb(TestName(), package.get());

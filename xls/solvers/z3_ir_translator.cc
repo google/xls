@@ -1428,11 +1428,13 @@ absl::Status IrTranslator::HandleOneHotSel(OneHotSelect* one_hot) {
 absl::StatusOr<Z3_ast> IrTranslator::BuildBalancedPrioritySel(
     Z3OpTranslator& op_translator, Z3_ast selector,
     absl::Span<const Z3_ast> cases, Z3_ast default_val) {
-  int64_t bit_count = op_translator.GetBvBitCount(selector);
-  CHECK_EQ(bit_count, cases.size());
-  if (bit_count == 0) {
+  // Check for empty cases before calling GetBvBitCount(selector): zero-bit
+  // values are represented as empty tuple sorts in Z3 rather than bit-vectors.
+  if (cases.empty()) {
     return default_val;
   }
+  int64_t bit_count = op_translator.GetBvBitCount(selector);
+  CHECK_EQ(bit_count, cases.size());
   if (bit_count == 1) {
     return op_translator.If(selector, cases[0], default_val);
   }
