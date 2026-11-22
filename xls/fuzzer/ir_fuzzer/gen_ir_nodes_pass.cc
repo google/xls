@@ -169,7 +169,7 @@ void GenIrNodesPass::HandleUMul(const FuzzUMulProto& umul) {
     int64_t right_bound = std::min<int64_t>(
         max_bit_width_, lhs.BitCountOrDie() + rhs.BitCountOrDie());
     int64_t bit_width =
-        helpers_.BoundedWidth(umul.bit_width(), /*left_bound=*/1, right_bound);
+        helpers_.BoundedWidth(umul.bit_width(), /*left_bound=*/0, right_bound);
     state().context_list().AppendElement(
         state().fb()->UMul(lhs, rhs, bit_width));
   } else {
@@ -189,7 +189,7 @@ void GenIrNodesPass::HandleSMul(const FuzzSMulProto& smul) {
     int64_t right_bound = std::min<int64_t>(
         max_bit_width_, lhs.BitCountOrDie() + rhs.BitCountOrDie());
     int64_t bit_width =
-        helpers_.BoundedWidth(smul.bit_width(), /*left_bound=*/1, right_bound);
+        helpers_.BoundedWidth(smul.bit_width(), /*left_bound=*/0, right_bound);
     state().context_list().AppendElement(
         state().fb()->SMul(lhs, rhs, bit_width));
   } else {
@@ -207,7 +207,7 @@ void GenIrNodesPass::HandleUMulp(const FuzzUMulpProto& umulp) {
     int64_t right_bound = std::min<int64_t>(
         max_bit_width_, lhs.BitCountOrDie() + rhs.BitCountOrDie());
     int64_t bit_width =
-        helpers_.BoundedWidth(umulp.bit_width(), /*left_bound=*/1, right_bound);
+        helpers_.BoundedWidth(umulp.bit_width(), /*left_bound=*/0, right_bound);
     state().context_list().AppendElement(
         state().fb()->UMulp(lhs, rhs, bit_width));
   } else {
@@ -225,7 +225,7 @@ void GenIrNodesPass::HandleSMulp(const FuzzSMulpProto& smulp) {
     int64_t right_bound = std::min<int64_t>(
         max_bit_width_, lhs.BitCountOrDie() + rhs.BitCountOrDie());
     int64_t bit_width =
-        helpers_.BoundedWidth(smulp.bit_width(), /*left_bound=*/1, right_bound);
+        helpers_.BoundedWidth(smulp.bit_width(), /*left_bound=*/0, right_bound);
     state().context_list().AppendElement(
         state().fb()->SMulp(lhs, rhs, bit_width));
   } else {
@@ -676,15 +676,13 @@ void GenIrNodesPass::HandleBitSlice(const FuzzBitSliceProto& bit_slice) {
         state().fb()->BitSlice(operand, /*start=*/0, /*width=*/0));
     return;
   }
-  // The start value must be within the operand bit width and allow at least 1
-  // bit to be sliced.
   int64_t start = helpers_.Bounded(bit_slice.start(), /*left_bound=*/0,
                                    operand.BitCountOrDie() - 1);
   // The bit width slice amount cannot exceed the operand bit width when
   // starting to slice from the start value.
-  int64_t right_bound = std::max<int64_t>(1, operand.BitCountOrDie() - start);
+  int64_t right_bound = operand.BitCountOrDie() - start;
   int64_t bit_width = helpers_.Bounded(bit_slice.bit_width(),
-                                       /*left_bound=*/1, right_bound);
+                                       /*left_bound=*/0, right_bound);
   state().context_list().AppendElement(
       state().fb()->BitSlice(operand, start, bit_width));
 }
@@ -717,13 +715,7 @@ void GenIrNodesPass::HandleDynamicBitSlice(
 
 void GenIrNodesPass::HandleEncode(const FuzzEncodeProto& encode) {
   BValue operand = GetBitsOperand(encode.operand_idx());
-  BValue encode_bvalue = state().fb()->Encode(operand);
-  // Encode may result in a 0-bit value. If so, change the bit width to 1.
-  if (encode_bvalue.BitCountOrDie() == 0) {
-    encode_bvalue = helpers_.ChangeBitWidth(state().fb(), encode_bvalue,
-                                            /*new_bit_width=*/1);
-  }
-  state().context_list().AppendElement(encode_bvalue);
+  state().context_list().AppendElement(state().fb()->Encode(operand));
 }
 
 void GenIrNodesPass::HandleDecode(const FuzzDecodeProto& decode) {
@@ -738,7 +730,7 @@ void GenIrNodesPass::HandleDecode(const FuzzDecodeProto& decode) {
         std::min<int64_t>(max_bit_width_, 1ULL << operand.BitCountOrDie());
   }
   int64_t bit_width =
-      helpers_.BoundedWidth(decode.bit_width(), /*left_bound=*/1, right_bound);
+      helpers_.BoundedWidth(decode.bit_width(), /*left_bound=*/0, right_bound);
   state().context_list().AppendElement(
       state().fb()->Decode(operand, bit_width));
 }
