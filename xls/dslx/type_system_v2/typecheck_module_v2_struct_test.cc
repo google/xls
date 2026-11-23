@@ -1963,6 +1963,29 @@ fn main() -> uN[5] {
                   HasNodeWithType("MyEmpty::some_val()", "uN[5]"))));
 }
 
+TEST(TypecheckV2StructTest, ImplConstantSelfReferenceFails) {
+  EXPECT_THAT(R"(
+struct S {}
+impl S {
+  const A = Self::A;
+}
+const X = S::A;
+)",
+              TypecheckFails(HasSubstr("Constant `A` depends on itself.")));
+}
+
+TEST(TypecheckV2StructTest, ImplConstantCycleFails) {
+  EXPECT_THAT(R"(
+struct S {}
+impl S {
+  const A: u32 = Self::B;
+  const B: u32 = Self::A;
+}
+const X = S::A;
+)",
+              TypecheckFails(HasSubstr("depends on itself.")));
+}
+
 TEST(TypecheckV2StructTest, ImportedImplConstant) {
   constexpr std::string_view kImported = R"(
 pub struct X<EXP_SZ: u32, FRACTION_SZ: u32> { }

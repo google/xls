@@ -239,8 +239,15 @@ class Flattener : public AstNodeVisitorWithDefault {
   }
 
   absl::Status HandleTrait(const Trait* node) override {
+    std::optional<Impl*> check_impl = node->default_check_impl();
     for (const ConstantDef* constant : node->GetConstants()) {
-      XLS_RETURN_IF_ERROR(constant->Accept(this));
+      // A `Self` default is converted as instantiated for the check impl.
+      std::optional<ConstantDef*> instance =
+          check_impl.has_value()
+              ? (*check_impl)->GetConstant(constant->identifier())
+              : std::nullopt;
+      XLS_RETURN_IF_ERROR(
+          (instance.has_value() ? *instance : constant)->Accept(this));
     }
     return absl::OkStatus();
   }

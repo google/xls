@@ -265,6 +265,54 @@ class PopulateInferenceTableVisitor : public PopulateTableVisitor,
     return absl::OkStatus();
   }
 
+  // Clones a part of a trait into `impl`, binding `Self` to its struct.
+  absl::StatusOr<AstNode*> CloneForImpl(const AstNode* node, const Impl& impl) {
+    CloneReplacer bind_self =
+        [&impl](const AstNode* original, Module* target,
+                const absl::flat_hash_map<const AstNode*, AstNode*>&)
+        -> absl::StatusOr<std::optional<AstNode*>> {
+      const auto* self = dynamic_cast<const SelfTypeAnnotation*>(original);
+      if (self == nullptr || self->struct_ref() != nullptr) {
+        return std::nullopt;
+      }
+      return target->Make<SelfTypeAnnotation>(
+          self->span(), self->explicit_type(), impl.struct_ref());
+    };
+    // A copied type definition would be a distinct type.
+    absl::flat_hash_map<const AstNode*, AstNode*> pairs;
+    XLS_ASSIGN_OR_RETURN(
+        pairs, CloneAstAndGetAllPairs(
+                   node, impl.owner(),
+                   ChainCloneReplacers(std::move(bind_self),
+                                       &PreserveTypeDefinitionsReplacer)));
+    return pairs.at(node);
+  }
+
+  // Gives `impl` its own copy of each non-overridden default using `Self`.
+  absl::Status InstantiateSelfDependentDefaults(const Impl& impl) {
+    if (!impl.trait_ref().has_value()) {
+      return absl::OkStatus();
+    }
+    for (const ConstantDef* trait_constant :
+         (*impl.trait_ref())->GetConstants()) {
+      // Overridden, or already instantiated (e.g. in a re-typechecked clone).
+      if (impl.GetMember(trait_constant->identifier()).has_value()) {
+        continue;
+      }
+      XLS_ASSIGN_OR_RETURN(bool uses_self, UsesSelfType(trait_constant));
+      if (!uses_self) {
+        continue;
+      }
+      XLS_ASSIGN_OR_RETURN(AstNode * instance,
+                           CloneForImpl(trait_constant, impl));
+      // The impl is const to visitors; see `ResolveImplTrait`.
+      const_cast<Impl&>(impl).AddMember(
+          absl::down_cast<ConstantDef*>(instance));
+    }
+    const_cast<Impl&>(impl).SetParentage();
+    return absl::OkStatus();
+  }
+
   absl::Status ConstrainImplConstantsToTrait(const Impl& impl) {
     if (!impl.trait_ref().has_value()) {
       return absl::OkStatus();
@@ -279,11 +327,23 @@ class PopulateInferenceTableVisitor : public PopulateTableVisitor,
           table_.GetTypeVariable(constant);
       std::optional<const NameRef*> trait_variable =
           table_.GetTypeVariable(*trait_constant);
-      // A trait is populated before its impls; imports are populated first.
-      XLS_RET_CHECK(impl_variable.has_value() && trait_variable.has_value());
-      XLS_RETURN_IF_ERROR(table_.AddTypeAnnotationToVariableForParametricContext(
-          /*context=*/std::nullopt, *impl_variable,
-          module_.Make<TypeVariableTypeAnnotation>(*trait_variable)));
+      XLS_RET_CHECK(impl_variable.has_value());
+      // A trait is populated before its impls, except for its `Self` defaults:
+      // for those, use the declared type, bound to this impl's struct.
+      const TypeAnnotation* trait_type;
+      if (trait_variable.has_value()) {
+        trait_type = module_.Make<TypeVariableTypeAnnotation>(*trait_variable);
+      } else {
+        XLS_RET_CHECK((*trait_constant)->type_annotation() != nullptr);
+        XLS_ASSIGN_OR_RETURN(
+            AstNode * instance,
+            CloneForImpl((*trait_constant)->type_annotation(), impl));
+        trait_type = absl::down_cast<TypeAnnotation*>(instance);
+        XLS_RETURN_IF_ERROR(trait_type->Accept(this));
+      }
+      XLS_RETURN_IF_ERROR(
+          table_.AddTypeAnnotationToVariableForParametricContext(
+              /*context=*/std::nullopt, *impl_variable, trait_type));
     }
     return absl::OkStatus();
   }
@@ -291,6 +351,7 @@ class PopulateInferenceTableVisitor : public PopulateTableVisitor,
   absl::Status HandleImpl(const Impl* node) override {
     XLS_RETURN_IF_ERROR(node->struct_ref()->Accept(this));
     XLS_RETURN_IF_ERROR(ResolveImplTrait(*node));
+    XLS_RETURN_IF_ERROR(InstantiateSelfDependentDefaults(*node));
     XLS_ASSIGN_OR_RETURN(std::optional<const StructDefBase*> struct_def_base,
                          GetStructOrProcDef(node->struct_ref(), import_data_));
     if (struct_def_base.has_value() &&
@@ -1572,11 +1633,44 @@ class PopulateInferenceTableVisitor : public PopulateTableVisitor,
     return DefaultHandler(node);
   }
 
-  absl::Status HandleTrait(const Trait* node) override {
-    for (const ConstantDef* constant : node->GetConstants()) {
-      XLS_RETURN_IF_ERROR(constant->Accept(this));
+  // Type-checks the `Self` defaults of `trait`, with all defaults in effect.
+  absl::Status CheckSelfDependentDefaults(const Trait& trait) {
+    if (trait.default_check_impl().has_value()) {
+      return absl::OkStatus();
     }
-    return absl::OkStatus();
+    // Not module members, so invisible outside type inference.
+    Module& owner = *trait.owner();
+    const Span& span = trait.span();
+    auto* name_def = owner.Make<NameDef>(span, "Self", /*definer=*/nullptr);
+    auto* struct_def = owner.Make<StructDef>(
+        span, name_def, std::vector<ParametricBinding*>(),
+        std::vector<StructMemberNode*>(), /*is_public=*/false);
+    name_def->set_definer(struct_def);
+    auto* struct_ref = owner.Make<TypeRefTypeAnnotation>(
+        span, owner.Make<TypeRef>(span, struct_def), std::vector<ExprOrType>(),
+        std::nullopt);
+    // The trait is const to visitors; see `ResolveImplTrait`.
+    auto* impl = owner.Make<Impl>(span, struct_ref, std::vector<ImplMember>(),
+                                  /*is_public=*/false,
+                                  /*trait_name=*/std::nullopt,
+                                  const_cast<Trait*>(&trait));
+    struct_def->set_impl(impl);
+    const_cast<Trait&>(trait).set_default_check_impl(impl);
+    return HandleImpl(impl);
+  }
+
+  absl::Status HandleTrait(const Trait* node) override {
+    bool any_uses_self = false;
+    for (const ConstantDef* constant : node->GetConstants()) {
+      // Handled as instantiated per impl.
+      XLS_ASSIGN_OR_RETURN(bool uses_self, UsesSelfType(constant));
+      if (uses_self) {
+        any_uses_self = true;
+      } else {
+        XLS_RETURN_IF_ERROR(constant->Accept(this));
+      }
+    }
+    return any_uses_self ? CheckSelfDependentDefaults(*node) : absl::OkStatus();
   }
 
   absl::Status HandleTestFunction(const TestFunction* node) override {

@@ -20,6 +20,8 @@ import xls.dslx.tests.trait_constant_cfg;
 pub trait Cfg {
     const WIDTH: u32 = u32:8;
     const OFFSET: u32 = u32:1;
+    // Derived from the implementing type's values, not the defaults.
+    const TOTAL: u32 = Self::WIDTH + Self::OFFSET;
 }
 
 struct CfgDefault {}
@@ -90,4 +92,13 @@ fn imported_enum_test() {
     assert_eq(ImportedSubCfg::MODE, trait_constant_cfg::Mode::SUB);
     assert_eq(apply_offset<ImportedCfg>(u8:10), u8:15);
     assert_eq(apply_offset<ImportedSubCfg>(u8:10), u8:5);
+}
+
+#[test]
+fn self_dependent_default_test() {
+    assert_eq(CfgDefault::TOTAL, u32:9);
+    assert_eq(CfgSingleChanged::TOTAL, u32:33);
+    assert_eq(CfgAllChanged::TOTAL, u32:68);
+    assert_eq(ImportedCfg::TOTAL, u32:21);
+    assert_eq(ImportedSubCfg::TOTAL, u32:17);
 }

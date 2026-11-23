@@ -171,6 +171,13 @@ class Bindings {
     return in_trait_ || (parent_ != nullptr && parent_->IsInTrait());
   }
 
+  // Marks a trait constant's scope, where `Self::NAME` is allowed.
+  void SetInTraitConstant() { in_trait_constant_ = true; }
+  bool IsInTraitConstant() const {
+    return in_trait_constant_ ||
+           (parent_ != nullptr && parent_->IsInTraitConstant());
+  }
+
   // Returns whether `self` has been set to anything on this object or one of
   // its parents.
   bool HasSelf() const {
@@ -311,6 +318,7 @@ class Bindings {
   // inside a trait; nullopt otherwise.
   std::optional<std::variant<TypeAnnotation*, NameDef*>> self_;
   bool in_trait_ = false;
+  bool in_trait_constant_ = false;
   bool builtin_module_ = false;
 };
 

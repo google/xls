@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "absl/base/casts.h"
+#include "absl/cleanup/cleanup.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
 #include "absl/log/check.h"
@@ -692,6 +693,16 @@ class StatefulResolver : public TypeAnnotationResolver {
         -> absl::StatusOr<const TypeAnnotation*> {
       std::optional<const ParametricContext*> constant_context =
           struct_def->IsParametric() ? parametric_context : std::nullopt;
+      // Catches cycles like `const A = Self::B; const B = Self::A;`.
+      const auto key = std::make_pair(constant, constant_context);
+      if (!constants_being_resolved_.insert(key).second) {
+        return TypeInferenceErrorStatus(
+            constant->name_def()->span(), /*type=*/nullptr,
+            absl::Substitute("Constant `$0` depends on itself.",
+                             constant->identifier()),
+            file_table_);
+      }
+      absl::Cleanup resolved = [&] { constants_being_resolved_.erase(key); };
       XLS_ASSIGN_OR_RETURN(
           InferenceTableConverter * constant_converter,
           import_data_.GetInferenceTableConverter(constant->owner()));
@@ -1347,6 +1358,10 @@ class StatefulResolver : public TypeAnnotationResolver {
                              const Invocation*)>
       invocation_converter_;
   absl::flat_hash_map<const NameDef*, const TypeAnnotation*> temp_cache_;
+  // Impl constants being resolved, to detect cycles.
+  absl::flat_hash_set<
+      std::pair<const ConstantDef*, std::optional<const ParametricContext*>>>
+      constants_being_resolved_;
 };
 
 // A resolver implementation that creates and uses an ad hoc stateful resolver

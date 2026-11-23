@@ -244,6 +244,9 @@ absl::StatusOr<std::vector<const AstNode*>> CollectUnder(const AstNode* root,
 absl::StatusOr<std::vector<std::pair<const NameRef*, const NameDef*>>>
 CollectReferencedUnder(const AstNode* root, bool want_types = false);
 
+// Returns whether `Self` occurs under `root`, e.g. in `Self::W`.
+absl::StatusOr<bool> UsesSelfType(const AstNode* root);
+
 // Wrapper around GetUnaryParametricBuiltinNames() that checks whether name_ref
 // refers to a builtin name def and whether that builtin name is a parametric
 // function.

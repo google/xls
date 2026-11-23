@@ -3816,8 +3816,8 @@ class Impl : public AstNode {
   // Returns the function with the given name if present.
   std::optional<Function*> GetFunction(std::string_view name) const;
 
-  // Used by trait derivation to add derived members.
-  void AddMember(Function* member) { members_.push_back(member); }
+  // Used by trait derivation, and for trait defaults instantiated per impl.
+  void AddMember(ImplMember member) { members_.push_back(member); }
 
   // The trait as written: a `NameRef`, or a `ColonRef` if imported.
   std::optional<Expr*> trait_name() const { return trait_name_; }
@@ -3938,11 +3938,18 @@ class Trait : public AstNode {
   // Returns the member with the given name, if present.
   std::optional<TraitMember> GetMember(std::string_view name) const;
 
+  // A hidden impl with no overrides, used to type-check the `Self` defaults.
+  std::optional<Impl*> default_check_impl() const {
+    return default_check_impl_;
+  }
+  void set_default_check_impl(Impl* impl) { default_check_impl_ = impl; }
+
  private:
   Span span_;
   NameDef* name_def_;
   std::vector<TraitMember> members_;
   bool public_;
+  std::optional<Impl*> default_check_impl_;
 
   template <typename T>
   std::optional<T> GetMemberOfType(std::string_view name) const;

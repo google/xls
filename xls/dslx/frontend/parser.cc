@@ -1657,11 +1657,13 @@ absl::StatusOr<TypeAnnotation*> Parser::ParseTypeAnnotation(
           PopTokenOrError(TokenKind::kIdentifier, &tok, "Self type-reference"));
       const Span span(tok.span().start(), type_name.span().limit());
       std::optional<TypeAnnotation*> self = bindings.GetImplSelf();
-      if (!self.has_value()) {
+      // In a trait constant, `Self` is bound per impl during type inference.
+      if (!self.has_value() && !bindings.IsInTraitConstant()) {
         return ParseErrorStatus(tok.span(), kSelfMemberOutsideImplError);
       }
-      auto* self_annot = module_->Make<SelfTypeAnnotation>(
-          tok.span(), /*explicit_type=*/true, *self);
+      auto* self_annot =
+          module_->Make<SelfTypeAnnotation>(tok.span(), /*explicit_type=*/true,
+                                            self.has_value() ? *self : nullptr);
       auto* self_colon_ref =
           module_->Make<ColonRef>(span, self_annot, *type_name.GetValue());
       auto* type_ref = module_->Make<TypeRef>(span, self_colon_ref);
@@ -5124,10 +5126,37 @@ absl::StatusOr<Trait*> Parser::ParseTrait(const Pos& start_pos, bool is_public,
                                 trait_bindings));
       members.push_back(function);
     } else if (peek->IsKeyword(Keyword::kConst)) {
+      // As in Rust, other trait constants are not in scope by bare name.
+      Bindings constant_bindings(&trait_bindings);
+      constant_bindings.SetInTraitConstant();
       XLS_ASSIGN_OR_RETURN(
           ConstantDef * constant,
           ParseConstantDef(member_start_pos, /*is_public=*/false,
-                           trait_bindings));
+                           constant_bindings));
+      // Overrides of a `Self` default are checked against its declared type.
+      if (constant->type_annotation() == nullptr) {
+        XLS_ASSIGN_OR_RETURN(bool uses_self, UsesSelfType(constant));
+        if (uses_self) {
+          return ParseErrorStatus(
+              constant->name_def()->span(),
+              absl::StrFormat("Trait constant `%s` uses `Self`, so it needs a "
+                              "type annotation, e.g. `const %s: u32 = ...`.",
+                              constant->identifier(), constant->identifier()));
+        }
+      }
+      // Separate scopes do not catch duplicate names.
+      for (const TraitMember& member : members) {
+        const NameDef* existing = absl::visit(
+            [](const auto* m) -> const NameDef* { return m->name_def(); },
+            member);
+        if (existing->identifier() == constant->identifier()) {
+          return ParseErrorStatus(
+              constant->name_def()->span(),
+              absl::StrFormat("Constant definition is shadowing an existing "
+                              "definition from %s",
+                              existing->span().ToString(file_table())));
+        }
+      }
       members.push_back(constant);
     } else if (peek->IsKeyword(Keyword::kPub)) {
       return ParseErrorStatus(

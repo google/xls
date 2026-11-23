@@ -677,6 +677,68 @@ TEST_F(ParserTest, TraitDuplicateConstantsFails) {
                                  "definition")));
 }
 
+// As in Rust, a trait constant cannot refer to a sibling constant by its bare
+// name; such a reference would always see the trait's default, ignoring an
+// impl's override.
+TEST_F(ParserTest, TraitConstantBareSiblingReferenceFails) {
+  EXPECT_THAT(Parse(R"(trait Foo {
+    const W: u32 = u32:8;
+    const D: u32 = W * u32:2;
+})",
+                    /*parse_fn_stubs=*/true),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Cannot find a definition for name: \"W\"")));
+}
+
+TEST_F(ParserTest, TraitConstantBareSiblingReferenceInTypeFails) {
+  EXPECT_THAT(Parse(R"(trait Foo {
+    const W: u32 = u32:8;
+    const D: uN[W] = uN[W]:1;
+})",
+                    /*parse_fn_stubs=*/true),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Cannot find a definition for name: \"W\"")));
+}
+
+TEST_F(ParserTest, TraitConstantReferencesModuleConstant) {
+  RoundTrip(R"(const BASE = u32:8;
+trait Foo {
+    const W: u32 = BASE * u32:2;
+})",
+            /*target=*/std::nullopt, /*parse_fn_stubs=*/true);
+}
+
+TEST_F(ParserTest, TraitConstantDefaultWithSelfMember) {
+  RoundTrip(R"(trait Foo {
+    const W: u32 = u32:8;
+    const D: u32 = Self::W * u32:2;
+    const E: uN[Self::W] = uN[Self::W]:1;
+})",
+            /*target=*/std::nullopt, /*parse_fn_stubs=*/true);
+}
+
+TEST_F(ParserTest, TraitConstantSelfDefaultWithoutTypeFails) {
+  EXPECT_THAT(Parse(R"(trait Foo {
+    const W: u32 = u32:8;
+    const D = Self::W * u32:2;
+})",
+                    /*parse_fn_stubs=*/true),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Trait constant `D` uses `Self`, so it needs "
+                                 "a type annotation")));
+}
+
+TEST_F(ParserTest, TraitConstantDuplicatesFunctionNameFails) {
+  EXPECT_THAT(Parse(R"(trait Foo {
+    fn A(self) -> u32;
+    const A: u32 = u32:1;
+})",
+                    /*parse_fn_stubs=*/true),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Constant definition is shadowing an existing "
+                                 "definition")));
+}
+
 TEST_F(ParserTest, DuplicateTraitFails) {
   EXPECT_THAT(Parse(R"(trait Foo {
 }

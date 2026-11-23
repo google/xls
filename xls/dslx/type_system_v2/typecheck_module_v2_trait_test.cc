@@ -721,5 +721,246 @@ impl imported::Cfg for S {
       StatusIs(absl::StatusCode::kInvalidArgument,
                HasSubstr("Constant `TYPO` is not a member of trait `Cfg`.")));
 }
+
+TEST(TypecheckV2TraitTest, TraitConstantDefaultUsesSelfPerImpl) {
+  XLS_ASSERT_OK(TypecheckV2(R"(
+#![feature(traits)]
+trait Cfg {
+  const W: u32 = u32:8;
+  const D: u32 = Self::W * u32:2;
+}
+struct S {}
+impl Cfg for S {
+  const W = u32:16;
+}
+struct T {}
+impl Cfg for T {}
+struct U {}
+impl Cfg for U {
+  const D = u32:7;
+}
+
+const_assert!(S::D == u32:32);
+const_assert!(T::D == u32:16);
+const_assert!(U::D == u32:7);
+)"));
+}
+
+TEST(TypecheckV2TraitTest, TraitConstantSelfMemberInType) {
+  XLS_ASSERT_OK(TypecheckV2(R"(
+#![feature(traits)]
+trait Cfg {
+  const W: u32 = u32:8;
+  const ONE: uN[Self::W] = uN[Self::W]:1;
+}
+struct S {}
+impl Cfg for S {
+  const W = u32:16;
+}
+struct T {}
+impl Cfg for T {}
+
+const_assert!(S::ONE == u16:1);
+const_assert!(T::ONE == u8:1);
+)"));
+}
+
+TEST(TypecheckV2TraitTest, TraitConstantSelfDefaultsChained) {
+  XLS_ASSERT_OK(TypecheckV2(R"(
+#![feature(traits)]
+trait Cfg {
+  const W: u32 = u32:8;
+  const BYTES: u32 = Self::W / u32:8;
+  const MASK: uN[Self::BYTES] = all_ones!<uN[Self::BYTES]>();
+}
+struct S {}
+impl Cfg for S {
+  const W = u32:32;
+}
+
+const_assert!(S::BYTES == u32:4);
+const_assert!(S::MASK == u4:0b1111);
+)"));
+}
+
+TEST(TypecheckV2TraitTest, TraitConstantSelfDefaultThroughGeneric) {
+  XLS_ASSERT_OK(TypecheckV2(R"(
+#![feature(generics)]
+#![feature(traits)]
+trait Cfg {
+  const W: u32 = u32:8;
+  const DW: u32 = Self::W * u32:2;
+}
+fn zero<T: type>() -> uN[T::DW] { zero!<uN[T::DW]>() }
+struct S {}
+impl Cfg for S {
+  const W = u32:16;
+}
+
+const_assert!(zero<S>() == u32:0);
+)"));
+}
+
+TEST(TypecheckV2TraitTest, OverrideOfSelfDependentConstantTypeMismatchFails) {
+  EXPECT_THAT(R"(
+#![feature(traits)]
+trait Cfg {
+  const W: u32 = u32:8;
+  const D: u32 = Self::W * u32:2;
+}
+struct S {}
+impl Cfg for S {
+  const D = u8:3;
+}
+)",
+              TypecheckFails(HasSizeMismatch("u32", "u8")));
+}
+
+TEST(TypecheckV2TraitTest, TraitConstantSelfDefaultCycleFails) {
+  EXPECT_THAT(R"(
+#![feature(traits)]
+trait Cfg {
+  const A: u32 = Self::B;
+  const B: u32 = Self::A;
+}
+struct S {}
+impl Cfg for S {}
+const_assert!(S::A == u32:0);
+)",
+              TypecheckFails(HasSubstr("depends on itself.")));
+}
+
+// Defaults are checked together at the trait, so a cycle among them is an
+// error even if every impl breaks it by overriding.
+TEST(TypecheckV2TraitTest, TraitConstantSelfDefaultCycleFailsEvenIfOverridden) {
+  EXPECT_THAT(R"(
+#![feature(traits)]
+trait Cfg {
+  const A: u32 = Self::B;
+  const B: u32 = Self::A;
+}
+struct S {}
+impl Cfg for S {
+  const B = u32:3;
+}
+)",
+              TypecheckFails(HasSubstr("depends on itself.")));
+}
+
+TEST(TypecheckV2TraitTest, TraitConstantSelfDefaultErrorReportedWithoutImpl) {
+  EXPECT_THAT(R"(
+#![feature(traits)]
+trait Cfg {
+  const W: u32 = u32:8;
+  const D: u32 = Self::W + u8:1;
+}
+)",
+              TypecheckFails(HasSizeMismatch("u8", "u32")));
+}
+
+TEST(TypecheckV2TraitTest,
+     TraitConstantSelfDefaultErrorReportedWhenOverridden) {
+  EXPECT_THAT(R"(
+#![feature(traits)]
+trait Cfg {
+  const W: u32 = u32:8;
+  const D: u32 = Self::W + u8:1;
+}
+struct S {}
+impl Cfg for S {
+  const D = u32:1;
+}
+)",
+              TypecheckFails(HasSizeMismatch("u8", "u32")));
+}
+
+TEST(TypecheckV2TraitTest, TraitConstantSelfDefaultUnknownMemberFails) {
+  EXPECT_THAT(R"(
+#![feature(traits)]
+trait Cfg {
+  const D: u32 = Self::NOPE;
+}
+)",
+              TypecheckFails(HasSubstr("Name 'NOPE' is not defined")));
+}
+
+TEST(TypecheckV2TraitTest, TraitConstantSelfDefaultOfEnumType) {
+  XLS_ASSERT_OK(TypecheckV2(R"(
+#![feature(traits)]
+enum Mode : u1 {
+  ADD = 0,
+  SUB = 1,
+}
+trait Cfg {
+  const W: u32 = u32:8;
+  const M: Mode = if Self::W > u32:8 { Mode::SUB } else { Mode::ADD };
+}
+struct S {}
+impl Cfg for S {
+  const W = u32:16;
+}
+struct T {}
+impl Cfg for T {}
+
+const_assert!(S::M == Mode::SUB);
+const_assert!(T::M == Mode::ADD);
+)"));
+}
+
+TEST(TypecheckV2TraitTest, ImplOfImportedTraitWithSelfDependentDefault) {
+  constexpr std::string_view kImported = R"(
+#![feature(traits)]
+pub trait Cfg {
+  const W: u32 = u32:8;
+  const D: u32 = Self::W * u32:2;
+}
+)";
+  constexpr std::string_view kProgram = R"(
+#![feature(traits)]
+import imported;
+
+struct S {}
+impl imported::Cfg for S {
+  const W = u32:16;
+}
+struct T {}
+impl imported::Cfg for T {}
+
+const_assert!(S::D == u32:32);
+const_assert!(T::D == u32:16);
+)";
+  ImportData import_data = CreateImportDataForTest();
+  XLS_EXPECT_OK(TypecheckV2(kImported, "imported", &import_data).status());
+  XLS_EXPECT_OK(TypecheckV2(kProgram, "main", &import_data));
+}
+
+TEST(TypecheckV2TraitTest, ImplOfImportedTraitWithEnumSelfDefault) {
+  constexpr std::string_view kImported = R"(
+#![feature(traits)]
+pub enum Mode : u1 {
+  ADD = 0,
+  SUB = 1,
+}
+pub trait Cfg {
+  const W: u32 = u32:8;
+  const M: Mode = if Self::W > u32:8 { Mode::SUB } else { Mode::ADD };
+}
+)";
+  constexpr std::string_view kProgram = R"(
+#![feature(traits)]
+import imported;
+
+struct S {}
+impl imported::Cfg for S {
+  const W = u32:16;
+}
+
+const_assert!(S::M == imported::Mode::SUB);
+)";
+  ImportData import_data = CreateImportDataForTest();
+  XLS_EXPECT_OK(TypecheckV2(kImported, "imported", &import_data).status());
+  XLS_EXPECT_OK(TypecheckV2(kProgram, "main", &import_data));
+}
+
 }  // namespace
 }  // namespace xls::dslx

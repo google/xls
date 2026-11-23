@@ -24,4 +24,6 @@ pub trait ToImportCfg {
     const WIDTH: u32 = u32:12;
     const OFFSET: u32 = u32:5;
     const MODE: Mode = Mode::ADD;
+    // Derived from the implementing type's values, not the defaults.
+    const TOTAL: u32 = Self::WIDTH + Self::OFFSET;
 }

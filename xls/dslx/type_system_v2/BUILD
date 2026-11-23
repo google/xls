@@ -1168,6 +1168,7 @@ cc_library(
         "//xls/dslx/type_system:deduce_utils",
         "//xls/dslx/type_system:type_info",
         "@abseil-cpp//absl/base",
+        "@abseil-cpp//absl/cleanup",
         "@abseil-cpp//absl/container:flat_hash_map",
         "@abseil-cpp//absl/container:flat_hash_set",
         "@abseil-cpp//absl/log",

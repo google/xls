@@ -696,6 +696,14 @@ absl::StatusOr<std::vector<const AstNode*>> CollectUnder(const AstNode* root,
   return result;
 }
 
+absl::StatusOr<bool> UsesSelfType(const AstNode* root) {
+  XLS_ASSIGN_OR_RETURN(std::vector<const AstNode*> nodes,
+                       CollectUnder(root, /*want_types=*/true));
+  return absl::c_any_of(nodes, [](const AstNode* node) {
+    return dynamic_cast<const SelfTypeAnnotation*>(node) != nullptr;
+  });
+}
+
 absl::StatusOr<std::vector<std::pair<const NameRef*, const NameDef*>>>
 CollectReferencedUnder(const AstNode* root, bool want_types) {
   XLS_ASSIGN_OR_RETURN(std::vector<const AstNode*> nodes,
