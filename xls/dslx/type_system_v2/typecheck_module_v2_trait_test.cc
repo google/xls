@@ -540,5 +540,186 @@ fn main() {
                                  "but proc `Foo` attempted to derive it")));
 }
 
+TEST(TypecheckV2TraitTest, TraitConstantOverriddenByImpl) {
+  XLS_ASSERT_OK(TypecheckV2(R"(
+#![feature(traits)]
+
+trait Cfg {
+  const W = u32:11;
+}
+
+struct S {}
+
+impl Cfg for S {
+  const W = u32:16;
+}
+
+const_assert!(S::W == u32:16);
+)"));
+}
+
+TEST(TypecheckV2TraitTest, TraitConstantDefaultWhenNotOverriden) {
+  XLS_ASSERT_OK(TypecheckV2(R"(
+#![feature(traits)]
+
+trait Cfg {
+  const W = u32:11;
+  const U = u32:12;
+}
+
+struct S {}
+
+impl Cfg for S {
+  const W = u32:16;
+}
+
+const_assert!(S::U == u32:12);
+)"));
+}
+
+TEST(TypecheckV2TraitTest, ImplConstantTypeInferredFromTrait) {
+  XLS_ASSERT_OK(TypecheckV2(R"(
+#![feature(traits)]
+
+trait Cfg {
+  const W = u8:11;
+}
+
+struct S {}
+
+impl Cfg for S {
+  const W = 16;
+}
+
+const_assert!(S::W == u8:16);
+)"));
+}
+
+TEST(TypecheckV2TraitTest, ImplConstantTypeMismatchWithTraitFails) {
+  EXPECT_THAT(R"(
+#![feature(traits)]
+
+trait Cfg {
+  const W = u8:11;
+}
+
+struct S {}
+
+impl Cfg for S {
+  const W = u16:16;
+}
+)",
+              TypecheckFails(HasSizeMismatch("u8", "u16")));
+}
+
+TEST(TypecheckV2TraitTest, EnumTypedTraitConstant) {
+  XLS_ASSERT_OK(TypecheckV2(R"(
+#![feature(traits)]
+enum Mode : u2 {
+  A = 0,
+  B = 1,
+}
+trait Cfg {
+  const MODE: Mode = Mode::A;
+}
+struct S {}
+impl Cfg for S {
+  const MODE = Mode::B;
+}
+struct T {}
+impl Cfg for T {}
+
+const_assert!(S::MODE == Mode::B);
+const_assert!(T::MODE == Mode::A);
+)"));
+}
+
+TEST(TypecheckV2TraitTest, MultipleImplConstantsAllConverted) {
+  XLS_ASSERT_OK(TypecheckV2(R"(
+#![feature(traits)]
+trait Cfg {
+  const A: u32 = u32:0;
+  const B: u32 = u32:0;
+  const C: u32 = u32:0;
+}
+struct S {}
+impl Cfg for S {
+  const A = u32:1;
+  const B = u32:2;
+  const C = u32:3;
+}
+
+const_assert!(S::A == u32:1);
+const_assert!(S::B == u32:2);
+const_assert!(S::C == u32:3);
+)"));
+}
+
+TEST(TypecheckV2TraitTest, ImplConstantNotInTraitFails) {
+  EXPECT_THAT(R"(
+#![feature(traits)]
+trait Cfg {
+  const A: u32 = u32:1;
+}
+struct S {}
+impl Cfg for S {
+  const TYPO = u32:2;
+}
+)",
+              TypecheckFails(
+                  HasSubstr("Constant `TYPO` is not a member of trait `Cfg`.")));
+}
+
+constexpr std::string_view kImportedTraitModule = R"(
+#![feature(traits)]
+pub trait Cfg {
+  const W: u32 = u32:8;
+  const D: u32 = u32:4;
+}
+
+trait PrivateCfg {
+  const W: u32 = u32:8;
+}
+
+pub struct NotATrait {}
+)";
+
+TEST(TypecheckV2TraitTest, ImplOfImportedTrait) {
+  constexpr std::string_view kProgram = R"(
+#![feature(traits)]
+import imported;
+
+struct S {}
+impl imported::Cfg for S {
+  const W = u32:16;
+}
+
+const_assert!(S::W == u32:16);
+const_assert!(S::D == u32:4);
+)";
+  ImportData import_data = CreateImportDataForTest();
+  XLS_EXPECT_OK(
+      TypecheckV2(kImportedTraitModule, "imported", &import_data).status());
+  XLS_EXPECT_OK(TypecheckV2(kProgram, "main", &import_data));
+}
+
+TEST(TypecheckV2TraitTest, ImplOfImportedTraitConstantNotInTraitFails) {
+  constexpr std::string_view kProgram = R"(
+#![feature(traits)]
+import imported;
+
+struct S {}
+impl imported::Cfg for S {
+  const TYPO = u32:16;
+}
+)";
+  ImportData import_data = CreateImportDataForTest();
+  XLS_EXPECT_OK(
+      TypecheckV2(kImportedTraitModule, "imported", &import_data).status());
+  EXPECT_THAT(
+      TypecheckV2(kProgram, "main", &import_data),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Constant `TYPO` is not a member of trait `Cfg`.")));
+}
 }  // namespace
 }  // namespace xls::dslx

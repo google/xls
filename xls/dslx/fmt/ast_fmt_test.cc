@@ -4772,5 +4772,32 @@ pub fn f(x: u32, flag: bool) -> u32 {
 )");
 }
 
+TEST_F(ModuleFmtTest, TraitWithConstants) {
+  DoFmt(R"(#![feature(traits)]
+
+pub trait Cfg {
+    const W: u32 = u32:8;
+    const D: u32 = u32:4;
+}
+)");
+}
+
+TEST_F(ModuleFmtTest, ImplOfTrait) {
+  DoFmtWithFunctionStubs(R"(pub trait Cfg {
+    const W: u32 = u32:8;
+    const D: u32 = u32:4;
+}
+
+struct MyStruct {}
+
+impl Cfg for MyStruct {
+    const W = u32:16;
+}
+
+struct Other {}
+
+impl Cfg for Other {}
+)");
+}
 }  // namespace
 }  // namespace xls::dslx

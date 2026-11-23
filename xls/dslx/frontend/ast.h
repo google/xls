@@ -3925,6 +3925,8 @@ class Trait : public AstNode {
 
   const std::vector<TraitMember>& members() const { return members_; }
 
+  static std::string_view GetDebugTypeName() { return "trait"; }
+
   // Returns all the constants from this trait
   std::vector<ConstantDef*> GetConstants() const;
   // Returns all the functions from this trait

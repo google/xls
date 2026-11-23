@@ -1703,5 +1703,126 @@ const_assert!(FIVE == u32:5);
       TypecheckSucceeds(HasNodeWithType("FIVE", "uN[32]")));
 }
 
+TEST(TypecheckV2GenericsTest, GenericTraitConstantAccess) {
+  EXPECT_THAT(R"(
+#![feature(generics)]
+#![feature(traits)]
+
+trait Cfg {
+  const W: u32 = u32:8;
+  const U: u32 = u32:0;
+}
+
+struct S0 {}
+impl Cfg for S0 {
+  const W: u32 = u32:10;
+  const U: u32 = u32:5;
+}
+
+struct S1 {}
+impl Cfg for S1 {
+  const W: u32 = u32:11;
+  const U: u32 = u32:6;
+}
+
+fn foo<T: type>() -> uN[T::W] {
+  T::U as uN[T::W]
+}
+
+const S0_RESULT = foo<S0>();
+const S1_RESULT = foo<S1>();
+
+const_assert!(S0_RESULT == 5);
+const_assert!(S1_RESULT == 6);
+)",
+      TypecheckSucceeds(AllOf(HasNodeWithType("S0_RESULT", "uN[10]"),
+                              HasNodeWithType("S1_RESULT", "uN[11]"))));
+}
+
+TEST(TypecheckV2GenericsTest, GenericTraitDefaultConstantAccess) {
+  EXPECT_THAT(R"(
+#![feature(generics)]
+#![feature(traits)]
+
+trait Cfg {
+  const W: u32 = u32:8;
+  const U: u32 = u32:0;
+}
+
+struct Default {}
+impl Cfg for Default {}
+
+struct OverrideW {}
+impl Cfg for OverrideW {
+  const W: u32 = u32:11;
+}
+
+fn foo<T: type>() -> uN[T::W] {
+  T::U as uN[T::W]
+}
+
+const DEFAULT_RESULT = foo<Default>();
+const OVERRIDEW_RESULT = foo<OverrideW>();
+
+const_assert!(DEFAULT_RESULT == 0);
+const_assert!(OVERRIDEW_RESULT == 0);
+)",
+      TypecheckSucceeds(AllOf(HasNodeWithType("DEFAULT_RESULT", "uN[8]"),
+                              HasNodeWithType("OVERRIDEW_RESULT", "uN[11]"))));
+}
+
+TEST(TypecheckV2GenericsTest, GenericTraitConstantFromImportedTrait) {
+  constexpr std::string_view kImported = R"(
+#![feature(traits)]
+pub trait Cfg {
+  const SZ: u32 = u32:8;
+  const C: u32 = u32:3;
+}
+)";
+  constexpr std::string_view kProgram = R"(
+#![feature(generics)]
+#![feature(traits)]
+import imported;
+
+struct S {}
+impl imported::Cfg for S {
+  const SZ = u32:16;
+}
+
+fn foo<T: type>() -> uN[T::SZ] {
+  T::C as uN[T::SZ]
+}
+
+const X = foo<S>();
+const_assert!(X == 3);
+)";
+  ImportData import_data = CreateImportDataForTest();
+  XLS_EXPECT_OK(TypecheckV2(kImported, "imported", &import_data).status());
+  EXPECT_THAT(TypecheckV2(kProgram, "main", &import_data),
+              IsOkAndHolds(HasTypeInfo(HasNodeWithType("X", "uN[16]"))));
+}
+
+TEST(TypecheckV2GenericsTest, GenericTraitConstantMissingFails) {
+  EXPECT_THAT(
+      R"(
+#![feature(generics)]
+#![feature(traits)]
+
+trait Cfg {
+  const SZ: u32 = u32:8;
+}
+
+struct S {}
+impl Cfg for S {}
+
+fn foo<T: type>() -> uN[T::NONE] {
+  uN[T::NONE]:0
+}
+
+const X = foo<S>();
+)",
+      TypecheckFails(HasSubstr(
+          "Name 'NONE' is not defined by the impl for struct 'S'")));
+}
 }  // namespace
 }  // namespace xls::dslx

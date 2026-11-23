@@ -623,13 +623,193 @@ TEST_F(ParserTest, TraitWithNoNameFails) {
                        HasSubstr("Expected 'identifier', got '{'")));
 }
 
-TEST_F(ParserTest, TraitWithConstantFails) {
-  EXPECT_THAT(Parse(R"(pub trait Foo {
-    const FOO = u32:1;
+TEST_F(ParserTest, TraitWithConstants) {
+  RoundTrip(R"(trait Foo {
+    const A: u32 = u32:1;
+    const B: u32 = u32:0;
+})",
+            /*target=*/std::nullopt, /*parse_fn_stubs=*/true);
+}
+
+TEST_F(ParserTest, TraitWithConstantsNoType) {
+  RoundTrip(R"(trait Foo {
+    const A = u32:1;
+    const B = u32:0;
+})",
+            /*target=*/std::nullopt, /*parse_fn_stubs=*/true);
+}
+
+TEST_F(ParserTest, TraitWithPubMemberFails) {
+  EXPECT_THAT(Parse(R"(trait Foo {
+    pub const A: u32 = u32:1;
 })",
                     /*parse_fn_stubs=*/true),
               StatusIs(absl::StatusCode::kInvalidArgument,
-                       HasSubstr("Only functions are supported in traits.")));
+                       HasSubstr("`pub` is not allowed here")));
+}
+
+TEST_F(ParserTest, TraitWithUnsupportedMemberFails) {
+  EXPECT_THAT(Parse(R"(trait Foo {
+    type T = u32;
+})",
+                    /*parse_fn_stubs=*/true),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Only functions and constants are supported")));
+}
+
+TEST_F(ParserTest, TraitConstantWithoutDefaultFails) {
+  EXPECT_THAT(Parse(R"(trait Foo {
+    const A: u32;
+})",
+                    /*parse_fn_stubs=*/true),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Expected '=', got ';'")));
+}
+
+TEST_F(ParserTest, TraitDuplicateConstantsFails) {
+  EXPECT_THAT(Parse(R"(trait Foo {
+    const A: u32 = u32:1;
+    const A: u32 = u32:2;
+})",
+                    /*parse_fn_stubs=*/true),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Constant definition is shadowing an existing "
+                                 "definition")));
+}
+
+TEST_F(ParserTest, DuplicateTraitFails) {
+  EXPECT_THAT(Parse(R"(trait Foo {
+}
+trait Foo {
+})",
+                    /*parse_fn_stubs=*/true),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("already contains a member named `Foo`")));
+}
+
+TEST_F(ParserTest, ImplOfTraitWithTypedConstant) {
+  RoundTrip(R"(trait Foo {
+    const A: u32 = u32:1;
+}
+struct S {
+}
+impl Foo for S {
+    const A = u32:2;
+})",
+            /*target=*/std::nullopt, /*parse_fn_stubs=*/true);
+}
+
+TEST_F(ParserTest, ImplOfTraitOnParametricStruct) {
+  RoundTrip(R"(trait Foo {
+    const A: u32 = u32:1;
+}
+struct S<N: u32> {
+}
+impl Foo for S<N> {
+    const A = N;
+})",
+            /*target=*/std::nullopt, /*parse_fn_stubs=*/true);
+}
+
+TEST_F(ParserTest, PubImplOfPubTrait) {
+  RoundTrip(R"(pub trait Foo {
+    const A: u32 = u32:1;
+}
+pub struct S {
+}
+pub impl Foo for S {
+    const A = u32:3;
+})",
+            /*target=*/std::nullopt, /*parse_fn_stubs=*/true);
+}
+
+TEST_F(ParserTest, ImplOfTraitWithExtraFunction) {
+  RoundTrip(R"(trait Foo {
+    const A: u32 = u32:1;
+}
+struct S {
+}
+impl Foo for S {
+    fn f() -> u32;
+})",
+            /*target=*/std::nullopt, /*parse_fn_stubs=*/true);
+}
+
+TEST_F(ParserTest, ImplOfLocalTraitLinksTrait) {
+  XLS_ASSERT_OK_AND_ASSIGN(std::unique_ptr<Module> module,
+                           Parse(R"(trait Foo {
+}
+struct S {
+}
+impl Foo for S {
+})",
+                    /*parse_fn_stubs=*/true));
+  XLS_ASSERT_OK_AND_ASSIGN(StructDef * s,
+                           module->GetMemberOrError<StructDef>("S"));
+  ASSERT_TRUE(s->impl().has_value());
+  const Impl* impl = *s->impl();
+  ASSERT_TRUE(impl->trait_name().has_value());
+  EXPECT_NE(dynamic_cast<NameRef*>(*impl->trait_name()), nullptr);
+  ASSERT_TRUE(impl->trait_ref().has_value());
+  EXPECT_EQ((*impl->trait_ref())->identifier(), "Foo");
+}
+
+TEST_F(ParserTest, ImplOfImportedTraitLeavesTraitUnresolved) {
+  XLS_ASSERT_OK_AND_ASSIGN(std::unique_ptr<Module> module,
+                           Parse(R"(import other;
+struct S {
+}
+impl other::Foo for S {
+})",
+                    /*parse_fn_stubs=*/true));
+  XLS_ASSERT_OK_AND_ASSIGN(StructDef * s,
+                           module->GetMemberOrError<StructDef>("S"));
+  ASSERT_TRUE(s->impl().has_value());
+  const Impl* impl = *s->impl();
+  ASSERT_TRUE(impl->trait_name().has_value());
+  auto* colon_ref = dynamic_cast<ColonRef*>(*impl->trait_name());
+  ASSERT_NE(colon_ref, nullptr);
+  EXPECT_EQ(colon_ref->ToString(), "other::Foo");
+  // Resolved during type inference, once the imported module is available.
+  EXPECT_FALSE(impl->trait_ref().has_value());
+}
+
+TEST_F(ParserTest, EmptyImplOfTrait) {
+  RoundTrip(R"(trait Foo {
+    const A: u32 = u32:1;
+}
+struct S {
+}
+impl Foo for S {
+})",
+            /*target=*/std::nullopt, /*parse_fn_stubs=*/true);
+}
+
+TEST_F(ParserTest, ImplForNonTraitFails) {
+  EXPECT_THAT(Parse(R"(struct NotATrait {}
+struct S {}
+impl NotATrait for S {})",
+                    /*parse_fn_stubs=*/true),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("`NotATrait` is not a trait.")));
+}
+
+TEST_F(ParserTest, ImplOfTraitForNonStructFails) {
+  EXPECT_THAT(Parse(R"(trait Foo {}
+impl Foo for u32 {})",
+                    /*parse_fn_stubs=*/true),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("'impl' can only be defined for a 'struct'")));
+}
+
+TEST_F(ParserTest, ImplOfImportedTraitRoundTrip) {
+  RoundTrip(R"(import other;
+struct S {
+}
+impl other::Foo for S {
+    const A = u32:2;
+})",
+            /*target=*/std::nullopt, /*parse_fn_stubs=*/true);
 }
 
 TEST(ParserErrorTest, LetMut) {

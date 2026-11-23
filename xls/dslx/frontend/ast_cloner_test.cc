@@ -3353,5 +3353,68 @@ pub fn f(x: u32, flag: bool) -> u32 {
                             *cloned_f->tabulate_domains(), file_table));
 }
 
+TEST(AstClonerTest, ModuleWithTraitImpl) {
+  constexpr std::string_view kProgram =
+      R"(#![feature(traits)]
+
+trait Cfg {
+    const W: u32 = u32:5;
+}
+struct S {
+}
+impl Cfg for S {
+    const W: u32 = u32:4;
+})";
+
+  FileTable file_table;
+  XLS_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<Module> module,
+      ParseModule(kProgram, "fake_path.x", "the_module", file_table));
+  XLS_ASSERT_OK_AND_ASSIGN(std::unique_ptr<Module> clone, CloneModule(*module));
+  EXPECT_EQ(kProgram, clone->ToString());
+  XLS_ASSERT_OK(VerifyClone(module.get(), clone.get(), file_table));
+
+  // The cloned impl must refer to the cloned trait, not the original one.
+  XLS_ASSERT_OK_AND_ASSIGN(Trait * cloned_trait,
+                           clone->GetMemberOrError<Trait>("Cfg"));
+  Impl* cloned_impl = clone->GetImpls().at(0);
+  ASSERT_TRUE(cloned_impl->trait_ref().has_value());
+  EXPECT_EQ(*cloned_impl->trait_ref(), cloned_trait);
+  ASSERT_TRUE(cloned_impl->trait_name().has_value());
+  EXPECT_NE(*cloned_impl->trait_name(), *module->GetImpls().at(0)->trait_name());
+}
+
+TEST(AstClonerTest, ImplOfTraitClonedAlone) {
+  constexpr std::string_view kProgram = R"(#![feature(traits)]
+
+trait Cfg {
+    const W: u32 = u32:8;
+}
+
+struct S {}
+
+impl Cfg for S {
+    const W = u32:16;
+}
+)";
+
+  constexpr std::string_view kExpectedImpl = R"(impl Cfg for S {
+    const W = u32:16;
+})";
+
+  FileTable file_table;
+  XLS_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<Module> module,
+      ParseModule(kProgram, "fake_path.x", "the_module", file_table));
+  XLS_ASSERT_OK_AND_ASSIGN(Trait * trait,
+                           module->GetMemberOrError<Trait>("Cfg"));
+  Impl* impl = module->GetImpls().at(0);
+  XLS_ASSERT_OK_AND_ASSIGN(AstNode * clone, CloneAst(impl));
+  EXPECT_EQ(kExpectedImpl, clone->ToString());
+
+  Impl* cloned_impl = absl::down_cast<Impl*>(clone);
+  ASSERT_TRUE(cloned_impl->trait_ref().has_value());
+  EXPECT_EQ(*cloned_impl->trait_ref(), trait);
+}
 }  // namespace
 }  // namespace xls::dslx

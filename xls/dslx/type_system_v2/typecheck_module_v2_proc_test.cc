@@ -1757,5 +1757,118 @@ impl Top {
 )",
               TypecheckSucceeds(::testing::_));
 }
+
+TEST(TypecheckV2ProcTest, GenericProcMemberTypeFromTraitConstant) {
+  EXPECT_THAT(R"(
+#![feature(generics)]
+#![feature(traits)]
+
+trait Cfg {
+  const W: u32 = u32:8;
+}
+struct Wide {}
+impl Cfg for Wide {
+  const W = u32:16;
+}
+
+proc P<T: type> {
+  c: chan<uN[T::W]> in;
+  init { () }
+  config(c: chan<uN[T::W]> in) { (c,) }
+  next(state: ()) { () }
+}
+
+proc main {
+  c: chan<u16> out;
+  init { () }
+  config() {
+    let (p, r) = chan<u16>("c");
+    spawn P<Wide>(r);
+    (p,)
+  }
+  next(state: ()) { () }
+}
+)",
+                TypecheckSucceeds(HasNodeWithType("spawn P<Wide>(r)", "()")));
+}
+
+TEST(TypecheckV2ProcTest, GenericProcConstantFromTraitConstants) {
+  EXPECT_THAT(R"(
+#![feature(generics)]
+#![feature(traits)]
+
+fn total(a: u32, b: u32) -> u32 { a + b }
+
+trait Cfg {
+  const A: u32 = u32:1;
+  const B: u32 = u32:1;
+}
+struct S {}
+impl Cfg for S {
+  const A = u32:4;
+  const B = u32:4;
+}
+
+proc P<T: type> {
+  const N = total(T::A, T::B);
+  c: chan<uN[N]> in;
+  init { () }
+  config(c: chan<uN[N]> in) { (c,) }
+  next(state: ()) { () }
+}
+
+proc main {
+  c: chan<u8> out;
+  init { () }
+  config() {
+    let (p, r) = chan<u8>("c");
+    spawn P<S>(r);
+    (p,)
+  }
+  next(state: ()) { () }
+}
+)",
+              TypecheckSucceeds(HasNodeWithType("spawn P<S>(r)", "()")));
+}
+
+// The impl of a config may be declared after the proc that spawns with it, so
+// its constants are first reached from inside that proc's instantiation.
+TEST(TypecheckV2ProcTest, GenericProcConfigImplDeclaredAfterSpawn) {
+  EXPECT_THAT(R"(
+#![feature(generics)]
+#![feature(traits)]
+
+trait Cfg {
+  const W: u32 = u32:8;
+  const X: u32 = u32:1;
+}
+
+proc P<T: type> {
+  const N = T::W + T::X;
+  c: chan<uN[N]> in;
+  init { () }
+  config(c: chan<uN[N]> in) { (c,) }
+  next(state: ()) { () }
+}
+
+struct Late {}
+
+proc main {
+  c: chan<u17> out;
+  init { () }
+  config() {
+    let (p, r) = chan<u17>("c");
+    spawn P<Late>(r);
+    (p,)
+  }
+  next(state: ()) { () }
+}
+
+impl Cfg for Late {
+  const W = u32:16;
+}
+)",
+              TypecheckSucceeds(HasNodeWithType("spawn P<Late>(r)", "()")));
+}
 }  // namespace
 }  // namespace xls::dslx

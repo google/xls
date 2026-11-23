@@ -239,6 +239,16 @@ dslx_lang_test(
     dslx_deps = [":mod_imported_dslx"],
 )
 
+xls_dslx_library(
+    name = "trait_constant_cfg_dslx",
+    srcs = ["trait_constant_cfg.x"],
+)
+
+dslx_lang_test(
+    name = "trait_constants",
+    dslx_deps = [":trait_constant_cfg_dslx"],
+)
+
 dslx_lang_test(name = "local_type_alias")
 
 dslx_lang_test(
