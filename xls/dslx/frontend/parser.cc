@@ -90,12 +90,16 @@ absl::StatusOr<std::vector<ExprOrType>> CloneParametrics(
     XLS_RETURN_IF_ERROR(
         absl::visit(Visitor{
                         [&](Expr* n) -> absl::Status {
-                          XLS_ASSIGN_OR_RETURN(auto* cloned, CloneNode(n));
+                          XLS_ASSIGN_OR_RETURN(
+                              auto* cloned,
+                              CloneNode(n, &PreserveTypeDefinitionsReplacer));
                           results.push_back(cloned);
                           return absl::OkStatus();
                         },
                         [&](TypeAnnotation* n) -> absl::Status {
-                          XLS_ASSIGN_OR_RETURN(auto* cloned, CloneNode(n));
+                          XLS_ASSIGN_OR_RETURN(
+                              auto* cloned,
+                              CloneNode(n, &PreserveTypeDefinitionsReplacer));
                           results.push_back(cloned);
                           return absl::OkStatus();
                         },
@@ -4979,6 +4983,51 @@ absl::StatusOr<Impl*> Parser::ParseImpl(const Pos& start_pos, bool is_public,
 
   Bindings impl_bindings(&bindings);
   XLS_RETURN_IF_ERROR(DropKeywordOrError(Keyword::kImpl));
+
+  // `impl Trait for S` or `impl module::Trait for S`.
+  std::optional<Expr*> trait_name;
+  std::optional<Trait*> trait_ref;
+  XLS_ASSIGN_OR_RETURN(const Token* t0, PeekToken());
+  XLS_ASSIGN_OR_RETURN(const Token* t1, PeekToken(1));
+  bool is_trait_impl = false;
+  if (t0->kind() == TokenKind::kIdentifier) {
+    if (t1->IsKeyword(Keyword::kFor)) {
+      is_trait_impl = true;
+    } else if (t1->kind() == TokenKind::kDoubleColon) {
+      XLS_ASSIGN_OR_RETURN(const Token* t2, PeekToken(2));
+      XLS_ASSIGN_OR_RETURN(const Token* t3, PeekToken(3));
+      is_trait_impl =
+          t2->kind() == TokenKind::kIdentifier && t3->IsKeyword(Keyword::kFor);
+    }
+    if (is_trait_impl) {
+      XLS_ASSIGN_OR_RETURN((std::variant<NameRef*, ColonRef*> name),
+                           ParseNameOrColonRef(bindings, "trait name"));
+      if (std::holds_alternative<NameRef*>(name)) {
+        NameRef* name_ref = std::get<NameRef*>(name);
+        const AstNode* definer = name_ref->GetDefiner();
+        if (definer == nullptr || definer->kind() != AstNodeKind::kTrait) {
+          return ParseErrorStatus(
+              name_ref->span(),
+              absl::StrFormat("`%s` is not a trait.", name_ref->identifier()));
+        }
+        trait_name = name_ref;
+        trait_ref = absl::down_cast<Trait*>(const_cast<AstNode*>(definer));
+      } else {
+        // An imported trait is linked during type inference.
+        ColonRef* colon_ref = std::get<ColonRef*>(name);
+        if (!colon_ref->ResolveImportSubject().has_value()) {
+          return ParseErrorStatus(
+              colon_ref->span(),
+              absl::StrFormat("`%s` is not a trait; expected a trait name or "
+                              "`module::Trait`.",
+                              colon_ref->ToString()));
+        }
+        trait_name = colon_ref;
+      }
+      XLS_RETURN_IF_ERROR(DropKeywordOrError(Keyword::kFor));
+    }
+  }
+
   XLS_ASSIGN_OR_RETURN(
       TypeAnnotation * type,
       ParseTypeAnnotation(impl_bindings, /*first=*/std::nullopt,
@@ -5038,7 +5087,8 @@ absl::StatusOr<Impl*> Parser::ParseImpl(const Pos& start_pos, bool is_public,
     }
   }
   Span span(start_pos, GetPos());
-  auto* impl = module_->Make<Impl>(span, type, std::move(members), is_public);
+  auto* impl = module_->Make<Impl>(span, type, std::move(members), is_public,
+                                   trait_name, trait_ref);
   (*struct_def)->set_impl(impl);
   for (Function* f : impl->GetFunctions()) {
     f->set_impl(impl);
@@ -5055,10 +5105,11 @@ absl::StatusOr<Trait*> Parser::ParseTrait(const Pos& start_pos, bool is_public,
   XLS_ASSIGN_OR_RETURN(Token name_tok, PopTokenOrError(TokenKind::kIdentifier));
   NameDef* name_def = module_->Make<NameDef>(
       name_tok.span(), name_tok.GetStringValue(), nullptr);
+  bindings.Add(name_def->identifier(), name_def);
   trait_bindings.AddTraitAsSelf(name_def);
   XLS_RETURN_IF_ERROR(DropTokenOrError(TokenKind::kOBrace, /*start=*/nullptr,
                                        "Opening brace for trait."));
-  std::vector<Function*> members;
+  std::vector<TraitMember> members;
   while (true) {
     XLS_ASSIGN_OR_RETURN(bool found_cbrace, TryDropToken(TokenKind::kCBrace));
     if (found_cbrace) {
@@ -5072,13 +5123,27 @@ absl::StatusOr<Trait*> Parser::ParseTrait(const Pos& start_pos, bool is_public,
           ParseFunctionInternal(member_start_pos, /*is_public=*/true,
                                 trait_bindings));
       members.push_back(function);
+    } else if (peek->IsKeyword(Keyword::kConst)) {
+      XLS_ASSIGN_OR_RETURN(
+          ConstantDef * constant,
+          ParseConstantDef(member_start_pos, /*is_public=*/false,
+                           trait_bindings));
+      members.push_back(constant);
+    } else if (peek->IsKeyword(Keyword::kPub)) {
+      return ParseErrorStatus(
+          peek->span(),
+          "Trait members are implicitly public; `pub` is not allowed here.");
     } else {
       return ParseErrorStatus(peek->span(),
-                              "Only functions are supported in traits.");
+                              "Only functions and constants are supported "
+                              "in traits.");
     }
   }
   Span span(start_pos, GetPos());
-  return module_->Make<Trait>(span, name_def, std::move(members), is_public);
+  Trait* trait =
+      module_->Make<Trait>(span, name_def, std::move(members), is_public);
+  name_def->set_definer(trait);
+  return trait;
 }
 
 absl::StatusOr<TuplePattern*> Parser::ParseTuplePattern(const Pos& start_pos,

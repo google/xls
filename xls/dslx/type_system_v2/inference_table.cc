@@ -774,7 +774,7 @@ class InferenceTableImpl : public InferenceTable {
               GetColonRefTarget(old_node_as_colon_ref);
           if (target.has_value()) {
             SetColonRefTarget(absl::down_cast<const ColonRef*>(new_node),
-                              *target);
+                              *target == old_node ? new_node : *target);
           }
         }
       }

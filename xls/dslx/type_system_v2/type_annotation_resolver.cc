@@ -18,6 +18,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -686,21 +687,34 @@ class StatefulResolver : public TypeAnnotationResolver {
     };
     std::optional<StructMemberNode*> member =
         struct_def->GetMemberByName(member_type->member_name());
+    // Returns the parametric-free type of an impl constant or trait default.
+    auto resolve_constant_member = [&](const ConstantDef* constant)
+        -> absl::StatusOr<const TypeAnnotation*> {
+      std::optional<const ParametricContext*> constant_context =
+          struct_def->IsParametric() ? parametric_context : std::nullopt;
+      XLS_ASSIGN_OR_RETURN(
+          InferenceTableConverter * constant_converter,
+          import_data_.GetInferenceTableConverter(constant->owner()));
+      // The impl may follow the proc that first reaches this constant.
+      XLS_RETURN_IF_ERROR(constant_converter->ConvertSubtree(
+          constant, /*function=*/std::nullopt, constant_context));
+      XLS_ASSIGN_OR_RETURN(std::optional<const TypeAnnotation*> constant_type,
+                           ResolveAndUnifyTypeAnnotationsForNode(
+                               parametric_context, constant, filter));
+      XLS_RET_CHECK(constant_type.has_value());
+      return parametric_struct_instantiator_.GetParametricFreeStructMemberType(
+          parametric_context, *struct_or_proc_ref, *constant_type);
+    };
+    std::optional<Trait*> trait;
     if (!member.has_value() && struct_def->impl().has_value()) {
+      Impl* impl = *struct_def->impl();
+      trait = impl->trait_ref();
       // If the member is not in the struct itself, it may be in the impl.
       std::optional<ImplMember> impl_member =
-          (*struct_def->impl())->GetMember(member_type->member_name());
+          impl->GetMember(member_type->member_name());
       if (impl_member.has_value()) {
         if (std::holds_alternative<ConstantDef*>(*impl_member)) {
-          XLS_ASSIGN_OR_RETURN(
-              std::optional<const TypeAnnotation*> member_type,
-              ResolveAndUnifyTypeAnnotationsForNode(
-                  parametric_context, std::get<ConstantDef*>(*impl_member),
-                  filter));
-          XLS_RET_CHECK(member_type.has_value());
-          return parametric_struct_instantiator_
-              .GetParametricFreeStructMemberType(
-                  parametric_context, *struct_or_proc_ref, *member_type);
+          return resolve_constant_member(std::get<ConstantDef*>(*impl_member));
         }
         if (std::holds_alternative<Function*>(*impl_member)) {
           Function* fn = std::get<Function*>(*impl_member);
@@ -719,10 +733,20 @@ class StatefulResolver : public TypeAnnotationResolver {
             absl::StrCat("Impl member type is not supported: ",
                          ToAstNode(*impl_member)->ToString()));
       }
+      // Not overridden: fall back to the trait's default.
+      if (trait.has_value()) {
+        if (std::optional<ConstantDef*> trait_constant =
+                (*trait)->GetConstant(member_type->member_name());
+            trait_constant.has_value()) {
+          return resolve_constant_member(*trait_constant);
+        }
+      }
     }
     if (!member.has_value()) {
       if (context_node.has_value() &&
-          (*context_node)->kind() == AstNodeKind::kColonRef) {
+          (*context_node)->kind() == AstNodeKind::kColonRef &&
+          absl::down_cast<const ColonRef*>(*context_node)->attr() ==
+              member_type->member_name()) {
         const auto* colon_ref = absl::down_cast<const ColonRef*>(*context_node);
         XLS_ASSIGN_OR_RETURN(
             InferenceTableConverter * colon_ref_converter,
@@ -745,11 +769,15 @@ class StatefulResolver : public TypeAnnotationResolver {
                 member_type->member_name(), struct_def->identifier()),
             file_table_);
       }
+      std::string trait_suffix =
+          trait.has_value()
+              ? absl::Substitute(" or its trait `$0`", (*trait)->identifier())
+              : "";
       return TypeInferenceErrorStatus(
           member_type->span(), nullptr,
-          absl::Substitute("No member `$0` in struct `$1`.",
-                           member_type->member_name(),
-                           struct_def->identifier()),
+          absl::Substitute("No member `$0` in struct `$1`$2.",
+                           member_type->member_name(), struct_def->identifier(),
+                           trait_suffix),
           file_table_);
     }
 

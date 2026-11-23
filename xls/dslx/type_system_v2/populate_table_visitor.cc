@@ -227,8 +227,70 @@ class PopulateInferenceTableVisitor : public PopulateTableVisitor,
     return DefaultHandler(node);
   }
 
+  // Links an imported trait, and checks the impl's constants against it.
+  absl::Status ResolveImplTrait(const Impl& impl) {
+    if (!impl.trait_name().has_value()) {
+      return absl::OkStatus();
+    }
+    if (!impl.trait_ref().has_value()) {
+      const auto* colon_ref = dynamic_cast<const ColonRef*>(*impl.trait_name());
+      XLS_RET_CHECK(colon_ref != nullptr);  // The parser links a local trait.
+      XLS_ASSIGN_OR_RETURN(absl::optional_ref<ModuleInfo> import_module,
+                           GetImportedModuleInfo(colon_ref, import_data_));
+      XLS_RET_CHECK(import_module.has_value());
+      XLS_ASSIGN_OR_RETURN(
+          ModuleMember member,
+          GetPublicModuleMember(import_module->module(), colon_ref,
+                                file_table_));
+      if (!std::holds_alternative<Trait*>(member)) {
+        return TypeInferenceErrorStatus(
+            colon_ref->span(), /*type=*/nullptr,
+            absl::StrCat("`", colon_ref->ToString(), "` is not a trait."),
+            file_table_);
+      }
+      // Completes the AST, as the parser does for a local trait.
+      const_cast<Impl&>(impl).set_trait_ref(std::get<Trait*>(member));
+    }
+    const Trait& trait = *impl.trait_ref().value();
+    for (const ConstantDef* constant : impl.GetConstants()) {
+      if (!trait.GetConstant(constant->identifier()).has_value()) {
+        return TypeInferenceErrorStatus(
+            constant->name_def()->span(), /*type=*/nullptr,
+            absl::StrCat("Constant `", constant->identifier(),
+                         "` is not a member of trait `", trait.identifier(),
+                         "`."),
+            file_table_);
+      }
+    }
+    return absl::OkStatus();
+  }
+
+  absl::Status ConstrainImplConstantsToTrait(const Impl& impl) {
+    if (!impl.trait_ref().has_value()) {
+      return absl::OkStatus();
+    }
+    const Trait& trait = *impl.trait_ref().value();
+    for (const ConstantDef* constant : impl.GetConstants()) {
+      std::optional<ConstantDef*> trait_constant =
+          trait.GetConstant(constant->identifier());
+      // `ResolveImplTrait` rejects impl constants the trait does not declare.
+      XLS_RET_CHECK(trait_constant.has_value());
+      std::optional<const NameRef*> impl_variable =
+          table_.GetTypeVariable(constant);
+      std::optional<const NameRef*> trait_variable =
+          table_.GetTypeVariable(*trait_constant);
+      // A trait is populated before its impls; imports are populated first.
+      XLS_RET_CHECK(impl_variable.has_value() && trait_variable.has_value());
+      XLS_RETURN_IF_ERROR(table_.AddTypeAnnotationToVariableForParametricContext(
+          /*context=*/std::nullopt, *impl_variable,
+          module_.Make<TypeVariableTypeAnnotation>(*trait_variable)));
+    }
+    return absl::OkStatus();
+  }
+
   absl::Status HandleImpl(const Impl* node) override {
     XLS_RETURN_IF_ERROR(node->struct_ref()->Accept(this));
+    XLS_RETURN_IF_ERROR(ResolveImplTrait(*node));
     XLS_ASSIGN_OR_RETURN(std::optional<const StructDefBase*> struct_def_base,
                          GetStructOrProcDef(node->struct_ref(), import_data_));
     if (struct_def_base.has_value() &&
@@ -237,7 +299,7 @@ class PopulateInferenceTableVisitor : public PopulateTableVisitor,
     }
     XLS_RETURN_IF_ERROR(DefaultHandler(node));
     handle_proc_functions_ = false;
-    return absl::OkStatus();
+    return ConstrainImplConstantsToTrait(*node);
   }
 
   absl::Status HandleNameRef(const NameRef* node) override {
@@ -1510,7 +1572,12 @@ class PopulateInferenceTableVisitor : public PopulateTableVisitor,
     return DefaultHandler(node);
   }
 
-  absl::Status HandleTrait(const Trait*) override { return absl::OkStatus(); }
+  absl::Status HandleTrait(const Trait* node) override {
+    for (const ConstantDef* constant : node->GetConstants()) {
+      XLS_RETURN_IF_ERROR(constant->Accept(this));
+    }
+    return absl::OkStatus();
+  }
 
   absl::Status HandleTestFunction(const TestFunction* node) override {
     VLOG(5) << "HandleTestFunction: " << node->ToString();

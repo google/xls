@@ -2145,19 +2145,26 @@ std::string ProcDef::ToString() const {
 // -- class Impl
 
 Impl::Impl(Module* owner, Span span, TypeAnnotation* struct_ref,
-           const std::vector<ImplMember> members, bool is_public)
+           const std::vector<ImplMember> members, bool is_public,
+           std::optional<Expr*> trait_name, std::optional<Trait*> trait_ref)
     : AstNode(owner),
       span_(std::move(span)),
       struct_ref_(struct_ref),
       members_(members),
-      public_(is_public) {}
+      public_(is_public),
+      trait_name_(trait_name),
+      trait_ref_(trait_ref) {}
 
 Impl::~Impl() = default;
 
 std::string Impl::ToString() const {
   std::string type_name = ToAstNode(struct_ref_)->ToString();
-  std::string result =
-      absl::StrFormat("%simpl %s {\n", public_ ? "pub " : "", type_name);
+  std::string trait_string =
+      trait_name_.has_value()
+          ? absl::StrFormat("%s for ", (*trait_name_)->ToString())
+          : "";
+  std::string result = absl::StrFormat("%simpl %s%s {\n", public_ ? "pub " : "",
+                                       trait_string, type_name);
   for (const auto& member : members_) {
     if (std::holds_alternative<Function*>(member)) {
       Function* func = std::get<Function*>(member);
@@ -2246,7 +2253,7 @@ std::optional<Function*> Impl::GetFunction(std::string_view name) const {
 // -- class Trait
 
 Trait::Trait(Module* owner, Span span, NameDef* name_def,
-             std::vector<Function*> members, bool is_public)
+             std::vector<TraitMember> members, bool is_public)
     : AstNode(owner),
       span_(std::move(span)),
       name_def_(name_def),
@@ -2254,6 +2261,56 @@ Trait::Trait(Module* owner, Span span, NameDef* name_def,
       public_(is_public) {}
 
 Trait::~Trait() = default;
+
+template <typename T>
+std::vector<T> Trait::GetMembersOfType() const {
+  std::vector<T> results;
+  for (const TraitMember& member : members_) {
+    if (std::holds_alternative<T>(member)) {
+      results.push_back(std::get<T>(member));
+    }
+  }
+  return results;
+}
+
+std::vector<Function*> Trait::GetFunctions() const {
+  return GetMembersOfType<Function*>();
+}
+
+std::vector<ConstantDef*> Trait::GetConstants() const {
+  return GetMembersOfType<ConstantDef*>();
+}
+
+std::optional<ConstantDef*> Trait::GetConstant(std::string_view name) const {
+  return GetMemberOfType<ConstantDef*>(name);
+}
+
+template <typename T>
+std::optional<T> Trait::GetMemberOfType(std::string_view name) const {
+  std::optional<TraitMember> result = GetMember(name);
+  if (result.has_value() && std::holds_alternative<T>(*result)) {
+    return std::get<T>(*result);
+  }
+  return std::nullopt;
+}
+
+static std::string TraitMemberIdentifier(const TraitMember member) {
+  return absl::visit(
+      Visitor{
+          [](const ConstantDef* n) { return n->name_def()->identifier(); },
+          [](const Function* n) { return n->name_def()->identifier(); },
+      },
+      member);
+}
+
+std::optional<TraitMember> Trait::GetMember(std::string_view name) const {
+  for (const auto& member : members_) {
+    if (TraitMemberIdentifier(member) == name) {
+      return member;
+    }
+  }
+  return std::nullopt;
+}
 
 std::string Trait::ToString() const {
   std::string result =

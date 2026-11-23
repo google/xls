@@ -163,6 +163,7 @@ XLS_DSLX_AST_NODE_EACH(FORWARD_DECL)
 
 class StructDefBase;
 class StructInstanceBase;
+class Trait;
 
 using AggregateDeclaration =
     std::variant<const StructDefBase*, const SumVariant*>;
@@ -3763,7 +3764,9 @@ using ImplMember =
 class Impl : public AstNode {
  public:
   Impl(Module* owner, Span span, TypeAnnotation* struct_ref,
-       std::vector<ImplMember> members, bool is_public);
+       std::vector<ImplMember> members, bool is_public,
+       std::optional<Expr*> trait_name = std::nullopt,
+       std::optional<Trait*> trait_ref = std::nullopt);
 
   ~Impl() override;
 
@@ -3816,11 +3819,20 @@ class Impl : public AstNode {
   // Used by trait derivation to add derived members.
   void AddMember(Function* member) { members_.push_back(member); }
 
+  // The trait as written: a `NameRef`, or a `ColonRef` if imported.
+  std::optional<Expr*> trait_name() const { return trait_name_; }
+
+  // The linked trait; an imported one is linked during type inference.
+  std::optional<Trait*> trait_ref() const { return trait_ref_; }
+  void set_trait_ref(Trait* trait_ref) { trait_ref_ = trait_ref; }
+
  private:
   Span span_;
   TypeAnnotation* struct_ref_;
   std::vector<ImplMember> members_;
   bool public_;
+  std::optional<Expr*> trait_name_;
+  std::optional<Trait*> trait_ref_;
 
   template <typename T>
   std::optional<T> GetMemberOfType(std::string_view name) const;
@@ -3884,10 +3896,12 @@ class Lambda : public Expr {
   }
 };
 
+using TraitMember = std::variant<ConstantDef*, Function*>;
+
 class Trait : public AstNode {
  public:
   Trait(Module* owner, Span span, NameDef* name_def,
-        std::vector<Function*> members, bool is_public);
+        std::vector<TraitMember> members, bool is_public);
 
   ~Trait() override;
 
@@ -3909,13 +3923,30 @@ class Trait : public AstNode {
   const Span& span() const { return span_; }
   std::optional<Span> GetSpan() const override { return span_; }
 
-  const std::vector<Function*>& members() const { return members_; }
+  const std::vector<TraitMember>& members() const { return members_; }
+
+  // Returns all the constants from this trait
+  std::vector<ConstantDef*> GetConstants() const;
+  // Returns all the functions from this trait
+  std::vector<Function*> GetFunctions() const;
+
+  // Returns the constant with the given name if present.
+  std::optional<ConstantDef*> GetConstant(std::string_view name) const;
+
+  // Returns the member with the given name, if present.
+  std::optional<TraitMember> GetMember(std::string_view name) const;
 
  private:
   Span span_;
   NameDef* name_def_;
-  std::vector<Function*> members_;
+  std::vector<TraitMember> members_;
   bool public_;
+
+  template <typename T>
+  std::optional<T> GetMemberOfType(std::string_view name) const;
+
+  template <typename T>
+  std::vector<T> GetMembersOfType() const;
 };
 
 // A virtual base class for nodes that directly instantiate a struct.

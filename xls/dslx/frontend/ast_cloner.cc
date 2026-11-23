@@ -1120,10 +1120,27 @@ class AstCloner : public AstNodeVisitor {
   }
 
   absl::Status HandleImpl(const Impl* n) override {
+    // Clone the trait first, so the new impl links to the clone.
+    std::optional<Trait*> new_trait_ref = n->trait_ref();
+    if (n->trait_ref().has_value()) {
+      const Trait* old_trait = *n->trait_ref();
+      if (source_module_ != nullptr && old_trait->owner() == source_module_) {
+        XLS_RETURN_IF_ERROR(ReplaceOrVisit(old_trait));
+      }
+      if (auto it = old_to_new_.find(old_trait); it != old_to_new_.end()) {
+        new_trait_ref = absl::down_cast<Trait*>(it->second);
+      }
+    }
+    std::optional<Expr*> new_trait_name;
+    if (n->trait_name().has_value()) {
+      XLS_RETURN_IF_ERROR(ReplaceOrVisit(*n->trait_name()));
+      new_trait_name = absl::down_cast<Expr*>(old_to_new_.at(*n->trait_name()));
+    }
     // To avoid infinite loops between impl -> function -> struct -> impl, use a
     // placeholder for children (members and struct def) and add afterward.
-    Impl* new_impl = module(n)->Make<Impl>(
-        n->span(), nullptr, std::vector<ImplMember>{}, n->is_public());
+    Impl* new_impl =
+        module(n)->Make<Impl>(n->span(), nullptr, std::vector<ImplMember>{},
+                              n->is_public(), new_trait_name, new_trait_ref);
     old_to_new_[n] = new_impl;
     if (!old_to_new_.contains(n->struct_ref())) {
       XLS_RETURN_IF_ERROR(ReplaceOrVisit(n->struct_ref()));
@@ -1158,11 +1175,17 @@ class AstCloner : public AstNodeVisitor {
     XLS_RETURN_IF_ERROR(ReplaceOrVisit(n->name_def()));
     NameDef* new_name_def =
         absl::down_cast<NameDef*>(old_to_new_[n->name_def()]);
-    std::vector<Function*> new_members;
+    std::vector<TraitMember> new_members;
     new_members.reserve(n->members().size());
-    for (Function* member : n->members()) {
-      XLS_RETURN_IF_ERROR(ReplaceOrVisit(member));
-      new_members.push_back(absl::down_cast<Function*>(old_to_new_[member]));
+    for (const auto& member : n->members()) {
+      XLS_RETURN_IF_ERROR(absl::visit(
+          [&](auto* old_member) -> absl::Status {
+            XLS_RETURN_IF_ERROR(ReplaceOrVisit(old_member));
+            new_members.push_back(absl::down_cast<decltype(old_member)>(
+                old_to_new_.at(old_member)));
+            return absl::OkStatus();
+          },
+          member));
     }
     old_to_new_[n] = module(n)->Make<Trait>(n->span(), new_name_def,
                                             new_members, n->is_public());

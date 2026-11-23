@@ -121,7 +121,7 @@ class ModuleTraitManagerImpl : public ModuleTraitManager {
             << struct_or_proc_def.identifier() << "`";
     TypeSystemTrace trace =
         tracer_.TraceDeriveTrait(&trait, &struct_or_proc_def, struct_type);
-    for (Function* function : trait.members()) {
+    for (Function* function : trait.GetFunctions()) {
       VLOG(5) << "Deriving trait member `" << function->identifier() << "`";
 
       StructFunctionKey struct_function_key{

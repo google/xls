@@ -3057,7 +3057,9 @@ DocRef Formatter::FormatImplOrTrait(const T& n, Keyword keyword,
   Pos last_member_pos = n.span().start();
   bool last_was_func = false;
   for (int i = 0; i < n.members().size(); i++) {
-    const ImplMember member = n.members().at(i);
+    // Widen a `TraitMember` to share the formatting below.
+    const ImplMember member = absl::visit(
+        [](auto* m) -> ImplMember { return m; }, n.members().at(i));
     if (i > 0 && (last_was_func || std::holds_alternative<Function*>(member))) {
       body_pieces.push_back(arena_.hard_line());
     }
@@ -3092,8 +3094,15 @@ DocRef Formatter::FormatImplOrTrait(const T& n, Keyword keyword,
 }
 
 DocRef Formatter::FormatImpl(const Impl& n) {
-  return FormatImplOrTrait(n, Keyword::kImpl,
-                           FormatTypeAnnotation(*n.struct_ref()));
+  DocRef struct_ref = FormatTypeAnnotation(*n.struct_ref());
+  if (n.trait_name().has_value()) {
+    const Expr* trait_name = n.trait_name().value();
+    // `impl Trait for Struct` or `impl module::Trait for Struct`
+    struct_ref = ConcatN(
+        arena_, {FormatExpr(*trait_name), arena_.space(),
+                 arena_.Make(Keyword::kFor), arena_.space(), struct_ref});
+  }
+  return FormatImplOrTrait(n, Keyword::kImpl, struct_ref);
 }
 
 DocRef Formatter::FormatTrait(const Trait& n) {

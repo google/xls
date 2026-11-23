@@ -164,6 +164,22 @@ class Visitor : public AstNodeVisitorWithDefault {
                                        parametric_context_, colon_ref));
     if (maybe_direct.has_value()) {
       direct_colon_ref = *maybe_direct;
+    }
+
+    // An enum-typed `X::Y` is an enum member, unless `X` is a struct: then it is
+    // an enum-valued impl or trait constant (like `T::MODE`).
+    const bool target_unresolved = !target.has_value() ||
+                                   *target == colon_ref ||
+                                   *target == direct_colon_ref;
+    bool refers_to_constant = !type_.IsEnum();
+    if (type_.IsEnum() && target_unresolved) {
+      XLS_ASSIGN_OR_RETURN(
+          std::optional<StructOrProcRef> subject_struct,
+          GetStructOrProcRefForSubject(direct_colon_ref, import_data_));
+      refers_to_constant = subject_struct.has_value();
+    }
+
+    if (maybe_direct.has_value()) {
       auto populate_visitor = CreatePopulateTableVisitor(
           colon_ref->owner(), &table_, &import_data_,
           [](std::unique_ptr<Module>, std::filesystem::path path)
@@ -173,13 +189,15 @@ class Visitor : public AstNodeVisitorWithDefault {
                    "populating a replaced ColonRef.";
           });
 
-      if (target.has_value() && *target == colon_ref && !type_.IsEnum()) {
+      if (target.has_value() && *target == colon_ref && refers_to_constant) {
         XLS_RETURN_IF_ERROR(
             populate_visitor->PopulateFromColonRef(direct_colon_ref));
         target = table_.GetColonRefTarget(direct_colon_ref);
       }
     }
-    if (!target.has_value() && !type_.IsEnum()) {
+    // A self-target marks a generic-subject colon ref not resolved yet.
+    if ((!target.has_value() || *target == direct_colon_ref) &&
+        refers_to_constant) {
       XLS_ASSIGN_OR_RETURN(target, converter_.ResolveColonRefTarget(
                                        direct_colon_ref, parametric_context_));
     }

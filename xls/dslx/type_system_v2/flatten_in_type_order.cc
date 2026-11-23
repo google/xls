@@ -238,7 +238,12 @@ class Flattener : public AstNodeVisitorWithDefault {
     return absl::OkStatus();
   }
 
-  absl::Status HandleTrait(const Trait*) override { return absl::OkStatus(); }
+  absl::Status HandleTrait(const Trait* node) override {
+    for (const ConstantDef* constant : node->GetConstants()) {
+      XLS_RETURN_IF_ERROR(constant->Accept(this));
+    }
+    return absl::OkStatus();
+  }
 
   absl::Status HandleXlsTuple(const XlsTuple* node) override {
     return DefaultHandlerInternal(node, /*container_semantics=*/true);

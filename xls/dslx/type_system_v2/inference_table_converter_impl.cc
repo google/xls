@@ -890,6 +890,30 @@ class InferenceTableConverterImpl : public InferenceTableConverter,
       absl::flat_hash_map<const NameDef*, ExprOrType> value_exprs;
       XLS_ASSIGN_OR_RETURN(value_exprs,
                            table_.GetParametricValueExprs(invocation_context));
+      // Substitute proc constants (e.g. `std::clog2(T::SIZE)`) with their values
+      // for this instantiation, keeping the signature parametric-free.
+      absl::flat_hash_set<const NameDef*> unsubstituted_constants;
+      if (function->IsInProc() && function->IsParametric()) {
+        XLS_ASSIGN_OR_RETURN(TypeInfo * callee_ti,
+                             GetTypeInfo(invocation_context));
+        for (const ConstantDef* constant :
+             (*function->proc())->GetStmtsOfType<ConstantDef>()) {
+          std::optional<InterpValue> value =
+              callee_ti->GetConstExprOption(constant->name_def());
+          if (!value.has_value() || !value->IsBits()) {
+            unsubstituted_constants.insert(constant->name_def());
+            continue;
+          }
+          Module& module = *constant->owner();
+          XLS_ASSIGN_OR_RETURN(int64_t bit_count, value->GetBitCount());
+          Number* literal = module.Make<Number>(
+              constant->span(), value->ToString(/*humanize=*/true),
+              NumberKind::kOther,
+              CreateUnOrSnAnnotation(module, constant->span(),
+                                     value->IsSigned(), bit_count));
+          value_exprs.emplace(constant->name_def(), literal);
+        }
+      }
       if (function_and_target_object.target_struct_context.has_value()) {
         absl::flat_hash_map<const NameDef*, ExprOrType>
             parametrics_and_constants;
@@ -901,6 +925,23 @@ class InferenceTableConverterImpl : public InferenceTableConverter,
       }
       parametric_free_function_type =
           CreateFunctionTypeAnnotation(module_, *function);
+      if (!unsubstituted_constants.empty()) {
+        std::vector<std::pair<const NameRef*, const NameDef*>> refs;
+        XLS_ASSIGN_OR_RETURN(
+            refs, CollectReferencedUnder(parametric_free_function_type));
+        for (const auto& [ref, def] : refs) {
+          if (unsubstituted_constants.contains(def)) {
+            return TypeInferenceErrorStatus(
+                ref->span(), /*type=*/nullptr,
+                absl::StrCat("Proc constant `", def->identifier(),
+                             "` cannot be used in the signature of `",
+                             function->identifier(),
+                             "` in a parametric proc: only constants with a "
+                             "known bits-typed value are supported so far."),
+                file_table_);
+          }
+        }
+      }
       const FunctionTypeAnnotation* original_function_type =
           parametric_free_function_type;
       XLS_ASSIGN_OR_RETURN(
@@ -2429,7 +2470,8 @@ class InferenceTableConverterImpl : public InferenceTableConverter,
 
     if (callee.IsInProc()) {
       for (const AstNode* child : (*callee.proc())->GetChildren(false)) {
-        if (child->kind() == AstNodeKind::kConstAssert) {
+        if (child->kind() == AstNodeKind::kConstAssert ||
+            child->kind() == AstNodeKind::kConstantDef) {
           XLS_RETURN_IF_ERROR(
               ConvertSubtree(child, std::nullopt, invocation_context));
         }
@@ -3528,7 +3570,7 @@ class InferenceTableConverterImpl : public InferenceTableConverter,
       std::optional<const ParametricContext*> parametric_context) override {
     std::optional<const AstNode*> existing =
         table_.GetColonRefTarget(colon_ref);
-    if (existing.has_value()) {
+    if (existing.has_value() && *existing != colon_ref) {
       return existing;
     }
     XLS_ASSIGN_OR_RETURN(std::optional<StructOrProcRef> struct_ref,
@@ -3548,11 +3590,32 @@ class InferenceTableConverterImpl : public InferenceTableConverter,
                                parametric_context, *struct_ref, colon_ref));
     }
     std::optional<const AstNode*> resolved;
+    std::optional<Trait*> impl_trait_ref;
     if (struct_ref->def->impl().has_value()) {
+      Impl* impl = *struct_ref->def->impl();
       std::optional<ImplMember> impl_member =
-          (*struct_ref->def->impl())->GetMember(colon_ref->attr());
+          impl->GetMember(colon_ref->attr());
       if (impl_member.has_value()) {
         resolved = ToAstNode(*impl_member);
+        if (std::holds_alternative<ConstantDef*>(*impl_member)) {
+          const ConstantDef* constant = std::get<ConstantDef*>(*impl_member);
+          XLS_ASSIGN_OR_RETURN(
+              InferenceTableConverter * constant_converter,
+              import_data_.GetInferenceTableConverter(constant->owner()));
+          // The impl may follow the proc that first reaches this constant.
+          XLS_RETURN_IF_ERROR(constant_converter->ConvertSubtree(
+              constant, /*function=*/std::nullopt,
+              struct_ref->def->IsParametric() ? target_struct_context
+                                              : std::nullopt));
+        }
+      }
+      impl_trait_ref = impl->trait_ref();
+    }
+    if (!resolved.has_value() && impl_trait_ref.has_value()) {
+      if (std::optional<ConstantDef*> trait_const =
+              (*impl_trait_ref)->GetConstant(colon_ref->attr());
+          trait_const.has_value()) {
+        resolved = *trait_const;
       }
     }
     if (!resolved.has_value()) {
