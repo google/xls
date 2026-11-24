@@ -772,6 +772,110 @@ fn foo<N: u32>() -> u32 { Foo<N>::N_PLUS_1 }
 fn test_foo32() { assert_eq(foo<u32:32>(), u32:33); }
 ```
 
+#### Trait Constants
+
+A `trait` declares a set of named constants, each with a default value. A struct
+implements the trait with an `impl Trait for Struct` block, which may override
+any subset of the trait's constants; the ones it does not mention keep the
+trait's defaults. Traits are currently gated behind the `traits` feature.
+
+```dslx
+#![feature(traits)]
+
+trait Cfg {
+    const WIDTH: u32 = u32:8;
+    const OFFSET: u32 = u32:1;
+    const TOTAL: u32 = Self::WIDTH + Self::OFFSET;
+}
+
+struct CfgDefault {}
+
+impl Cfg for CfgDefault {}
+
+struct CfgWide {}
+
+impl Cfg for CfgWide {
+    const WIDTH = u32:32;
+}
+
+#[test]
+fn test_trait_constants() {
+    assert_eq(CfgDefault::WIDTH, u32:8);
+    assert_eq(CfgWide::WIDTH, u32:32);
+    assert_eq(CfgWide::OFFSET, u32:1);
+    assert_eq(CfgWide::TOTAL, u32:33);
+}
+```
+
+*   Trait constants are accessed through the implementing struct's name, e.g.
+    `CfgWide::WIDTH`.
+*   Every trait constant must have a default value. Trait members are
+    implicitly public, so `pub` is not allowed on them.
+*   An overriding constant in the `impl` may omit its type annotation; its type
+    is taken from the trait. Overriding with a value of a different type, or
+    defining a constant that is not a member of the trait, is an error.
+*   Within a trait constant, `Self::NAME` refers to the value of `NAME` for the
+    implementing struct, not to the trait's default. In the example above,
+    `CfgWide::TOTAL` is computed from the overridden `WIDTH`. A trait constant
+    that uses `Self` must have an explicit type annotation.
+*   A public trait defined in another module can be implemented as
+    `impl imported::Cfg for S { ... }`.
+
+#### Trait-Bound Generics
+
+A struct implementing a trait can be passed as a generic type parameter
+(declared as `T: type`) to a function, struct, or proc. Inside the generic
+entity, the trait constants of the type are accessible as `T::NAME` and can be
+used anywhere a constant expression is expected, including in types. This
+allows a whole set of related configuration values to be passed as a single
+parametric, with only the values that differ from the defaults restated. This
+feature is gated behind the `generics` feature in addition to `traits`.
+
+```dslx
+#![feature(generics)]
+#![feature(traits)]
+
+trait Cfg {
+    const WIDTH: u32 = u32:8;
+    const OFFSET: u32 = u32:1;
+}
+
+struct CfgDefault {}
+
+impl Cfg for CfgDefault {}
+
+struct CfgWide {}
+
+impl Cfg for CfgWide {
+    const WIDTH = u32:32;
+    const OFFSET = u32:4;
+}
+
+fn offset_by<T: type>(x: u8) -> uN[T::WIDTH] { x as uN[T::WIDTH] + T::OFFSET as uN[T::WIDTH] }
+
+#[test]
+fn test_offset_by() {
+    assert_eq(offset_by<CfgDefault>(u8:5), u8:6);
+    assert_eq(offset_by<CfgWide>(u8:5), u32:9);
+}
+```
+
+The same applies to procs, where `T::NAME` can be used in proc-scoped
+constants, channel types, and parametrics of spawned procs:
+
+```dslx-snippet
+proc Producer<T: type> {
+    const N = T::WIDTH + T::OFFSET;
+    c: chan<uN[N]> out;
+    ...
+}
+
+spawn Producer<CfgWide>(s);
+```
+
+Referring to a constant that is not provided by the struct's trait `impl` (e.g.
+`T::NONE`) results in a type error at the point of instantiation.
+
 ### Array Type
 
 Arrays can be constructed via bracket notation. All values that make up the
