@@ -42,6 +42,7 @@
 #include "xls/ir/scheduled_builder.h"
 #include "xls/ir/source_location.h"
 #include "xls/ir/value.h"
+#include "xls/passes/bdd_query_engine.h"
 #include "xls/passes/pass_base.h"
 
 namespace m = xls::op_matchers;
@@ -68,6 +69,7 @@ namespace xls::codegen {
 namespace {
 
 using ::absl_testing::IsOkAndHolds;
+using ::testing::Contains;
 using ::testing::ElementsAre;
 using ::testing::IsEmpty;
 using ::testing::Pair;
@@ -1067,6 +1069,336 @@ TEST_F(PipelineRegisterInsertionPassTest,
   EXPECT_THAT(Run(p.get(), options), IsOkAndHolds(true));
   EXPECT_THAT(sb->GetRegisters(),
               ElementsAre(m2::Register("p0_v0", m::Type("bits[32]"))));
+}
+
+TEST_F(PipelineRegisterInsertionPassTest,
+       NonExhaustivePredicatedWriteDoesNotCreateMutexRegion) {
+  auto p = CreatePackage();
+  ScheduledBlockBuilder sbb(TestName(), p.get());
+  Proc* source;
+  {
+    std::unique_ptr<Proc> owned_source = std::make_unique<Proc>(
+        absl::StrCat("__", TestName(), "_source"), p.get());
+    source = owned_source.get();
+    sbb.SetSource(std::move(owned_source));
+  }
+  XLS_ASSERT_OK(sbb.block()->AddClockPort("clk"));
+  BValue x = sbb.InputPort("x", p->GetBitsType(32));
+  BValue en = sbb.InputPort("en", p->GetBitsType(1));
+
+  // Stage 0: unconditional StateRead, but Stage 2's write is predicated and
+  // non-exhaustive, so read-only activations can occupy Stages 0 and 1
+  // concurrently.
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  XLS_ASSERT_OK_AND_ASSIGN(Node * source_acc, source->AppendStateElement(
+                                                  "acc", Value(UBits(0, 32))));
+  BValue acc = sbb.SourceNode(source_acc);
+  BValue v0 = sbb.Add(x, acc, SourceInfo(), "v0");
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  // Stage 1
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  // Stage 2: single predicated write.
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  BValue neg_v0 = sbb.Negate(v0);
+  sbb.Next(acc, neg_v0, /*pred=*/en);
+  sbb.OutputPort("out", neg_v0);
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduledBlock * sb, sbb.Build());
+
+  BlockConversionPassOptions options;
+  options.codegen_options.register_merge_strategy(
+      verilog::CodegenOptions::RegisterMergeStrategy::kIdentityOnly);
+  EXPECT_THAT(Run(p.get(), options), IsOkAndHolds(true));
+  EXPECT_THAT(sb->GetRegisters(),
+              ElementsAre(m2::Register("p0_v0", m::Type("bits[32]")),
+                          m2::Register("p1_v0", m::Type("bits[32]"))));
+}
+
+TEST_F(PipelineRegisterInsertionPassTest,
+       ThreeWayExhaustiveWritesCreateMutexRegion) {
+  auto p = CreatePackage();
+  ScheduledBlockBuilder sbb(TestName(), p.get());
+  Proc* source;
+  {
+    std::unique_ptr<Proc> owned_source = std::make_unique<Proc>(
+        absl::StrCat("__", TestName(), "_source"), p.get());
+    source = owned_source.get();
+    sbb.SetSource(std::move(owned_source));
+  }
+  XLS_ASSERT_OK(sbb.block()->AddClockPort("clk"));
+  BValue op = sbb.InputPort("op", p->GetBitsType(2));
+  BValue x = sbb.InputPort("x", p->GetBitsType(32));
+
+  // Stage 0: unconditional read of `acc` and 3-way exhaustive decode on `op`.
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  XLS_ASSERT_OK_AND_ASSIGN(Node * source_acc, source->AppendStateElement(
+                                                  "acc", Value(UBits(0, 32))));
+  BValue acc = sbb.SourceNode(source_acc);
+  BValue v0 = sbb.Add(x, acc, SourceInfo(), "v0");
+  BValue is_0 = sbb.Eq(op, sbb.Literal(UBits(0, 2)), SourceInfo(), "is_0");
+  BValue is_1 = sbb.Eq(op, sbb.Literal(UBits(1, 2)), SourceInfo(), "is_1");
+  BValue is_ge2 = sbb.UGe(op, sbb.Literal(UBits(2, 2)), SourceInfo(), "is_ge2");
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  // Stage 1
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  // Stage 2: 3 exhaustive predicated writes cover all `op` values, ending a
+  // mutex region across [0, 1, 2].
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  BValue neg_v0 = sbb.Negate(v0);
+  sbb.Next(acc, v0, /*pred=*/is_0);
+  sbb.Next(acc, neg_v0, /*pred=*/is_1);
+  sbb.Next(acc, x, /*pred=*/is_ge2);
+  sbb.OutputPort("out", neg_v0);
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduledBlock * sb, sbb.Build());
+
+  BlockConversionPassOptions options;
+  options.codegen_options.register_merge_strategy(
+      verilog::CodegenOptions::RegisterMergeStrategy::kIdentityOnly);
+  EXPECT_THAT(Run(p.get(), options), IsOkAndHolds(true));
+  EXPECT_THAT(
+      sb->GetRegisters(),
+      UnorderedElementsAre(m2::Register("p0_v0", m::Type("bits[32]")),
+                           m2::Register("p0_is_0", m::Type("bits[1]")),
+                           m2::Register("p0_is_1", m::Type("bits[1]")),
+                           m2::Register("p0_is_ge2", m::Type("bits[1]"))));
+}
+
+TEST_F(PipelineRegisterInsertionPassTest,
+       ThreeWayNonExhaustiveWritesDoNotCreateMutexRegion) {
+  auto p = CreatePackage();
+  ScheduledBlockBuilder sbb(TestName(), p.get());
+  Proc* source;
+  {
+    std::unique_ptr<Proc> owned_source = std::make_unique<Proc>(
+        absl::StrCat("__", TestName(), "_source"), p.get());
+    source = owned_source.get();
+    sbb.SetSource(std::move(owned_source));
+  }
+  XLS_ASSERT_OK(sbb.block()->AddClockPort("clk"));
+  BValue op = sbb.InputPort("op", p->GetBitsType(2));
+  BValue x = sbb.InputPort("x", p->GetBitsType(32));
+
+  // Stage 0: `op == 3` is uncovered, so stages [0, 1, 2] are NOT mutually
+  // exclusive.
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  XLS_ASSERT_OK_AND_ASSIGN(Node * source_acc, source->AppendStateElement(
+                                                  "acc", Value(UBits(0, 32))));
+  BValue acc = sbb.SourceNode(source_acc);
+  BValue v0 = sbb.Add(x, acc, SourceInfo(), "v0");
+  BValue is_0 = sbb.Eq(op, sbb.Literal(UBits(0, 2)), SourceInfo(), "is_0");
+  BValue is_1 = sbb.Eq(op, sbb.Literal(UBits(1, 2)), SourceInfo(), "is_1");
+  BValue is_2 = sbb.Eq(op, sbb.Literal(UBits(2, 2)), SourceInfo(), "is_2");
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  // Stage 1
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  // Stage 2
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  BValue neg_v0 = sbb.Negate(v0);
+  sbb.Next(acc, v0, /*pred=*/is_0);
+  sbb.Next(acc, neg_v0, /*pred=*/is_1);
+  sbb.Next(acc, x, /*pred=*/is_2);
+  sbb.OutputPort("out", neg_v0);
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduledBlock * sb, sbb.Build());
+
+  BlockConversionPassOptions options;
+  options.codegen_options.register_merge_strategy(
+      verilog::CodegenOptions::RegisterMergeStrategy::kIdentityOnly);
+  EXPECT_THAT(Run(p.get(), options), IsOkAndHolds(true));
+  EXPECT_THAT(sb->GetRegisters(),
+              Contains(m2::Register("p1_v0", m::Type("bits[32]"))));
+}
+
+TEST_F(PipelineRegisterInsertionPassTest,
+       SyntacticComplementarityCreatesMutexRegionWhenBddSaturates) {
+  auto p = CreatePackage();
+  ScheduledBlockBuilder sbb(TestName(), p.get());
+  Proc* source;
+  {
+    std::unique_ptr<Proc> owned_source = std::make_unique<Proc>(
+        absl::StrCat("__", TestName(), "_source"), p.get());
+    source = owned_source.get();
+    sbb.SetSource(std::move(owned_source));
+  }
+  XLS_ASSERT_OK(sbb.block()->AddClockPort("clk"));
+  BValue a = sbb.InputPort("a", p->GetBitsType(16));
+  BValue b = sbb.InputPort("b", p->GetBitsType(16));
+  BValue x = sbb.InputPort("x", p->GetBitsType(32));
+
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  XLS_ASSERT_OK_AND_ASSIGN(Node * source_acc, source->AppendStateElement(
+                                                  "acc", Value(UBits(0, 32))));
+  BValue acc = sbb.SourceNode(source_acc);
+  BValue v0 = sbb.Add(x, acc, SourceInfo(), "v0");
+  BValue p_eq = sbb.Eq(a, b, SourceInfo(), "p_eq");
+  BValue p_ne = sbb.Ne(a, b, SourceInfo(), "p_ne");
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  BValue neg_v0 = sbb.Negate(v0);
+  sbb.Next(acc, v0, /*pred=*/p_eq);
+  sbb.Next(acc, neg_v0, /*pred=*/p_ne);
+  sbb.OutputPort("out", neg_v0);
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduledBlock * sb, sbb.Build());
+
+  // Verify 16-bit equality/inequality across two independent inputs genuinely
+  // exceeds `BddQueryEngine::kDefaultPathLimit` (2^16 > 1024), so BDDs alone
+  // cannot prove exhaustiveness here.
+  std::unique_ptr<BddQueryEngine> bdd = BddQueryEngine::MakeDefault();
+  XLS_ASSERT_OK(bdd->Populate(sb).status());
+  ASSERT_FALSE(bdd->AtLeastOneNodeTrue({p_eq.node(), p_ne.node()}));
+
+  BlockConversionPassOptions options;
+  options.codegen_options.register_merge_strategy(
+      verilog::CodegenOptions::RegisterMergeStrategy::kIdentityOnly);
+  EXPECT_THAT(Run(p.get(), options), IsOkAndHolds(true));
+  EXPECT_THAT(
+      sb->GetRegisters(),
+      UnorderedElementsAre(m2::Register("p0_v0", m::Type("bits[32]")),
+                           m2::Register("p0_p_eq", m::Type("bits[1]")),
+                           m2::Register("p0_p_ne", m::Type("bits[1]"))));
+}
+
+TEST_F(PipelineRegisterInsertionPassTest,
+       LatePredicatedWriteCreatesMutexRegionUpToPredicateStage) {
+  auto p = CreatePackage();
+  ScheduledBlockBuilder sbb(TestName(), p.get());
+  Proc* source;
+  {
+    std::unique_ptr<Proc> owned_source = std::make_unique<Proc>(
+        absl::StrCat("__", TestName(), "_source"), p.get());
+    source = owned_source.get();
+    sbb.SetSource(std::move(owned_source));
+  }
+  XLS_ASSERT_OK(sbb.block()->AddClockPort("clk"));
+  BValue x = sbb.InputPort("x", p->GetBitsType(32));
+  BValue y = sbb.InputPort("y", p->GetBitsType(32));
+
+  // Stage 0: unconditional read of `acc` and value `v0` live through Stage 3.
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  XLS_ASSERT_OK_AND_ASSIGN(Node * source_acc, source->AppendStateElement(
+                                                  "acc", Value(UBits(0, 32))));
+  BValue acc = sbb.SourceNode(source_acc);
+  BValue v0 = sbb.Add(x, acc, SourceInfo(), "v0");
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  // Stage 1
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  // Stage 2: non-exhaustive write predicate `en` is first computed here, so a
+  // pending write cannot be excluded until Stage 2 completes: stages [0, 1, 2]
+  // are mutually exclusive, while Stage 3 is not.
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  BValue en = sbb.Eq(y, sbb.Literal(UBits(0, 32)), SourceInfo(), "en");
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  // Stage 3: predicated write using `en` and consuming `v0`.
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  BValue neg_v0 = sbb.Negate(v0);
+  sbb.Next(acc, neg_v0, /*pred=*/en);
+  sbb.OutputPort("out", neg_v0);
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduledBlock * sb, sbb.Build());
+
+  BlockConversionPassOptions options;
+  options.codegen_options.register_merge_strategy(
+      verilog::CodegenOptions::RegisterMergeStrategy::kIdentityOnly);
+  EXPECT_THAT(Run(p.get(), options), IsOkAndHolds(true));
+  // `p0_v0` extends across mutex stages [0, 1, 2] (eliding `p1_v0`), while
+  // `p2_v0` is still inserted before Stage 3 once `en` has resolved.
+  EXPECT_THAT(sb->GetRegisters(),
+              UnorderedElementsAre(m2::Register("p0_v0", m::Type("bits[32]")),
+                                   m2::Register("p2_v0", m::Type("bits[32]")),
+                                   m2::Register("p2_en", m::Type("bits[1]"))));
+}
+
+TEST_F(PipelineRegisterInsertionPassTest,
+       ObservableGatedEarlyPredicateDoesNotExtendMutexRegion) {
+  auto p = CreatePackage();
+  ScheduledBlockBuilder sbb(TestName(), p.get());
+  Proc* source;
+  {
+    std::unique_ptr<Proc> owned_source = std::make_unique<Proc>(
+        absl::StrCat("__", TestName(), "_source"), p.get());
+    source = owned_source.get();
+    sbb.SetSource(std::move(owned_source));
+  }
+  XLS_ASSERT_OK(sbb.block()->AddClockPort("clk"));
+  BValue x = sbb.InputPort("x", p->GetBitsType(32));
+  BValue y = sbb.InputPort("y", p->GetBitsType(32));
+  BValue gate_cond = sbb.InputPort("gate_cond", p->GetBitsType(1));
+
+  // Stage 0: `raw_en` is already computed in Stage 0.
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  XLS_ASSERT_OK_AND_ASSIGN(Node * source_acc, source->AppendStateElement(
+                                                  "acc", Value(UBits(0, 32))));
+  BValue acc = sbb.SourceNode(source_acc);
+  BValue v0 = sbb.Add(x, acc, SourceInfo(), "v0");
+  BValue raw_en = sbb.Eq(y, sbb.Literal(UBits(0, 32)), SourceInfo(), "raw_en");
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  // Stage 1: wraps `raw_en` in an `ObservableGate`. `CreatePipelineRegister`
+  // pipelines `raw_en` (from Stage 0), so state lowering resolves `raw_en` at
+  // Stage 0 rather than stalling through Stage 1.
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  BValue gated_en = sbb.Gate(gate_cond, raw_en, GateType::kObservableGate,
+                             SourceInfo(), "gated_en");
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  // Stage 2
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  BValue neg_v0 = sbb.Negate(v0);
+  sbb.Next(acc, neg_v0, /*pred=*/gated_en);
+  sbb.OutputPort("out", neg_v0);
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduledBlock * sb, sbb.Build());
+
+  BlockConversionPassOptions options;
+  options.codegen_options.register_merge_strategy(
+      verilog::CodegenOptions::RegisterMergeStrategy::kIdentityOnly);
+  EXPECT_THAT(Run(p.get(), options), IsOkAndHolds(true));
+  EXPECT_THAT(sb->GetRegisters(),
+              Contains(m2::Register("p1_v0", m::Type("bits[32]"))));
 }
 
 }  // namespace
