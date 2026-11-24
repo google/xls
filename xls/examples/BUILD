@@ -1543,3 +1543,47 @@ xls_dslx_verilog(
     library = ":const_match_dslx",
     verilog_file = "const_match.sv",
 )
+
+xls_dslx_library(
+    name = "trait_config_dslx",
+    srcs = ["trait_config.x"],
+)
+
+xls_dslx_fmt_test(
+    name = "trait_config_fmt_test",
+    src = "trait_config.x",
+)
+
+xls_dslx_test(
+    name = "trait_config_dslx_test",
+    srcs = ["trait_config.x"],
+    dslx_test_args = {"compare": "jit"},
+)
+
+xls_dslx_ir(
+    name = "trait_config_ir",
+    dslx_top = "Main",
+    ir_conv_args = {"lower_to_proc_scoped_channels": "true"},
+    ir_file = "trait_config.ir",
+    library = ":trait_config_dslx",
+)
+
+xls_dslx_opt_ir(
+    name = "trait_config_opt_ir",
+    dslx_top = "Main",
+    ir_conv_args = {"lower_to_proc_scoped_channels": "true"},
+    library = ":trait_config_dslx",
+)
+
+xls_dslx_verilog(
+    name = "trait_config_verilog",
+    codegen_args = {
+        "module_name": "Main",
+        "delay_model": "unit",
+        "pipeline_stages": "1",
+        "reset": "rst",
+    },
+    dslx_top = "Main",
+    library = ":trait_config_dslx",
+    verilog_file = "trait_config.sv",
+)
