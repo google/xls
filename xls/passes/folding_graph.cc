@@ -86,10 +86,8 @@ FoldingGraph::FoldingGraph(
   std::sort(foldable_actions.begin(), foldable_actions.end(),
             [](const std::unique_ptr<BinaryFoldingAction>& a,
                const std::unique_ptr<BinaryFoldingAction>& b) {
-              return std::make_tuple(a->GetFrom()->id(), a->GetTo()->id(),
-                                     a->GetFromPartId(), a->GetToPartId()) <
-                     std::make_tuple(b->GetFrom()->id(), b->GetTo()->id(),
-                                     b->GetFromPartId(), b->GetToPartId());
+              return std::make_pair(a->GetFromId(), a->GetToId()) <
+                     std::make_pair(b->GetFromId(), b->GetToId());
             });
 
   // Add the nodes
@@ -388,6 +386,7 @@ absl::StatusOr<std::unique_ptr<NaryFoldingAction>> NaryFoldingAction::Clone(
     return CompositionPart{
         .mapping = shared_cloned,
         .part = it->second,
+        .composition_id = comp.composition_id,
     };
   };
 
@@ -485,6 +484,75 @@ absl::StatusOr<std::unique_ptr<NaryFoldingAction>> NaryFoldingAction::Clone(
       std::move(clone_to_composition));
 
   return clone_action;
+}
+
+namespace {
+
+class CompositionIdChecker {
+ public:
+  absl::Status Check(const Node* node,
+                     const std::optional<CompositionPart>& comp) {
+    if (!comp.has_value()) {
+      return absl::OkStatus();
+    }
+    XLS_RET_CHECK(comp->part != nullptr);
+    if (comp->composition_id == CompositionPart::kUnassignedCompositionId) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "CompositionPart for node %s has unassigned composition_id",
+          node->ToString()));
+    }
+    const FunctionBase* fn = comp->part->function_base();
+    const FunctionBase* recorded_fn =
+        node_comp_id_to_fn_.try_emplace({node, comp->composition_id}, fn)
+            .first->second;
+    if (recorded_fn != fn) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "Distinct decompositions of node %s share composition_id %d",
+          node->ToString(), comp->composition_id));
+    }
+    int64_t recorded_id =
+        node_fn_to_comp_id_.try_emplace({node, fn}, comp->composition_id)
+            .first->second;
+    if (recorded_id != comp->composition_id) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "Decomposition of node %s has inconsistent composition_ids: %d vs %d",
+          node->ToString(), recorded_id, comp->composition_id));
+    }
+    return absl::OkStatus();
+  }
+
+  absl::Status Check(const BinaryFoldingAction& action) {
+    XLS_RETURN_IF_ERROR(Check(action.GetFrom(), action.from_composition()));
+    return Check(action.GetTo(), action.to_composition());
+  }
+
+ private:
+  absl::flat_hash_map<std::pair<const Node*, int64_t>, const FunctionBase*>
+      node_comp_id_to_fn_;
+  absl::flat_hash_map<std::pair<const Node*, const FunctionBase*>, int64_t>
+      node_fn_to_comp_id_;
+};
+
+}  // namespace
+
+absl::Status VerifyUniqueCompositionIds(
+    absl::Span<BinaryFoldingAction* const> actions) {
+  CompositionIdChecker checker;
+  for (const BinaryFoldingAction* action : actions) {
+    XLS_RET_CHECK(action != nullptr);
+    XLS_RETURN_IF_ERROR(checker.Check(*action));
+  }
+  return absl::OkStatus();
+}
+
+absl::Status VerifyUniqueCompositionIds(
+    absl::Span<const std::unique_ptr<BinaryFoldingAction>> actions) {
+  CompositionIdChecker checker;
+  for (const std::unique_ptr<BinaryFoldingAction>& action : actions) {
+    XLS_RET_CHECK(action != nullptr);
+    XLS_RETURN_IF_ERROR(checker.Check(*action));
+  }
+  return absl::OkStatus();
 }
 
 absl::StatusOr<bool> WouldCommittingFoldingActionCreateDataCycle(
