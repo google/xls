@@ -90,7 +90,7 @@ class ScheduleBounds {
       // `max_difference` cycles after the first node.
       Node* const subject;
       // The minimum number of cycles the second node must be scheduled after
-      // the first node. Must be non-negative.
+      // the first node.
       int64_t min_after;
       int64_t max_after;
 
@@ -216,7 +216,10 @@ class ScheduleBounds {
       const DelayEstimator& delay_estimator,
       std::optional<int64_t> ii = std::nullopt,
       absl::Span<SchedulingConstraint const> constraints = {},
-      int64_t max_upper_bound = kDefaultMaxUpperBound);
+      int64_t max_upper_bound = kDefaultMaxUpperBound,
+      const absl::flat_hash_map<std::pair<std::string, std::string>, int64_t>&
+          arc_worst_case_throughput = {},
+      std::optional<int64_t> default_arc_worst_case_throughput = std::nullopt);
   // Same as ComputeAsapAndAlapBounds but takes NodeSchedulingConstraints
   // directly. This is for testing.
   static absl::StatusOr<ScheduleBounds> ComputeAsapAndAlapBounds(
@@ -233,7 +236,10 @@ class ScheduleBounds {
       const DelayEstimator& delay_estimator,
       std::optional<int64_t> ii = std::nullopt,
       absl::Span<SchedulingConstraint const> constraints = {},
-      int64_t max_upper_bound = kDefaultMaxUpperBound);
+      int64_t max_upper_bound = kDefaultMaxUpperBound,
+      const absl::flat_hash_map<std::pair<std::string, std::string>, int64_t>&
+          arc_worst_case_throughput = {},
+      std::optional<int64_t> default_arc_worst_case_throughput = std::nullopt);
 
   ScheduleBounds(const ScheduleBounds& other) = default;
   ScheduleBounds(ScheduleBounds&& other) = default;
@@ -273,6 +279,11 @@ class ScheduleBounds {
     return TightenNodeUbInternal(node, value).status();
   }
 
+  // Tightens every node's upper bound to `last_stage` and pins any node with a
+  // `LastStageConstraint` to `last_stage`, matching `SDCSchedulingModel`'s
+  // fixed `last_stage_` semantics when `pipeline_stages` is explicitly set.
+  absl::Status TightenLastStage(int64_t last_stage);
+
   // Returns the maximum lower (upper) bound of any node in the function.
   int64_t max_lower_bound() const { return max_lower_bound_; }
   int64_t min_upper_bound() const {
@@ -283,24 +294,38 @@ class ScheduleBounds {
 
   // Uses the set bounds and constraints to attempt to tighten the bounds of
   // each node such that all constraints, including explicit constraints,
-  // clock-period and dependency constraints, are satisfied. If 'fuel' is given,
-  // then the constraint propagation will stop after 'fuel' constraint
-  // applications. If 'fuel' is not given, then the bounds will be propagated
-  // until no more tightening is possible. Returns an error if the bounds are
-  // infeasible or fail to converge to a constraint-compatible state.
+  // clock-period and dependency constraints, are satisfied. Constraint
+  // propagation iterates at most up to the Bellman-Ford convergence bound for
+  // the active constraints. Returns an error if the bounds are infeasible or
+  // fail to converge to a constraint-compatible state.
   //
   // Should be called after calling TightenNodeLb (TightenNodeUb) to propagate
   // the tightened bound throughout the graph. This method only tightens bounds
   // (increases lower bounds and decreases upper bounds). Returns an error if
   // propagation results in infeasible bounds (lower bound is greater than upper
   // bound for a node).
-  absl::Status PropagateBounds(std::optional<int64_t> fuel = 6);
+  absl::Status PropagateBounds();
 
   // Force all constraints to be given in terms of nodes. Public for testing.
   static absl::StatusOr<std::vector<NodeSchedulingConstraint>>
   ConvertSchedulingConstraints(
-      ScheduleGraph& graph, absl::Span<const SchedulingConstraint> constraints,
-      std::optional<int64_t> ii, int64_t max_upper_bound);
+      const ScheduleGraph& graph,
+      absl::Span<const SchedulingConstraint> constraints,
+      std::optional<int64_t> ii, int64_t max_upper_bound,
+      const absl::flat_hash_map<std::pair<std::string, std::string>, int64_t>&
+          arc_worst_case_throughput = {},
+      std::optional<int64_t> default_arc_worst_case_throughput = std::nullopt);
+
+  // Converts `BackedgeConstraint`s for `graph` under `ii` and per-arc
+  // throughput overrides into `NodeSchedulingConstraint`s. Useful when
+  // `ii`-independent constraints are cached across probes.
+  static absl::StatusOr<std::vector<NodeSchedulingConstraint>>
+  ConvertBackedgeConstraints(
+      const ScheduleGraph& graph, std::optional<int64_t> ii,
+      int64_t max_upper_bound,
+      const absl::flat_hash_map<std::pair<std::string, std::string>, int64_t>&
+          arc_worst_case_throughput = {},
+      std::optional<int64_t> default_arc_worst_case_throughput = std::nullopt);
 
   // Create using NodeSchedulingConstraints. Public for testing.
   //
@@ -369,10 +394,19 @@ class ScheduleBounds {
   // throughout the graph. This method only tightens bounds (increases lower
   // bounds and decreases upper bounds). Returns an error if propagation results
   // in infeasible bounds (lower bound is greater than upper bound for a node).
-  absl::StatusOr<bool> PropagateLowerBounds();
+  // Returns whether any bound changed.
+  //
+  // `parents` is the justification graph for the lower bounds and persists
+  // across calls: whenever a node's lower bound is strictly tightened,
+  // `parents[node]` is set to the node whose bound forced the change (or
+  // nullptr if the bound came from a fixed-cycle constraint), replacing any
+  // earlier entry. PropagateBounds() checks it for cycles, which prove that
+  // the constraints are infeasible.
+  absl::StatusOr<bool> PropagateLowerBounds(
+      absl::flat_hash_map<Node*, Node*>& parents);
   absl::StatusOr<bool> PropagateUpperBounds();
-  absl::StatusOr<bool> PropagateConstraints();
-  absl::Status CheckConstraints(std::optional<int64_t> fuel, bool stabilized);
+  absl::Status CheckConstraints(int64_t iterations_run, bool stabilized,
+                                bool cycle_detected);
   absl::Status CheckBasicBounds();
   absl::StatusOr<bool> TightenNodeLbInternal(Node* node, int64_t value) {
     if (value > ub(node)) {
@@ -382,7 +416,7 @@ class ScheduleBounds {
     }
     int64_t initial = lb(node);
     bounds_.at(node).after_min = std::max(lb(node), value);
-    max_lower_bound_ = std::max(max_lower_bound_, value);
+    max_lower_bound_ = std::max(max_lower_bound_, bounds_.at(node).after_min);
     return initial < value;
   }
   absl::StatusOr<bool> TightenNodeUbInternal(Node* node, int64_t value) {
@@ -394,6 +428,8 @@ class ScheduleBounds {
     }
     int64_t initial = ub(node);
     bounds_.at(node).before_max = max_upper_bound_ - std::min(initial, value);
+    max_before_upper_bound_ =
+        std::max(max_before_upper_bound_, bounds_.at(node).before_max);
     VLOG(3) << "TightenNodeUbInternal: " << node->GetName() << " to " << value
             << " initial: " << initial << " new ub: " << ub(node);
     return initial > value;
@@ -414,10 +450,9 @@ class ScheduleBounds {
 
   // The bounds of each node stored as a {lower, upper} pair.
   absl::flat_hash_map<Node*, NodeBound> bounds_;
-  absl::flat_hash_map<Node*, int64_t> explicit_upper_bounds_;
 
-  int64_t max_lower_bound_;
-  int64_t max_before_upper_bound_;
+  int64_t max_lower_bound_ = 0;
+  int64_t max_before_upper_bound_ = 0;
   // The maximum upper bound of any node in the function. This is what we use as
   // the zero point for upper bounds.
   // Const after construction.
@@ -427,7 +462,7 @@ class ScheduleBounds {
 class ScheduleBoundsAnnotator : public IrAnnotator {
  public:
   explicit ScheduleBoundsAnnotator(const ScheduleBounds& bounds)
-      : bounds_(std::move(bounds)) {}
+      : bounds_(bounds) {}
   Annotation NodeAnnotation(Node* node) const override;
 
  private:

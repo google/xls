@@ -142,7 +142,7 @@ absl::StatusOr<ScheduleCycleMap> RunMinCutScheduler(
         }
       }
     } else {
-      return absl::InternalError(
+      return absl::UnimplementedError(
           "MinCutScheduler doesn't support constraints "
           "other than receives-first-sends-last.");
     }
@@ -151,7 +151,7 @@ absl::StatusOr<ScheduleCycleMap> RunMinCutScheduler(
 
   for (Node* node : f->nodes()) {
     if (node->Is<MinDelay>()) {
-      return absl::InternalError(
+      return absl::UnimplementedError(
           "MinCutScheduler doesn't support min_delay nodes.");
     }
   }
@@ -234,12 +234,17 @@ absl::StatusOr<ScheduleCycleMap> MinCutScheduler::Schedule(
     std::optional<int64_t> pipeline_stages, int64_t clock_period_ps,
     SchedulingFailureBehavior failure_behavior,
     std::optional<int64_t> worst_case_throughput) {
+  if (!std::holds_alternative<FunctionBase*>(graph().ir_scope())) {
+    return absl::UnimplementedError(
+        "MinCutScheduler does not support multi-proc package scheduling.");
+  }
+  if (!pipeline_stages.has_value()) {
+    return absl::UnimplementedError(
+        "Min cut does not support unspecified pipeline stages.");
+  }
   XLS_ASSIGN_OR_RETURN(
       sched::ScheduleBounds bounds,
       ComputeBounds(pipeline_stages, clock_period_ps, worst_case_throughput));
-  XLS_RET_CHECK(std::holds_alternative<FunctionBase*>(graph().ir_scope()));
-  XLS_RET_CHECK(pipeline_stages.has_value())
-      << "Min cut does not support unspecified pipeline stages.";
   auto* f = std::get<FunctionBase*>(graph().ir_scope());
   return RunMinCutScheduler(f, pipeline_stages.value(), clock_period_ps,
                             delay_estimator(), &bounds, constraints());

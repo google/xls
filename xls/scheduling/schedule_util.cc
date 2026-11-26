@@ -22,6 +22,7 @@
 #include <utility>
 #include <vector>
 
+#include "absl/container/btree_set.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
 #include "absl/log/log.h"
@@ -31,6 +32,7 @@
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
 #include "xls/common/status/status_macros.h"
+#include "xls/ir/channel.h"
 #include "xls/ir/function_base.h"
 #include "xls/ir/node.h"
 #include "xls/ir/nodes.h"
@@ -38,6 +40,7 @@
 #include "xls/ir/package.h"
 #include "xls/ir/proc.h"
 #include "xls/passes/node_dependency_analysis.h"
+#include "xls/scheduling/schedule_graph.h"
 #include "xls/scheduling/scheduling_options.h"
 
 namespace xls {
@@ -193,9 +196,12 @@ ResolvedThroughput GetResolvedThroughputLimit(
   }
 
   // Enforce worst_case_throughput as strict upper bound (clamping), if
-  // globally enabled.
-  if (throughput_limit.has_value() && worst_case_throughput.value_or(0) > 0) {
-    throughput_limit = std::min(*throughput_limit, *worst_case_throughput);
+  // globally enabled (including when a specific arc override was <= 0 /
+  // unconstrained).
+  if (worst_case_throughput.value_or(0) > 0) {
+    throughput_limit = throughput_limit.has_value()
+                           ? std::min(*throughput_limit, *worst_case_throughput)
+                           : *worst_case_throughput;
   }
 
   return ResolvedThroughput{
@@ -367,6 +373,139 @@ absl::Status VerifyArcWorstCaseThroughputViability(
     }
   }
   return absl::OkStatus();
+}
+
+bool ArePredicatesSyntacticallyNegated(std::optional<Node*> a,
+                                       std::optional<Node*> b) {
+  if (!a.has_value() || !b.has_value()) {
+    return false;
+  }
+  Node* node_a = *a;
+  Node* node_b = *b;
+  return (node_a->op() == Op::kNot && node_a->operand(0) == node_b) ||
+         (node_b->op() == Op::kNot && node_b->operand(0) == node_a);
+}
+
+std::vector<std::pair<Node*, Node*>> CollectSendThenRecvPairs(
+    const ScheduleGraph& graph) {
+  std::vector<std::pair<Node*, Node*>> pairs;
+  for (const ScheduleNode& schedule_node : graph.nodes()) {
+    Node* recv = schedule_node.node;
+    if (!recv->Is<Receive>()) {
+      continue;
+    }
+
+    // Look for a Send dependency.
+    //
+    // Technically, we probably don't need to trace back through the predicate
+    // operand; the only operation we have today that takes a token and returns
+    // data is a Receive (and technically tuple construction, but that just gets
+    // weird), so we'd end up terminating our search before reaching a Send
+    // anyway. But - just in case we ever add some other operation, we'll trace
+    // up both paths to be sure.
+    std::vector<Node*> stack(recv->operands().begin(), recv->operands().end());
+    absl::flat_hash_set<Node*> seen;
+    while (!stack.empty()) {
+      Node* node = stack.back();
+      stack.pop_back();
+      if (!seen.insert(node).second) {
+        continue;
+      }
+      if (node->Is<Send>()) {
+        pairs.emplace_back(node, recv);
+        // We don't need to trace any further back on this line, since any
+        // earlier sends are transitively handled.
+        continue;
+      }
+      if (node->Is<Receive>()) {
+        // No need to trace any further back on this line; this node will also
+        // be the root of a search, and will get a similar appropriate delay.
+        continue;
+      }
+      stack.insert(stack.end(), node->operands().begin(),
+                   node->operands().end());
+    }
+  }
+  return pairs;
+}
+
+absl::StatusOr<std::vector<SameChannelPair>> CollectSameChannelPairs(
+    const ScheduleGraph& graph) {
+  std::vector<SameChannelPair> pairs;
+  // Collects all operations on each arbitrary-static-order channel in
+  // topological order.
+  absl::flat_hash_map<ChannelRef, std::vector<Node*>> ops_on_channel;
+  // Used for all other channels.
+  absl::flat_hash_map<
+      Node*, absl::flat_hash_map<ChannelRef,
+                                 absl::btree_set<Node*, Node::NodeIdLessThan>>>
+      node_io_dependencies;
+  node_io_dependencies.reserve(graph.nodes().size());
+
+  for (const ScheduleNode& schedule_node : graph.nodes()) {
+    Node* node = schedule_node.node;
+    absl::flat_hash_map<ChannelRef,
+                        absl::btree_set<Node*, Node::NodeIdLessThan>>&
+        io_dependencies = node_io_dependencies[node];
+    for (Node* pred : schedule_node.predecessors) {
+      auto it = node_io_dependencies.find(pred);
+      if (it == node_io_dependencies.end()) {
+        continue;
+      }
+      for (const auto& [channel, nodes] : it->second) {
+        io_dependencies[channel].insert(nodes.begin(), nodes.end());
+      }
+    }
+
+    if (!node->Is<ChannelNode>()) {
+      continue;
+    }
+    XLS_ASSIGN_OR_RETURN(ChannelRef channel,
+                         node->As<ChannelNode>()->GetChannelRef());
+    std::optional<ChannelStrictness> strictness = ChannelRefStrictness(channel);
+
+    if (strictness == ChannelStrictness::kArbitraryStaticOrder) {
+      auto it = std::find_if(ops_on_channel[channel].rbegin(),
+                             ops_on_channel[channel].rend(),
+                             [op = node->op()](Node* predecessor) {
+                               return predecessor->op() == op;
+                             });
+      if (it != ops_on_channel[channel].rend()) {
+        pairs.push_back(SameChannelPair{
+            .predecessor = *it,
+            .successor = node,
+            .arbitrary_static_order = true,
+        });
+      }
+      ops_on_channel[channel].push_back(node);
+    } else {
+      absl::btree_set<Node*, Node::NodeIdLessThan>& dependencies =
+          io_dependencies[channel];
+      if (dependencies.empty()) {
+        dependencies.insert(node);
+        continue;
+      }
+
+      // This operation has dependencies on other operations on the same
+      // channel. Record each same-op dependency, after which further operations
+      // in the chain only need to depend on this node.
+      absl::btree_set<Node*, Node::NodeIdLessThan> new_dependencies;
+      for (Node* dependency : dependencies) {
+        if (dependency->op() == node->op()) {
+          pairs.push_back(SameChannelPair{
+              .predecessor = dependency,
+              .successor = node,
+              .arbitrary_static_order = false,
+          });
+        } else {
+          new_dependencies.insert(dependency);
+        }
+      }
+      new_dependencies.insert(node);
+      dependencies = std::move(new_dependencies);
+    }
+  }
+  return pairs;
 }
 
 }  // namespace xls

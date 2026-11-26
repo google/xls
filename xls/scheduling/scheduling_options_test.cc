@@ -174,5 +174,54 @@ TEST_F(SchedulingOptionsTest, ValidatePipelineScheduleOptions) {
       SchedulingOptions().pipeline_stages(2).clock_period_ps(500)));
 }
 
+TEST_F(SchedulingOptionsTest, FindBoundsStrategyDefaultsToAsap) {
+  EXPECT_EQ(SchedulingOptions().find_bounds_strategy(),
+            SchedulingStrategy::ASAP);
+  EXPECT_EQ(SchedulingOptions(SchedulingStrategy::SDC).find_bounds_strategy(),
+            SchedulingStrategy::ASAP);
+  EXPECT_EQ(SchedulingOptions(SchedulingStrategy::SDC, SchedulingStrategy::SDC)
+                .find_bounds_strategy(),
+            SchedulingStrategy::SDC);
+
+  SchedulingOptionsFlagsProto proto;
+  XLS_ASSERT_OK_AND_ASSIGN(SchedulingOptions options,
+                           SetUpSchedulingOptions(proto, /*p=*/nullptr));
+  EXPECT_EQ(options.strategy(), SchedulingStrategy::SDC);
+  EXPECT_EQ(options.find_bounds_strategy(), SchedulingStrategy::ASAP);
+
+  proto.set_find_bounds_strategy(ProtoSchedulingStrategy::SCHEDULER_TYPE_SDC);
+  XLS_ASSERT_OK_AND_ASSIGN(SchedulingOptions sdc_bounds_options,
+                           SetUpSchedulingOptions(proto, /*p=*/nullptr));
+  EXPECT_EQ(sdc_bounds_options.find_bounds_strategy(), SchedulingStrategy::SDC);
+}
+
+// MIN_CUT pins proc state to the first stage, so its bounds are stricter than
+// ASAP's; it must keep using MIN_CUT for bounds search unless overridden.
+TEST_F(SchedulingOptionsTest, FindBoundsStrategyDefaultsToMinCutForMinCut) {
+  EXPECT_EQ(
+      SchedulingOptions(SchedulingStrategy::MIN_CUT).find_bounds_strategy(),
+      SchedulingStrategy::MIN_CUT);
+  EXPECT_EQ(SchedulingOptions()
+                .strategy(SchedulingStrategy::MIN_CUT)
+                .find_bounds_strategy(),
+            SchedulingStrategy::MIN_CUT);
+  EXPECT_EQ(
+      SchedulingOptions(SchedulingStrategy::MIN_CUT, SchedulingStrategy::ASAP)
+          .find_bounds_strategy(),
+      SchedulingStrategy::ASAP);
+  EXPECT_EQ(SchedulingOptions()
+                .find_bounds_strategy(SchedulingStrategy::SDC)
+                .strategy(SchedulingStrategy::MIN_CUT)
+                .find_bounds_strategy(),
+            SchedulingStrategy::SDC);
+
+  SchedulingOptionsFlagsProto proto;
+  proto.set_scheduling_strategy(
+      ProtoSchedulingStrategy::SCHEDULER_TYPE_MIN_CUT);
+  XLS_ASSERT_OK_AND_ASSIGN(SchedulingOptions options,
+                           SetUpSchedulingOptions(proto, /*p=*/nullptr));
+  EXPECT_EQ(options.find_bounds_strategy(), SchedulingStrategy::MIN_CUT);
+}
+
 }  // namespace
 }  // namespace xls

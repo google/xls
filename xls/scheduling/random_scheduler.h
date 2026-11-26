@@ -17,9 +17,11 @@
 
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
+#include "absl/container/flat_hash_map.h"
 #include "absl/random/random.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
@@ -35,10 +37,15 @@ namespace xls {
 
 class RandomScheduler : public Scheduler {
  public:
-  explicit RandomScheduler(const ScheduleGraph& graph,
-                           DelayEstimator& delay_estimator, absl::BitGen bitgen)
+  explicit RandomScheduler(
+      const ScheduleGraph& graph, DelayEstimator& delay_estimator,
+      absl::BitGen bitgen,
+      absl::flat_hash_map<std::pair<std::string, std::string>, int64_t>
+          arc_worst_case_throughput = {},
+      std::optional<int64_t> default_arc_worst_case_throughput = std::nullopt)
       : Scheduler("RandomScheduler"),
-        asap_(graph, delay_estimator),
+        asap_(graph, delay_estimator, std::move(arc_worst_case_throughput),
+              default_arc_worst_case_throughput),
         bitgen_(std::move(bitgen)) {}
 
   absl::Status AddConstraints(
@@ -62,9 +69,14 @@ class RandomScheduler : public Scheduler {
   // use.
   class ASAPSchedulerWrapper : public ASAPScheduler {
    public:
-    ASAPSchedulerWrapper(const ScheduleGraph& graph,
-                         DelayEstimator& delay_estimator)
-        : ASAPScheduler("ASAPSchedulerWrapper", graph, delay_estimator) {}
+    ASAPSchedulerWrapper(
+        const ScheduleGraph& graph, DelayEstimator& delay_estimator,
+        absl::flat_hash_map<std::pair<std::string, std::string>, int64_t>
+            arc_worst_case_throughput = {},
+        std::optional<int64_t> default_arc_worst_case_throughput = std::nullopt)
+        : ASAPScheduler("ASAPSchedulerWrapper", graph, delay_estimator,
+                        std::move(arc_worst_case_throughput),
+                        default_arc_worst_case_throughput) {}
     ~ASAPSchedulerWrapper() override = default;
     using ASAPScheduler::ComputeBounds;
     using ASAPScheduler::TightenBounds;

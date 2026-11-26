@@ -14,6 +14,7 @@
 
 #include "xls/scheduling/random_scheduler.h"
 
+#include <optional>
 #include <random>
 
 #include "gtest/gtest.h"
@@ -106,6 +107,25 @@ TEST_F(RandomSchedulerTest, WithIOConstraint) {
                          /*clock_period_ps=*/2, SchedulingFailureBehavior{}));
   EXPECT_EQ(cycle_map.at(rcv.node()) + 1, cycle_map.at(send.node()));
   RecordProperty("graph", proc->DumpIr(ScheduleCycleAnnotator(cycle_map)));
+}
+
+TEST_F(RandomSchedulerTest, EmptyProcUnspecifiedPipelineStages) {
+  auto p = CreatePackage();
+  ProcBuilder pb(TestName(), p.get());
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ScheduleGraph graph,
+      ScheduleGraph::Create(proc, /*dead_after_synthesis=*/{}));
+  ASSERT_TRUE(graph.nodes().empty());
+  TestDelayEstimator delay_estimator;
+  RandomScheduler scheduler(graph, delay_estimator,
+                            absl::BitGen(std::seed_seq{42}));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ScheduleCycleMap cycle_map,
+      scheduler.Schedule(/*pipeline_stages=*/std::nullopt,
+                         /*clock_period_ps=*/2, SchedulingFailureBehavior{}));
+  EXPECT_TRUE(cycle_map.empty());
 }
 
 }  // namespace
