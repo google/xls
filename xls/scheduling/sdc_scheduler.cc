@@ -829,61 +829,32 @@ absl::Status SDCSchedulingModel::ExtractError(
     }
   }
   if (!problems.empty()) {
-    if (problems.size() == 1 || problems.size() == 2) {
-      return absl::InvalidArgumentError(absl::StrCat(
-          graph_.name(), ": cannot achieve ", absl::StrJoin(problems, " or "),
-          ". Try ", absl::StrJoin(suggestions, " and ")));
-    }
-    return absl::InvalidArgumentError(absl::StrCat(
-        graph_.name(), ": cannot achieve ",
-        absl::StrJoin(
-            absl::MakeConstSpan(problems).subspan(0, problems.size() - 1),
-            ", "),
-        " or ", problems[problems.size() - 1], ". Try ",
-        absl::StrJoin(
-            absl::MakeConstSpan(suggestions).subspan(0, suggestions.size() - 1),
-            ", "),
-        " and ", suggestions[suggestions.size() - 1]));
+    return FormatInfeasibleScheduleError(graph_.name(), problems, suggestions,
+                                         /*io_problems=*/{});
   }
 
   std::vector<std::string> io_problems;
   for (auto& [io_constraint, slacks] : io_slack_) {
     double min_slack = variable_values.at(slacks.min);
     double max_slack = variable_values.at(slacks.max);
-
-    std::vector<std::string> latency_suggestions;
+    std::optional<int64_t> relaxed_min;
     if (min_slack > 0.001) {
-      int64_t new_min_latency = io_constraint.MinimumLatency() -
-                                static_cast<int64_t>(std::round(min_slack));
-      latency_suggestions.push_back(
-          absl::StrCat("minimum latency ≤ ", new_min_latency));
+      relaxed_min = io_constraint.MinimumLatency() -
+                    static_cast<int64_t>(std::round(min_slack));
     }
+    std::optional<int64_t> relaxed_max;
     if (max_slack > 0.001) {
-      int64_t new_max_latency = io_constraint.MaximumLatency() +
-                                static_cast<int64_t>(std::round(max_slack));
-      latency_suggestions.push_back(
-          absl::StrCat("maximum latency ≥ ", new_max_latency));
+      relaxed_max = io_constraint.MaximumLatency() +
+                    static_cast<int64_t>(std::round(max_slack));
     }
-
-    if (latency_suggestions.empty()) {
-      continue;
+    if (std::optional<std::string> entry =
+            FormatInfeasibleIOEntry(io_constraint, relaxed_min, relaxed_max);
+        entry.has_value()) {
+      io_problems.push_back(std::move(*entry));
     }
-    io_problems.push_back(absl::StrCat(
-        io_constraint.SourceChannel(), "→", io_constraint.TargetChannel(),
-        " with ", absl::StrJoin(latency_suggestions, ", ")));
   }
-  if (!io_problems.empty()) {
-    return absl::InvalidArgumentError(absl::StrCat(
-        graph_.name(),
-        ": cannot satisfy the given I/O constraints. Would succeed with: ",
-        absl::StrJoin(io_problems, ", ",
-                      [](std::string* out, const std::string& entry) {
-                        absl::StrAppend(out, "{", entry, "}");
-                      })));
-  }
-
-  return absl::UnknownError(
-      absl::StrCat("reason unknown for ", graph_.name(), "."));
+  return FormatInfeasibleScheduleError(graph_.name(), /*problems=*/{},
+                                       /*suggestions=*/{}, io_problems);
 }
 
 math_opt::LinearConstraint SDCSchedulingModel::DiffAtMostConstraint(

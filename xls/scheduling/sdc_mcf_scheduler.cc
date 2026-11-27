@@ -43,6 +43,7 @@
 #include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
+#include "absl/strings/str_join.h"
 #include "absl/types/span.h"
 #include "ortools/graph/min_cost_flow.h"
 #include "xls/common/math_util.h"
@@ -87,6 +88,14 @@ struct ShortestPathEdge {
   int64_t len;
 };
 
+// Indices into `edges` forming a simple negative cycle in forward traversal
+// order.
+struct NegativeCycle {
+  std::vector<int32_t> edges;
+};
+
+using ShortestPathResult = std::variant<std::vector<int64_t>, NegativeCycle>;
+
 // Safely negates `value`, returning `InvalidArgumentError` if `value` is
 // `INT64_MIN`.
 absl::StatusOr<int64_t> CheckedNegate(int64_t value) {
@@ -128,18 +137,20 @@ struct CsrGraph {
   struct AdjEntry {
     VertexId to;
     int64_t len;
+    int32_t edge_idx;
   };
 
-  // Builds a CSR graph for `[0, num_vertices)`. Returns `std::nullopt` early if
-  // `edges` contains a negative-length self-loop.
-  static std::optional<CsrGraph> Build(
+  // Builds a CSR graph for `[0, num_vertices)`. Returns a 1-edge
+  // `NegativeCycle` early if `edges` contains a negative-length self-loop.
+  static std::variant<CsrGraph, NegativeCycle> Build(
       int32_t num_vertices, absl::Span<const ShortestPathEdge> edges) {
     CsrGraph graph;
     graph.offsets.assign(num_vertices + 1, 0);
     // Count outgoing edges per vertex into `offsets[u + 1]`.
-    for (const ShortestPathEdge& e : edges) {
+    for (int32_t i = 0; i < static_cast<int32_t>(edges.size()); ++i) {
+      const ShortestPathEdge& e = edges[i];
       if (e.u == e.v && e.len < 0) {
-        return std::nullopt;
+        return NegativeCycle{.edges = {i}};
       }
       ++graph.offsets[e.u.value() + 1];
     }
@@ -148,9 +159,10 @@ struct CsrGraph {
     absl::c_partial_sum(graph.offsets, graph.offsets.begin());
     graph.adj.resize(edges.size());
     std::vector<int32_t> write_cursor = graph.offsets;
-    for (const ShortestPathEdge& e : edges) {
+    for (int32_t i = 0; i < static_cast<int32_t>(edges.size()); ++i) {
+      const ShortestPathEdge& e = edges[i];
       graph.adj[write_cursor[e.u.value()]++] =
-          AdjEntry{.to = e.v, .len = e.len};
+          AdjEntry{.to = e.v, .len = e.len, .edge_idx = i};
     }
     return graph;
   }
@@ -192,17 +204,50 @@ class ParentCycleDetector {
   int64_t current_stamp_ = 0;
 };
 
+// Extracts the edge indices of a simple cycle reachable by walking `parent`
+// backward from `start`.
+std::vector<int32_t> ExtractParentCycleEdges(
+    VertexId start, absl::Span<const VertexId> parent,
+    absl::Span<const int32_t> parent_edge) {
+  const int32_t num_vertices = static_cast<int32_t>(parent.size());
+  VertexId cur = start;
+  for (int32_t i = 0; i < num_vertices && cur != kNoParent; ++i) {
+    cur = parent[cur.value()];
+  }
+  if (cur == kNoParent) {
+    return {};
+  }
+  std::vector<int32_t> cycle_edges;
+  VertexId v = cur;
+  for (int32_t steps = 0; steps <= num_vertices; ++steps) {
+    if (parent_edge[v.value()] < 0) {
+      return {};
+    }
+    cycle_edges.push_back(parent_edge[v.value()]);
+    v = parent[v.value()];
+    if (v == cur) {
+      absl::c_reverse(cycle_edges);
+      return cycle_edges;
+    }
+    if (v == kNoParent) {
+      return {};
+    }
+  }
+  return {};
+}
+
 // Runs SPFA (Shortest Path Faster Algorithm) with Small-Label-First ordering
 // (falling back to strict FIFO after a linear pop threshold to preserve
 // `O(V * E)` worst-case runtime) and periodic parent-pointer cycle checks from
 // `source`.
 //
-// Returns shortest-path distances from `source`, or `std::nullopt` if a
-// negative cycle is reachable (infeasible). For difference constraints
-// `x[v] - x[u] >= w` (encoded with `len = -w`), `x[i] = -dist[i]` is the
-// pointwise minimum feasible solution with `x[source] = 0`.
+// Returns shortest-path distances from `source`, or a `NegativeCycle` (indices
+// into `edges` in forward traversal order) if a negative cycle is reachable.
+// For difference constraints `x[v] - x[u] >= w` (encoded with `len = -w`),
+// `x[i] = -dist[i]` is the pointwise minimum feasible solution with
+// `x[source] = 0`.
 // Returns `ResourceExhaustedError` if path distances overflow `int64_t`.
-absl::StatusOr<std::optional<std::vector<int64_t>>> RunShortestPaths(
+absl::StatusOr<ShortestPathResult> RunShortestPaths(
     int32_t num_vertices, VertexId source,
     absl::Span<const ShortestPathEdge> edges) {
   if (num_vertices == 0) {
@@ -211,14 +256,17 @@ absl::StatusOr<std::optional<std::vector<int64_t>>> RunShortestPaths(
   XLS_RET_CHECK_GE(source.value(), 0);
   XLS_RET_CHECK_LT(source.value(), num_vertices);
 
-  std::optional<CsrGraph> graph = CsrGraph::Build(num_vertices, edges);
-  if (!graph.has_value()) {
-    return std::nullopt;
+  std::variant<CsrGraph, NegativeCycle> graph_or_cycle =
+      CsrGraph::Build(num_vertices, edges);
+  if (auto* cycle = std::get_if<NegativeCycle>(&graph_or_cycle)) {
+    return std::move(*cycle);
   }
+  const CsrGraph& graph = std::get<CsrGraph>(graph_or_cycle);
 
   constexpr int64_t kUnreachable = std::numeric_limits<int64_t>::max();
   std::vector<int64_t> dist(num_vertices, kUnreachable);
   std::vector<VertexId> parent(num_vertices, kNoParent);
+  std::vector<int32_t> parent_edge(num_vertices, -1);
   std::vector<int32_t> path_edges(num_vertices, 0);
   std::vector<uint64_t> relax_count(num_vertices, 0);
   std::vector<bool> in_queue(num_vertices, false);
@@ -243,7 +291,7 @@ absl::StatusOr<std::optional<std::vector<int64_t>>> RunShortestPaths(
 
     const int64_t d_u = dist[u.value()];
     const int32_t pe_u = path_edges[u.value()];
-    for (const CsrGraph::AdjEntry& edge : graph->Outgoing(u)) {
+    for (const CsrGraph::AdjEntry& edge : graph.Outgoing(u)) {
       const SaturatedResult<int64_t> cand_sum = SaturatingAdd(d_u, edge.len);
       // Also reject INT64_MIN so every returned distance can be negated.
       if (cand_sum.did_overflow || cand_sum.result == kUnreachable ||
@@ -256,6 +304,7 @@ absl::StatusOr<std::optional<std::vector<int64_t>>> RunShortestPaths(
       if (cand < dist[to]) {
         dist[to] = cand;
         parent[to] = u;
+        parent_edge[to] = edge.edge_idx;
         path_edges[to] = pe_u + 1;
         const uint64_t rc = ++relax_count[to];
         // Walk parent pointers on power-of-two relaxations starting at 4 for
@@ -263,7 +312,8 @@ absl::StatusOr<std::optional<std::vector<int64_t>>> RunShortestPaths(
         if (path_edges[to] >= num_vertices ||
             (rc >= 4 && std::has_single_bit(rc) &&
              cycle_detector.HasCycle(edge.to, parent))) {
-          return std::nullopt;
+          return NegativeCycle{
+              .edges = ExtractParentCycleEdges(edge.to, parent, parent_edge)};
         }
         if (!in_queue[to]) {
           in_queue[to] = true;
@@ -279,6 +329,600 @@ absl::StatusOr<std::optional<std::vector<int64_t>>> RunShortestPaths(
   }
 
   return dist;
+}
+
+// A soft difference constraint `x[v] - x[u] + slack >= weight` whose linear
+// slack penalty per unit is `capacity`.
+struct SoftDiffEdge {
+  VertexId u;
+  VertexId v;
+  int64_t weight;
+  int64_t capacity;
+};
+
+// Solves `min sum_e e.capacity * s_e` subject to `x[v] - x[u] >= w` for all
+// hard edges (`hard_edges`, assumed negative-cycle-free) and
+// `x[v] - x[u] + s_e >= e.weight, s_e >= 0` for all `soft_edges`, returning
+// exact integer potentials `x` with `x[source] = 0`.
+//
+// By LP duality this is a zero-supply minimum-cost circulation where hard arcs
+// have capacity `sum(e.capacity) + 1` and each soft arc has finite capacity
+// `e.capacity`.
+absl::StatusOr<std::vector<int64_t>> SolveMinCostSoftRelaxation(
+    int32_t num_vertices, VertexId source,
+    absl::Span<const ShortestPathEdge> hard_sp_edges,
+    absl::Span<const SoftDiffEdge> soft_edges) {
+  constexpr int64_t kMaxInt64 = std::numeric_limits<int64_t>::max();
+  int64_t total_soft_cap = 0;
+  for (const SoftDiffEdge& e : soft_edges) {
+    XLS_RET_CHECK_GT(e.capacity, 0);
+    SaturatedResult<int64_t> next_total =
+        SaturatingAdd(total_soft_cap, e.capacity);
+    if (next_total.did_overflow) {
+      return absl::ResourceExhaustedError(
+          "Relaxation circulation total soft capacity overflows int64_t.");
+    }
+    total_soft_cap = next_total.result;
+  }
+  const SaturatedResult<int64_t> hard_cap_res =
+      SaturatingAdd<int64_t>(total_soft_cap, 1);
+  if (hard_cap_res.did_overflow || hard_cap_res.result == kMaxInt64) {
+    return absl::ResourceExhaustedError(
+        "Relaxation circulation total soft capacity overflows int64_t.");
+  }
+  const int64_t hard_cap = hard_cap_res.result;
+
+  // Deduplicate parallel hard edges keeping the smallest shortest-path length
+  // (tightest constraint).
+  std::vector<ShortestPathEdge> dedup_hard(hard_sp_edges.begin(),
+                                           hard_sp_edges.end());
+  absl::c_sort(dedup_hard,
+               [](const ShortestPathEdge& a, const ShortestPathEdge& b) {
+                 return std::tie(a.u, a.v, a.len) < std::tie(b.u, b.v, b.len);
+               });
+  std::vector<ShortestPathEdge> filtered_hard;
+  filtered_hard.reserve(dedup_hard.size());
+  for (const ShortestPathEdge& e : dedup_hard) {
+    if (e.u == e.v) {
+      continue;
+    }
+    if (!filtered_hard.empty() && filtered_hard.back().u == e.u &&
+        filtered_hard.back().v == e.v) {
+      continue;
+    }
+    filtered_hard.push_back(e);
+  }
+
+  std::vector<int64_t> in_cap(num_vertices, 0);
+  std::vector<int64_t> out_cap(num_vertices, 0);
+  int64_t max_abs_cost = 0;
+  for (const ShortestPathEdge& e : filtered_hard) {
+    SaturatedResult<int64_t> next_out =
+        SaturatingAdd(out_cap[e.u.value()], hard_cap);
+    SaturatedResult<int64_t> next_in =
+        SaturatingAdd(in_cap[e.v.value()], hard_cap);
+    if (next_out.did_overflow || next_out.result >= kMaxInt64 ||
+        next_in.did_overflow || next_in.result >= kMaxInt64) {
+      return absl::ResourceExhaustedError(
+          "Relaxation circulation capacity overflows OR-Tools int64_t range.");
+    }
+    out_cap[e.u.value()] = next_out.result;
+    in_cap[e.v.value()] = next_in.result;
+    if (e.len == std::numeric_limits<int64_t>::min()) {
+      return absl::ResourceExhaustedError(
+          "Relaxation hard arc cost overflows int64_t.");
+    }
+    max_abs_cost = std::max(max_abs_cost, std::abs(e.len));
+  }
+  std::vector<int64_t> soft_costs;
+  soft_costs.reserve(soft_edges.size());
+  for (const SoftDiffEdge& e : soft_edges) {
+    XLS_ASSIGN_OR_RETURN(int64_t cost, CheckedNegate(e.weight));
+    soft_costs.push_back(cost);
+    SaturatedResult<int64_t> next_out =
+        SaturatingAdd(out_cap[e.u.value()], e.capacity);
+    SaturatedResult<int64_t> next_in =
+        SaturatingAdd(in_cap[e.v.value()], e.capacity);
+    if (next_out.did_overflow || next_out.result >= kMaxInt64 ||
+        next_in.did_overflow || next_in.result >= kMaxInt64) {
+      return absl::ResourceExhaustedError(
+          "Relaxation circulation capacity overflows OR-Tools int64_t range.");
+    }
+    out_cap[e.u.value()] = next_out.result;
+    in_cap[e.v.value()] = next_in.result;
+    max_abs_cost = std::max(max_abs_cost, std::abs(cost));
+  }
+
+  // `SimpleMinCostFlow` adds two auxiliary nodes and `ScaleCosts` requires
+  // `|cost| <= INT64_MAX / (2 * (num_nodes + 1))`.
+  const SaturatedResult<int64_t> scaled_cost =
+      SaturatingMul<int64_t>(max_abs_cost, 2 * (int64_t{num_vertices} + 3));
+  if (scaled_cost.did_overflow || scaled_cost.result == kMaxInt64) {
+    return absl::ResourceExhaustedError(
+        "Relaxation circulation cost overflows OR-Tools scaled cost range.");
+  }
+
+  operations_research::SimpleMinCostFlow mcf(
+      num_vertices,
+      static_cast<int32_t>(filtered_hard.size() + soft_edges.size()));
+  for (const ShortestPathEdge& e : filtered_hard) {
+    mcf.AddArcWithCapacityAndUnitCost(e.u.value(), e.v.value(), hard_cap,
+                                      e.len);
+  }
+  const int32_t soft_arc_offset = static_cast<int32_t>(filtered_hard.size());
+  for (int32_t i = 0; i < static_cast<int32_t>(soft_edges.size()); ++i) {
+    const SoftDiffEdge& e = soft_edges[i];
+    mcf.AddArcWithCapacityAndUnitCost(e.u.value(), e.v.value(), e.capacity,
+                                      soft_costs[i]);
+  }
+
+  const operations_research::SimpleMinCostFlow::Status status = mcf.Solve();
+  if (status == operations_research::SimpleMinCostFlow::BAD_CAPACITY_RANGE ||
+      status == operations_research::SimpleMinCostFlow::BAD_COST_RANGE) {
+    return absl::ResourceExhaustedError(
+        absl::StrCat("Relaxation circulation exceeds OR-Tools range: ",
+                     MinCostFlowStatusName(status)));
+  }
+  if (status != operations_research::SimpleMinCostFlow::OPTIMAL) {
+    return absl::InternalError(
+        absl::StrCat("Relaxation circulation failed with status: ",
+                     MinCostFlowStatusName(status)));
+  }
+
+  std::vector<ShortestPathEdge> residual;
+  residual.reserve(2 * (filtered_hard.size() + soft_edges.size()));
+  for (int32_t i = 0; i < static_cast<int32_t>(filtered_hard.size()); ++i) {
+    const ShortestPathEdge& e = filtered_hard[i];
+    residual.push_back(e);
+    if (mcf.Flow(i) > 0) {
+      XLS_ASSIGN_OR_RETURN(int64_t rev_len, CheckedNegate(e.len));
+      residual.push_back({e.v, e.u, rev_len});
+    }
+  }
+  for (int32_t i = 0; i < static_cast<int32_t>(soft_edges.size()); ++i) {
+    const SoftDiffEdge& e = soft_edges[i];
+    const int64_t flow = mcf.Flow(soft_arc_offset + i);
+    if (flow < e.capacity) {
+      residual.push_back({e.u, e.v, soft_costs[i]});
+    }
+    if (flow > 0) {
+      residual.push_back({e.v, e.u, e.weight});
+    }
+  }
+
+  XLS_ASSIGN_OR_RETURN(ShortestPathResult primal,
+                       RunShortestPaths(num_vertices, source, residual));
+  const auto* primal_dist = std::get_if<std::vector<int64_t>>(&primal);
+  XLS_RET_CHECK(primal_dist != nullptr)
+      << "Residual graph after optimal relaxation circulation contained a "
+         "negative cycle.";
+
+  std::vector<int64_t> x(num_vertices, 0);
+  for (int32_t i = 0; i < num_vertices; ++i) {
+    XLS_RET_CHECK_NE((*primal_dist)[i], std::numeric_limits<int64_t>::max());
+    x[i] = -(*primal_dist)[i];
+  }
+  return x;
+}
+
+struct IORelaxationSpec {
+  const IOConstraint* constraint;
+  absl::Span<const std::pair<VertexId, VertexId>> pairs;
+};
+
+struct IORelaxationResult {
+  // Empty when `relaxation_failed` is true (fallback to cycle error).
+  bool relaxation_failed = false;
+  std::vector<ShortestPathEdge> io_sp;
+  std::vector<int64_t> x_io;
+  std::vector<std::string> io_problems;
+  std::vector<int32_t> failed_cycle_edges;
+};
+
+// Tier 1 infeasibility relaxation: checks I/O constraints against `core_sp`
+// (hard core) and, if infeasible, relaxes them via bounded-capacity min-cost
+// circulation, returning exact relaxed constraints and suggestion entries.
+absl::StatusOr<IORelaxationResult> ComputeIORelaxation(
+    int32_t num_vertices, VertexId anchor_vertex,
+    absl::Span<const ShortestPathEdge> core_sp,
+    absl::Span<const IORelaxationSpec> io_specs) {
+  IORelaxationResult out;
+  out.io_sp.assign(core_sp.begin(), core_sp.end());
+  for (const IORelaxationSpec& spec : io_specs) {
+    const int64_t min_lat = spec.constraint->MinimumLatency();
+    const int64_t max_lat = spec.constraint->MaximumLatency();
+    const bool has_min = min_lat != std::numeric_limits<int64_t>::min();
+    const bool has_max = max_lat != std::numeric_limits<int64_t>::max();
+    for (const auto& [src_v, tgt_v] : spec.pairs) {
+      if (has_min) {
+        XLS_ASSIGN_OR_RETURN(int64_t len, CheckedNegate(min_lat));
+        out.io_sp.push_back({src_v, tgt_v, len});
+      }
+      if (has_max) {
+        out.io_sp.push_back({tgt_v, src_v, max_lat});
+      }
+    }
+  }
+
+  XLS_ASSIGN_OR_RETURN(
+      ShortestPathResult io_res,
+      RunShortestPaths(num_vertices, anchor_vertex, out.io_sp));
+  if (const auto* io_dist = std::get_if<std::vector<int64_t>>(&io_res)) {
+    out.x_io.assign(num_vertices, 0);
+    for (int32_t i = 0; i < num_vertices; ++i) {
+      out.x_io[i] = -(*io_dist)[i];
+    }
+    return out;
+  }
+
+  // `SDCScheduler` uses one shared slack per `IOConstraint`, but a slack shared
+  // across several pairs is not a difference constraint, so it cannot be
+  // expressed in the min-cost circulation. Instead, each pair gets its own
+  // slack weighted by `1 / num_pairs` (scaled by the pairs' LCM, capped at
+  // `kMaxLcmScale`), approximating the constraint's average slack; the
+  // post-pass below then relaxes every pair by the constraint's maximum slack.
+  // The reported relaxation is therefore always sufficient, but which
+  // constraints it selects can differ from `SDCScheduler`'s choice.
+  int64_t pair_lcm = 1;
+  for (const IORelaxationSpec& spec : io_specs) {
+    int64_t k = static_cast<int64_t>(spec.pairs.size());
+    if (k > 1) {
+      int64_t g = std::gcd(pair_lcm, k);
+      SaturatedResult<int64_t> next = SaturatingMul(pair_lcm / g, k);
+      if (!next.did_overflow && next.result <= kMaxLcmScale) {
+        pair_lcm = next.result;
+      }
+    }
+  }
+  std::vector<SoftDiffEdge> io_soft;
+  for (const IORelaxationSpec& spec : io_specs) {
+    if (spec.pairs.empty()) {
+      continue;
+    }
+    const int64_t min_lat = spec.constraint->MinimumLatency();
+    const int64_t max_lat = spec.constraint->MaximumLatency();
+    const bool has_min = min_lat != std::numeric_limits<int64_t>::min();
+    const bool has_max = max_lat != std::numeric_limits<int64_t>::max();
+    int64_t neg_max_lat = 0;
+    if (has_max) {
+      XLS_ASSIGN_OR_RETURN(neg_max_lat, CheckedNegate(max_lat));
+    }
+    int64_t cap = std::max<int64_t>(
+        1, pair_lcm / static_cast<int64_t>(spec.pairs.size()));
+    for (const auto& [src_v, tgt_v] : spec.pairs) {
+      if (has_min) {
+        io_soft.push_back({src_v, tgt_v, min_lat, cap});
+      }
+      if (has_max) {
+        io_soft.push_back({tgt_v, src_v, neg_max_lat, cap});
+      }
+    }
+  }
+
+  absl::StatusOr<std::vector<int64_t>> relaxed_x =
+      SolveMinCostSoftRelaxation(num_vertices, anchor_vertex, core_sp, io_soft);
+  if (!relaxed_x.ok()) {
+    if (!absl::IsResourceExhausted(relaxed_x.status())) {
+      return relaxed_x.status();
+    }
+    out.relaxation_failed = true;
+    out.failed_cycle_edges = std::move(std::get<NegativeCycle>(io_res).edges);
+    return out;
+  }
+  out.x_io = std::move(*relaxed_x);
+
+  out.io_sp.assign(core_sp.begin(), core_sp.end());
+  for (const IORelaxationSpec& spec : io_specs) {
+    const int64_t min_lat = spec.constraint->MinimumLatency();
+    const int64_t max_lat = spec.constraint->MaximumLatency();
+    const bool has_min = min_lat != std::numeric_limits<int64_t>::min();
+    const bool has_max = max_lat != std::numeric_limits<int64_t>::max();
+    const auto overflow_error = [&]() {
+      return absl::ResourceExhaustedError(absl::StrFormat(
+          "Relaxed I/O constraint %v overflows int64_t.", *spec.constraint));
+    };
+    int64_t min_slack = 0;
+    int64_t max_slack = 0;
+    for (const auto& [src_v, tgt_v] : spec.pairs) {
+      const SaturatedResult<int64_t> diff =
+          SaturatingSub(out.x_io[tgt_v.value()], out.x_io[src_v.value()]);
+      if (diff.did_overflow) {
+        return overflow_error();
+      }
+      if (has_min && diff.result < min_lat) {
+        const SaturatedResult<int64_t> slack =
+            SaturatingSub(min_lat, diff.result);
+        if (slack.did_overflow) {
+          return overflow_error();
+        }
+        min_slack = std::max(min_slack, slack.result);
+      }
+      if (has_max && diff.result > max_lat) {
+        const SaturatedResult<int64_t> slack =
+            SaturatingSub(diff.result, max_lat);
+        if (slack.did_overflow) {
+          return overflow_error();
+        }
+        max_slack = std::max(max_slack, slack.result);
+      }
+    }
+    // Relaxed bounds must stay strictly inside the `int64_t` range so that the
+    // `INT64_MIN`/`INT64_MAX` "unbounded" sentinels are never produced.
+    int64_t relaxed_min_lat = min_lat;
+    if (has_min) {
+      const SaturatedResult<int64_t> relaxed =
+          SaturatingSub(min_lat, min_slack);
+      if (relaxed.did_overflow ||
+          relaxed.result == std::numeric_limits<int64_t>::min()) {
+        return overflow_error();
+      }
+      relaxed_min_lat = relaxed.result;
+    }
+    int64_t relaxed_max_lat = max_lat;
+    if (has_max) {
+      const SaturatedResult<int64_t> relaxed =
+          SaturatingAdd(max_lat, max_slack);
+      if (relaxed.did_overflow ||
+          relaxed.result == std::numeric_limits<int64_t>::max()) {
+        return overflow_error();
+      }
+      relaxed_max_lat = relaxed.result;
+    }
+    for (const auto& [src_v, tgt_v] : spec.pairs) {
+      if (has_min) {
+        out.io_sp.push_back({src_v, tgt_v, -relaxed_min_lat});
+      }
+      if (has_max) {
+        out.io_sp.push_back({tgt_v, src_v, relaxed_max_lat});
+      }
+    }
+    std::optional<int64_t> relaxed_min =
+        min_slack > 0 ? std::make_optional(relaxed_min_lat) : std::nullopt;
+    std::optional<int64_t> relaxed_max =
+        max_slack > 0 ? std::make_optional(relaxed_max_lat) : std::nullopt;
+    if (std::optional<std::string> entry =
+            FormatInfeasibleIOEntry(*spec.constraint, relaxed_min, relaxed_max);
+        entry.has_value()) {
+      out.io_problems.push_back(std::move(*entry));
+    }
+  }
+  return out;
+}
+
+struct LiveBackedge {
+  StateRead* state_read;
+  Next* next_value;
+  VertexId read_v;
+  VertexId next_v;
+  int64_t throughput_limit;
+};
+
+struct BackedgeRelaxation {
+  int64_t shared_slack = 0;
+  std::vector<int64_t> per_edge_slack;
+};
+
+// Returns `throughput_limit - 1 + extra_slack` when the relaxed backedge bound
+// is strictly tighter than `max_last_stage` and below `INT64_MAX`, or
+// `std::nullopt` when the constraint is redundant (automatically satisfied by
+// `0 <= x[read_v], x[next_v] <= max_last_stage`) or would overflow `int64_t`.
+std::optional<int64_t> EffectiveBackedgeMaxDiff(int64_t throughput_limit,
+                                                int64_t extra_slack,
+                                                int64_t max_last_stage) {
+  const SaturatedResult<int64_t> bound =
+      SaturatingAdd(throughput_limit - 1, extra_slack);
+  if (bound.did_overflow || bound.result >= max_last_stage ||
+      bound.result == std::numeric_limits<int64_t>::max()) {
+    return std::nullopt;
+  }
+  return bound.result;
+}
+
+struct PerBackedgeSlacks {
+  // Sum of `slacks`.
+  int64_t total = 0;
+  // Extra slack needed by each live backedge, indexed like `live_backedges`.
+  std::vector<int64_t> slacks;
+};
+
+// Returns the exact minimum total per-backedge integer slack (and the slack of
+// each backedge) needed on top of `shared_slack` for `live_backedges` to be
+// satisfiable over `io_sp`, via a unit-capacity min-cost circulation.
+absl::StatusOr<PerBackedgeSlacks> ComputeMinPerBackedgeSlacks(
+    int32_t num_vertices, VertexId anchor_vertex, int64_t max_last_stage,
+    absl::Span<const ShortestPathEdge> io_sp,
+    absl::Span<const LiveBackedge> live_backedges, int64_t shared_slack) {
+  std::vector<SoftDiffEdge> soft;
+  soft.reserve(live_backedges.size());
+  for (const LiveBackedge& be : live_backedges) {
+    if (std::optional<int64_t> max_diff = EffectiveBackedgeMaxDiff(
+            be.throughput_limit, shared_slack, max_last_stage);
+        max_diff.has_value()) {
+      XLS_ASSIGN_OR_RETURN(int64_t neg_max_diff, CheckedNegate(*max_diff));
+      soft.push_back(SoftDiffEdge{
+          .u = be.next_v,
+          .v = be.read_v,
+          .weight = neg_max_diff,
+          .capacity = 1,
+      });
+    }
+  }
+  XLS_ASSIGN_OR_RETURN(
+      std::vector<int64_t> x,
+      SolveMinCostSoftRelaxation(num_vertices, anchor_vertex, io_sp, soft));
+  PerBackedgeSlacks out{
+      .total = 0,
+      .slacks = std::vector<int64_t>(live_backedges.size(), 0),
+  };
+  for (size_t i = 0; i < live_backedges.size(); ++i) {
+    const LiveBackedge& be = live_backedges[i];
+    std::optional<int64_t> max_diff = EffectiveBackedgeMaxDiff(
+        be.throughput_limit, shared_slack, max_last_stage);
+    if (!max_diff.has_value()) {
+      continue;
+    }
+    const SaturatedResult<int64_t> span =
+        SaturatingSub(x[be.next_v.value()], x[be.read_v.value()]);
+    if (span.did_overflow) {
+      return absl::ResourceExhaustedError(
+          "Backedge stage span overflows int64_t.");
+    }
+    const SaturatedResult<int64_t> slack =
+        SaturatingSub(span.result, *max_diff);
+    if (!slack.did_overflow && slack.result > 0) {
+      out.slacks[i] = slack.result;
+      const SaturatedResult<int64_t> next_total =
+          SaturatingAdd(out.total, slack.result);
+      if (next_total.did_overflow) {
+        return absl::ResourceExhaustedError(
+            "Total per-backedge slack overflows int64_t.");
+      }
+      out.total = next_total.result;
+    }
+  }
+  return out;
+}
+
+// Computes exact integer global and optional per-backedge slacks over `io_sp`
+// (assumed negative-cycle-free) via shortest-path binary search and convex
+// parametric search over unit-capacity min-cost circulations.
+absl::StatusOr<BackedgeRelaxation> ComputeBackedgeRelaxation(
+    int32_t num_vertices, VertexId anchor_vertex, int64_t max_last_stage,
+    absl::Span<const ShortestPathEdge> io_sp, absl::Span<const int64_t> x_io,
+    absl::Span<const LiveBackedge> live_backedges,
+    std::optional<double> slack_pool) {
+  BackedgeRelaxation result{
+      .shared_slack = 0,
+      .per_edge_slack = std::vector<int64_t>(live_backedges.size(), 0),
+  };
+  if (live_backedges.empty()) {
+    return result;
+  }
+
+  auto is_global_slack_feasible = [&](int64_t k) -> absl::StatusOr<bool> {
+    std::vector<ShortestPathEdge> trial(io_sp.begin(), io_sp.end());
+    trial.reserve(io_sp.size() + live_backedges.size());
+    for (const LiveBackedge& be : live_backedges) {
+      if (std::optional<int64_t> max_diff =
+              EffectiveBackedgeMaxDiff(be.throughput_limit, k, max_last_stage);
+          max_diff.has_value()) {
+        trial.push_back({be.next_v, be.read_v, *max_diff});
+      }
+    }
+    XLS_ASSIGN_OR_RETURN(ShortestPathResult res,
+                         RunShortestPaths(num_vertices, anchor_vertex, trial));
+    return std::holds_alternative<std::vector<int64_t>>(res);
+  };
+
+  XLS_ASSIGN_OR_RETURN(bool zero_slack_ok, is_global_slack_feasible(0));
+  if (zero_slack_ok) {
+    return result;
+  }
+
+  int64_t hi = 0;
+  for (const LiveBackedge& be : live_backedges) {
+    const SaturatedResult<int64_t> span =
+        SaturatingSub(x_io[be.next_v.value()], x_io[be.read_v.value()]);
+    if (span.did_overflow) {
+      return absl::ResourceExhaustedError(
+          "Backedge stage span overflows int64_t.");
+    }
+    const SaturatedResult<int64_t> violation =
+        SaturatingSub(span.result, be.throughput_limit - 1);
+    if (!violation.did_overflow) {
+      hi = std::max(hi, violation.result);
+    }
+  }
+  int64_t lo = 1;
+  while (lo < hi) {
+    int64_t mid = lo + (hi - lo) / 2;
+    XLS_ASSIGN_OR_RETURN(bool ok, is_global_slack_feasible(mid));
+    if (ok) {
+      hi = mid;
+    } else {
+      lo = mid + 1;
+    }
+  }
+  const int64_t s_global_max = lo;
+
+  if (!slack_pool.has_value()) {
+    result.shared_slack = s_global_max;
+    return result;
+  }
+
+  // Convex parametric search over integer `k in [0, s_global_max]` minimizing
+  // `k + ((1 + 1e-6) / pool) * f(k)`, where `f(k)` is the exact minimum sum of
+  // per-backedge integer slacks given shared slack `k`.
+  const double per_edge_weight = (1.0 + 1e-6) / *slack_pool;
+  struct PoolEval {
+    double score = 0.0;
+    std::vector<int64_t> slacks;
+  };
+  absl::flat_hash_map<int64_t, PoolEval> eval_cache;
+
+  // Returns the scalar score by value (never a pointer into `eval_cache`) so
+  // subsequent insertions that rehash `eval_cache` cannot invalidate callers,
+  // or `std::nullopt` if the per-edge MCF solve hits `ResourceExhaustedError`
+  // (e.g., OR-Tools cost-range overflow) so callers fall back to
+  // `s_global_max`.
+  auto eval_pool_score =
+      [&](int64_t k) -> absl::StatusOr<std::optional<double>> {
+    if (auto it = eval_cache.find(k); it != eval_cache.end()) {
+      return it->second.score;
+    }
+    PerBackedgeSlacks per_edge{
+        .total = 0,
+        .slacks = std::vector<int64_t>(live_backedges.size(), 0),
+    };
+    if (k < s_global_max) {
+      absl::StatusOr<PerBackedgeSlacks> min_per_edge_slacks =
+          ComputeMinPerBackedgeSlacks(num_vertices, anchor_vertex,
+                                      max_last_stage, io_sp, live_backedges,
+                                      /*shared_slack=*/k);
+      if (!min_per_edge_slacks.ok()) {
+        if (absl::IsResourceExhausted(min_per_edge_slacks.status())) {
+          return std::nullopt;
+        }
+        return min_per_edge_slacks.status();
+      }
+      per_edge = std::move(*min_per_edge_slacks);
+    }
+    const double score = static_cast<double>(k) +
+                         per_edge_weight * static_cast<double>(per_edge.total);
+    eval_cache.emplace(
+        k, PoolEval{.score = score, .slacks = std::move(per_edge.slacks)});
+    return score;
+  };
+
+  int64_t k_lo = 0;
+  int64_t k_hi = s_global_max;
+  while (k_lo < k_hi) {
+    int64_t mid = k_lo + (k_hi - k_lo) / 2;
+    XLS_ASSIGN_OR_RETURN(std::optional<double> score_mid, eval_pool_score(mid));
+    if (!score_mid.has_value()) {
+      result.shared_slack = s_global_max;
+      return result;
+    }
+    XLS_ASSIGN_OR_RETURN(std::optional<double> score_next,
+                         eval_pool_score(mid + 1));
+    if (!score_next.has_value()) {
+      result.shared_slack = s_global_max;
+      return result;
+    }
+    if (*score_next <= *score_mid) {
+      k_lo = mid + 1;
+    } else {
+      k_hi = mid;
+    }
+  }
+  XLS_ASSIGN_OR_RETURN(std::optional<double> score_lo, eval_pool_score(k_lo));
+  if (!score_lo.has_value()) {
+    result.shared_slack = s_global_max;
+    return result;
+  }
+  result.shared_slack = k_lo;
+  result.per_edge_slack = eval_cache.at(k_lo).slacks;
+  return result;
 }
 
 }  // namespace
@@ -830,9 +1474,10 @@ absl::StatusOr<std::vector<int64_t>> SdcMcfScheduler::SolveUncapacitatedDualMcf(
   }
 
   XLS_ASSIGN_OR_RETURN(
-      std::optional<std::vector<int64_t>> primal_dist,
+      ShortestPathResult primal,
       RunShortestPaths(num_mcf_nodes, kAnchorVertex, residual_edges));
-  XLS_RET_CHECK(primal_dist.has_value())
+  auto* primal_dist = std::get_if<std::vector<int64_t>>(&primal);
+  XLS_RET_CHECK(primal_dist != nullptr)
       << "Residual graph after optimal Dual MCF unexpectedly contained a "
          "negative cycle.";
   return std::move(*primal_dist);
@@ -950,10 +1595,221 @@ SdcMcfScheduler::BuildHardEdges(absl::Span<const DiffEdge> timing_edges,
   return hard_edges;
 }
 
-absl::Status SdcMcfScheduler::BuildInfeasibleError() const {
-  return absl::InternalError(
-      absl::StrCat("The problem does not have an optimal solution for ",
-                   graph_.name(), "; constraint system is infeasible."));
+std::string SdcMcfScheduler::VertexName(VertexId vertex) const {
+  if (vertex == kAnchorVertex) {
+    return "anchor";
+  }
+  if (vertex == kLastStageVertex) {
+    return "last_stage";
+  }
+  if (sink_vertex_.has_value() && vertex == *sink_vertex_) {
+    return "sink";
+  }
+  if (vertex.value() >= 0 && vertex.value() < num_base_vertices() &&
+      base_vertices_[vertex.value()].node != nullptr) {
+    return base_vertices_[vertex.value()].node->GetName();
+  }
+  return absl::StrCat("v", vertex.value());
+}
+
+absl::Status SdcMcfScheduler::BuildInfeasibleError(
+    std::optional<int64_t> pipeline_stages, int64_t /*clock_period_ps*/,
+    SchedulingFailureBehavior failure_behavior,
+    std::optional<int64_t> worst_case_throughput,
+    absl::Span<const DiffEdge> timing_edges,
+    absl::Span<const ResolvedBackedge> backedges) const {
+  if (!failure_behavior.explain_infeasibility) {
+    return absl::InternalError(
+        absl::StrCat("The problem does not have an optimal solution for ",
+                     graph_.name(), "; constraint system is infeasible."));
+  }
+
+  if (failure_behavior.infeasible_per_state_backedge_slack_pool.has_value()) {
+    double pool = *failure_behavior.infeasible_per_state_backedge_slack_pool;
+    if (std::isnan(pool) || pool <= 0.0) {
+      return absl::InvalidArgumentError(absl::StrCat(
+          "infeasible_per_state_backedge_slack_pool must be positive; was ",
+          pool));
+    }
+    // Reject pools so small that the per-edge slack weight
+    // `(1 + 1e-6) / pool` (see `ComputeBackedgeRelaxation`) overflows
+    // `double`, which would turn relaxation scores into NaN.
+    if (!std::isfinite((1.0 + 1e-6) / pool)) {
+      return absl::InvalidArgumentError(absl::StrCat(
+          "infeasible_per_state_backedge_slack_pool is too small; was ", pool));
+    }
+  }
+
+  auto format_cycle = [&](absl::Span<const ShortestPathEdge> edges,
+                          absl::Span<const int32_t> cycle_indices) {
+    std::vector<std::string> parts;
+    parts.reserve(cycle_indices.size());
+    for (int32_t idx : cycle_indices) {
+      const ShortestPathEdge& e = edges[idx];
+      parts.push_back(absl::StrFormat("%s -> %s (min_diff >= %d)",
+                                      VertexName(e.u), VertexName(e.v),
+                                      -e.len));
+    }
+    if (parts.empty()) {
+      return std::string("<cycle edges unavailable>");
+    }
+    return absl::StrJoin(parts, "; ");
+  };
+
+  // Step 0: Check the hard core (`base + static + timing + last_stage bounds`)
+  // with all relaxable constraints (pipeline_stages upper bound, backedges,
+  // I/O) dropped. Like `SDCScheduler::AddSlackVariables`, keep the
+  // `last_stage >= *pipeline_stages - 1` lower bound hard when
+  // `pipeline_stages > 0` so conflicts against fixed pipeline length (e.g.,
+  // `RecvsFirstSendsLast` + max I/O latency) are explained rather than
+  // disappearing. If already infeasible, return InternalError with the
+  // negative-cycle IIS so callers such as `HandleScheduleFailure` still search
+  // clock periods.
+  std::vector<ShortestPathEdge> core_sp;
+  core_sp.reserve(base_edges_.size() + static_constraint_edges_.size() +
+                  timing_edges.size() + 2);
+  for (absl::Span<const DiffEdge> group :
+       {absl::MakeConstSpan(base_edges_),
+        absl::MakeConstSpan(static_constraint_edges_), timing_edges}) {
+    for (const DiffEdge& e : group) {
+      XLS_ASSIGN_OR_RETURN(int64_t len, CheckedNegate(e.weight));
+      core_sp.push_back({e.u, e.v, len});
+    }
+  }
+  int64_t max_last_stage = kSdcMaxStages;
+  if (pipeline_stages.has_value() && *pipeline_stages > 0) {
+    const int64_t min_last_stage = *pipeline_stages - 1;
+    XLS_ASSIGN_OR_RETURN(int64_t neg_min_last_stage,
+                         CheckedNegate(min_last_stage));
+    core_sp.push_back({kAnchorVertex, kLastStageVertex, neg_min_last_stage});
+    max_last_stage = std::max(max_last_stage, min_last_stage);
+  }
+  core_sp.push_back({kLastStageVertex, kAnchorVertex, max_last_stage});
+
+  XLS_ASSIGN_OR_RETURN(
+      ShortestPathResult core_res,
+      RunShortestPaths(num_base_vertices(), kAnchorVertex, core_sp));
+  if (const auto* cycle = std::get_if<NegativeCycle>(&core_res)) {
+    return absl::InternalError(
+        absl::StrCat("The problem does not have an optimal solution for ",
+                     graph_.name(), "; infeasible constraint cycle: ",
+                     format_cycle(core_sp, cycle->edges)));
+  }
+
+  // Step 1 (Tier 1): Check and, if needed, relax I/O constraints against the
+  // hard core.
+  std::vector<IORelaxationSpec> io_specs;
+  io_specs.reserve(io_constraints_.size());
+  for (const StoredIOConstraint& stored : io_constraints_) {
+    io_specs.push_back(
+        {.constraint = &stored.constraint, .pairs = stored.pairs});
+  }
+  XLS_ASSIGN_OR_RETURN(IORelaxationResult io_relax,
+                       ComputeIORelaxation(num_base_vertices(), kAnchorVertex,
+                                           core_sp, io_specs));
+  if (io_relax.relaxation_failed) {
+    return absl::InternalError(absl::StrCat(
+        "The problem does not have an optimal solution for ", graph_.name(),
+        "; infeasible I/O constraint cycle: ",
+        format_cycle(io_relax.io_sp, io_relax.failed_cycle_edges)));
+  }
+
+  // Step 2 (Tier 2): Minimize state backedge relaxation over `io_relax.io_sp`.
+  std::vector<LiveBackedge> live_backedges;
+  live_backedges.reserve(backedges.size());
+  for (const ResolvedBackedge& be : backedges) {
+    if (graph_.GetScheduleNode(be.state_read).is_dead_after_synthesis ||
+        graph_.GetScheduleNode(be.next_value).is_dead_after_synthesis) {
+      continue;
+    }
+    XLS_ASSIGN_OR_RETURN(VertexId read_v, GetActiveVertex(be.state_read));
+    XLS_ASSIGN_OR_RETURN(VertexId next_v, GetActiveVertex(be.next_value));
+    live_backedges.push_back(LiveBackedge{
+        .state_read = be.state_read,
+        .next_value = be.next_value,
+        .read_v = read_v,
+        .next_v = next_v,
+        .throughput_limit = be.throughput_limit,
+    });
+  }
+  XLS_ASSIGN_OR_RETURN(
+      BackedgeRelaxation backedge_relax,
+      ComputeBackedgeRelaxation(
+          num_base_vertices(), kAnchorVertex, max_last_stage, io_relax.io_sp,
+          io_relax.x_io, live_backedges,
+          failure_behavior.infeasible_per_state_backedge_slack_pool));
+
+  // Step 3 (Tier 3): Compute exact minimum `pipeline_stages` under the relaxed
+  // I/O and backedge constraints.
+  std::vector<ShortestPathEdge> final_sp = std::move(io_relax.io_sp);
+  final_sp.reserve(final_sp.size() + live_backedges.size());
+  for (size_t i = 0; i < live_backedges.size(); ++i) {
+    const LiveBackedge& be = live_backedges[i];
+    const SaturatedResult<int64_t> total_slack = SaturatingAdd(
+        backedge_relax.shared_slack, backedge_relax.per_edge_slack[i]);
+    if (total_slack.did_overflow) {
+      continue;
+    }
+    if (std::optional<int64_t> max_diff = EffectiveBackedgeMaxDiff(
+            be.throughput_limit, total_slack.result, max_last_stage);
+        max_diff.has_value()) {
+      final_sp.push_back({be.next_v, be.read_v, *max_diff});
+    }
+  }
+  XLS_ASSIGN_OR_RETURN(
+      ShortestPathResult final_res,
+      RunShortestPaths(num_base_vertices(), kAnchorVertex, final_sp));
+  const auto* final_dist = std::get_if<std::vector<int64_t>>(&final_res);
+  XLS_RET_CHECK(final_dist != nullptr)
+      << "Relaxed schedule graph unexpectedly remained infeasible.";
+
+  std::vector<std::string> problems;
+  std::vector<std::string> suggestions;
+  if (pipeline_stages.has_value()) {
+    XLS_ASSIGN_OR_RETURN(
+        int64_t last_stage,
+        CheckedNegate((*final_dist)[kLastStageVertex.value()]));
+    const SaturatedResult<int64_t> min_pipeline_length =
+        SaturatingAdd<int64_t>(last_stage, 1);
+    if (!min_pipeline_length.did_overflow &&
+        min_pipeline_length.result > *pipeline_stages) {
+      problems.push_back("the specified pipeline length");
+      suggestions.push_back(
+          absl::StrCat("`--pipeline_stages=", min_pipeline_length.result, "`"));
+    }
+  }
+  const int64_t base_ii = worst_case_throughput.value_or(1);
+  const std::string throughput_problem =
+      base_ii == 1 ? "full throughput" : "the specified throughput";
+  bool added_throughput_problem = false;
+  if (backedge_relax.shared_slack > 0) {
+    problems.push_back(throughput_problem);
+    added_throughput_problem = true;
+    const SaturatedResult<int64_t> suggested_wct =
+        SaturatingAdd(base_ii, backedge_relax.shared_slack);
+    if (!suggested_wct.did_overflow) {
+      suggestions.push_back(
+          absl::StrCat("`--worst_case_throughput=", suggested_wct.result, "`"));
+    } else {
+      suggestions.push_back(absl::StrCat("increasing throughput slack by ",
+                                         backedge_relax.shared_slack));
+    }
+  }
+  for (size_t i = 0; i < live_backedges.size(); ++i) {
+    if (backedge_relax.per_edge_slack[i] > 0) {
+      if (!added_throughput_problem) {
+        problems.push_back(throughput_problem);
+        added_throughput_problem = true;
+      }
+      suggestions.push_back(absl::StrFormat(
+          "looking at paths between %v and %v (needs %d additional slack)",
+          *live_backedges[i].state_read, *live_backedges[i].next_value,
+          backedge_relax.per_edge_slack[i]));
+    }
+  }
+
+  return FormatInfeasibleScheduleError(graph_.name(), problems, suggestions,
+                                       io_relax.io_problems);
 }
 
 absl::StatusOr<ScheduleCycleMap> SdcMcfScheduler::Schedule(
@@ -996,7 +1852,9 @@ absl::StatusOr<ScheduleCycleMap> SdcMcfScheduler::Schedule(
                                worst_case_throughput));
 
   if (pipeline_stages.has_value() && *pipeline_stages <= 0) {
-    return BuildInfeasibleError();
+    return BuildInfeasibleError(pipeline_stages, clock_period_ps,
+                                failure_behavior, worst_case_throughput,
+                                timing_edges, backedges);
   }
   XLS_ASSIGN_OR_RETURN(
       std::vector<DiffEdge> hard_edges,
@@ -1005,7 +1863,8 @@ absl::StatusOr<ScheduleCycleMap> SdcMcfScheduler::Schedule(
   // Run shortest-path feasibility check from `kAnchorVertex`. Simultaneously
   // detects negative cycles (primal infeasibility), solves `check_feasibility_`
   // directly, and computes the exact minimum feasible pipeline length
-  // `-dist[kLastStageVertex] + 1` when `pipeline_stages` is unspecified.
+  // `-dist[kLastStageVertex.value()] + 1` when `pipeline_stages` is
+  // unspecified.
   std::vector<ShortestPathEdge> sp_edges;
   sp_edges.reserve(hard_edges.size());
   for (const DiffEdge& e : hard_edges) {
@@ -1013,10 +1872,14 @@ absl::StatusOr<ScheduleCycleMap> SdcMcfScheduler::Schedule(
     sp_edges.push_back({e.u, e.v, len});
   }
   XLS_ASSIGN_OR_RETURN(
-      std::optional<std::vector<int64_t>> feasibility_dist,
+      ShortestPathResult feasibility,
       RunShortestPaths(num_base_vertices(), kAnchorVertex, sp_edges));
-  if (!feasibility_dist.has_value()) {
-    return BuildInfeasibleError();
+  const auto* feasibility_dist =
+      std::get_if<std::vector<int64_t>>(&feasibility);
+  if (feasibility_dist == nullptr) {
+    return BuildInfeasibleError(pipeline_stages, clock_period_ps,
+                                failure_behavior, worst_case_throughput,
+                                timing_edges, backedges);
   }
 
   if (check_feasibility_) {

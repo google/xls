@@ -23,6 +23,8 @@
 #include "gtest/gtest.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
+#include "absl/status/status.h"
+#include "absl/status/status_matchers.h"
 #include "absl/status/statusor.h"
 #include "xls/common/status/matchers.h"
 #include "xls/estimators/delay_model/delay_estimator.h"
@@ -366,6 +368,37 @@ TEST_F(SdcUtilTest,
   EXPECT_THAT(constraints3.at(a.node()), IsEmpty());
   EXPECT_THAT(constraints3.at(m.node()), ElementsAre(q.node()));
   EXPECT_THAT(constraints3.at(q.node()), IsEmpty());
+}
+
+TEST_F(SdcUtilTest, FormatInfeasibleScheduleErrorFormatsAllCombinations) {
+  IOConstraint io("in", IODirection::kReceive, "out", IODirection::kSend, 2, 4);
+  EXPECT_EQ(FormatInfeasibleIOEntry(io, std::nullopt, std::nullopt),
+            std::nullopt);
+  EXPECT_EQ(FormatInfeasibleIOEntry(io, 1, 5),
+            "in→out with minimum latency ≤ 1, maximum latency ≥ 5");
+
+  EXPECT_THAT(
+      FormatInfeasibleScheduleError("p", {"a", "b", "c"}, {"x", "y", "z"}, {}),
+      absl_testing::StatusIs(absl::StatusCode::kInvalidArgument,
+                             "p: cannot achieve a, b or c. Try x, y and z"));
+  EXPECT_THAT(
+      FormatInfeasibleScheduleError("p", {}, {}, {"in→out with max ≥ 3"}),
+      absl_testing::StatusIs(
+          absl::StatusCode::kInvalidArgument,
+          "p: cannot satisfy the given I/O constraints. Would succeed with: "
+          "{in→out with max ≥ 3}"));
+  EXPECT_THAT(
+      FormatInfeasibleScheduleError("p", {"the specified pipeline length"},
+                                    {"`--pipeline_stages=4`"},
+                                    {"in→out with max ≥ 3"}),
+      absl_testing::StatusIs(
+          absl::StatusCode::kInvalidArgument,
+          "p: cannot satisfy the given I/O constraints or the specified "
+          "pipeline length. Try `--pipeline_stages=4` and relaxing I/O "
+          "constraints to: {in→out with max ≥ 3}"));
+  EXPECT_THAT(FormatInfeasibleScheduleError("p", {}, {}, {}),
+              absl_testing::StatusIs(absl::StatusCode::kUnknown,
+                                     "reason unknown for p."));
 }
 
 }  // namespace
