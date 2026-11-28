@@ -120,14 +120,21 @@ struct InstanceContextVTable {
   const RecordActiveRegisterWriteFn record_active_register_write;
 };
 
+// A compiled proc assigns one index per channel name. Its send and receive
+// callbacks can use different queues when two interfaces share that name.
+struct JitChannelQueuePair {
+  JitChannelQueue* send = nullptr;
+  JitChannelQueue* receive = nullptr;
+};
+
 // Data structure passed to the JITted function which contains instance-specific
 // execution-relevant information and function pointers. Used for JITted procs.
 struct InstanceContext {
  public:
   static InstanceContext CreateForFunc() { return InstanceContext(); }
   static InstanceContext CreateForBlock() { return InstanceContext(); }
-  static InstanceContext CreateForProc(ProcInstance* inst,
-                                       std::vector<JitChannelQueue*> queues) {
+  static InstanceContext CreateForProc(
+      ProcInstance* inst, std::vector<JitChannelQueuePair> queues) {
     InstanceContext ret;
     ret.instance = inst;
     ret.channel_queues = std::move(queues);
@@ -191,7 +198,7 @@ struct InstanceContext {
   // The channel queues used by the proc instance. The order of queues is
   // assigned at JIT compile time. The indices of particular queues is baked
   // into the JITted code for sends and receives.
-  std::vector<JitChannelQueue*> channel_queues;
+  std::vector<JitChannelQueuePair> channel_queues;
 
   // Arena used to materialize types that are passed to callbacks.
   std::unique_ptr<TypeManager> type_manager = std::make_unique<TypeManager>();

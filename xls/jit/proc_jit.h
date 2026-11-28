@@ -29,6 +29,7 @@
 #include "xls/jit/aot_entrypoint.pb.h"
 #include "xls/jit/function_base_jit.h"
 #include "xls/jit/jit_buffer.h"
+#include "xls/jit/jit_callbacks.h"
 #include "xls/jit/jit_channel_queue.h"
 #include "xls/jit/jit_evaluator_options.h"
 #include "xls/jit/jit_runtime.h"
@@ -66,17 +67,14 @@ class ProcJit : public ProcEvaluator {
 
  private:
   explicit ProcJit(Proc* proc, JitRuntime* jit_runtime,
-                   JitChannelQueueManager* queue_mgr,
                    std::unique_ptr<OrcJit> orc_jit, bool has_observer_callbacks,
                    const EvaluatorOptions& options)
       : ProcEvaluator(proc, options),
         jit_runtime_(jit_runtime),
-        queue_mgr_(queue_mgr),
         orc_jit_(std::move(orc_jit)),
         has_observer_callbacks_(has_observer_callbacks) {}
 
   JitRuntime* jit_runtime_;
-  JitChannelQueueManager* queue_mgr_;
   std::unique_ptr<OrcJit> orc_jit_;
   JittedFunctionBase jitted_function_base_;
   // We need to have compiled in the callbacks in order to support the
@@ -86,7 +84,7 @@ class ProcJit : public ProcEvaluator {
   // The set of channel queues used in each proc instance. The vector is in a
   // predetermined order assigned at JIT compile time. The JITted code looks for
   // the queue at a particular index.
-  absl::flat_hash_map<ProcInstance*, std::vector<JitChannelQueue*>>
+  absl::flat_hash_map<ProcInstance*, std::vector<JitChannelQueuePair>>
       channel_queues_;
 };
 

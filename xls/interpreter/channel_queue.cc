@@ -215,14 +215,14 @@ absl::StatusOr<ChannelQueue*> ChannelQueueManager::GetQueueById(
 }
 
 absl::StatusOr<ChannelQueue*> ChannelQueueManager::GetQueueByName(
-    std::string_view name, std::string_view proc_name) {
-  // Packages with proc-scoped channels must provide a proc_name in order to
-  // retrieve the channel.
-  XLS_RET_CHECK(!package()->ChannelsAreProcScoped() || !proc_name.empty());
-  if (package()->ChannelsAreProcScoped()) {
-    XLS_ASSIGN_OR_RETURN(Proc * proc, package()->GetProc(proc_name));
+    std::string_view name, std::string_view proc_name,
+    std::optional<ChannelDirection> direction) {
+  if (elaboration().top() != nullptr) {
+    XLS_RET_CHECK(!proc_name.empty());
+    XLS_ASSIGN_OR_RETURN(ProcInstance * proc_instance,
+                         elaboration().GetProcInstance(proc_name));
     XLS_ASSIGN_OR_RETURN(ChannelInstance * instance,
-                         elaboration().GetChannelInstance(name, proc->name()));
+                         proc_instance->GetChannelInstance(name, direction));
     return &GetQueue(instance);
   }
   XLS_ASSIGN_OR_RETURN(Channel * channel, package()->GetChannel(name));
@@ -232,11 +232,11 @@ absl::StatusOr<ChannelQueue*> ChannelQueueManager::GetQueueByName(
 }
 
 absl::StatusOr<ChannelQueue*> ChannelQueueManager::GetBoundaryQueueByName(
-    std::string_view name) {
-  if (package()->ChannelsAreProcScoped()) {
-    XLS_RET_CHECK(package()->HasTop());
-    XLS_ASSIGN_OR_RETURN(Proc * top, package()->GetTopAsProc());
-    return GetQueueByName(name, top->name());
+    std::string_view name, std::optional<ChannelDirection> direction) {
+  if (ProcInstance* top = elaboration().top(); top != nullptr) {
+    XLS_ASSIGN_OR_RETURN(ChannelInstance * instance,
+                         top->GetChannelInstance(name, direction));
+    return &GetQueue(instance);
   }
   return GetQueueByName(name);
 }
