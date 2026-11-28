@@ -72,7 +72,7 @@ class ProcJitContinuation : public ProcContinuation {
   // JittedFunctionBase.
   explicit ProcJitContinuation(ProcInstance* proc_instance,
                                JitRuntime* jit_runtime,
-                               std::vector<JitChannelQueue*> queues,
+                               std::vector<JitChannelQueuePair> queues,
                                const JittedFunctionBase& jit_func,
                                bool has_observer_callbacks);
 
@@ -159,11 +159,10 @@ class ProcJitContinuation : public ProcContinuation {
   bool has_observer_callbacks_;
 };
 
-ProcJitContinuation::ProcJitContinuation(ProcInstance* proc_instance,
-                                         JitRuntime* jit_runtime,
-                                         std::vector<JitChannelQueue*> queues,
-                                         const JittedFunctionBase& jit_func,
-                                         bool has_observer_callbacks)
+ProcJitContinuation::ProcJitContinuation(
+    ProcInstance* proc_instance, JitRuntime* jit_runtime,
+    std::vector<JitChannelQueuePair> queues, const JittedFunctionBase& jit_func,
+    bool has_observer_callbacks)
     : ProcContinuation(proc_instance),
       continuation_point_(0),
       jit_runtime_(jit_runtime),
@@ -273,37 +272,46 @@ absl::Status ProcJitContinuation::NextTick() {
   return absl::OkStatus();
 }
 
-absl::StatusOr<ChannelInstance*> GetChannelInstance(
-    ProcInstance* proc_instance, std::string_view channel_name,
-    JitChannelQueueManager* queue_mgr) {
-  if (proc_instance->path().has_value()) {
-    // New-style proc-scoped channels.
-    return queue_mgr->elaboration().GetChannelInstance(channel_name,
-                                                       *proc_instance->path());
-  }
-  // Old-style global channels.
-  XLS_ASSIGN_OR_RETURN(
-      Channel * channel,
-      proc_instance->proc()->package()->GetChannel(channel_name));
-  return queue_mgr->elaboration().GetUniqueInstance(channel);
-}
-
 absl::Status InitializeChannelQueues(
     Proc* proc, JitChannelQueueManager* queue_mgr,
     const JittedFunctionBase& jitted_function_base,
-    absl::flat_hash_map<ProcInstance*, std::vector<JitChannelQueue*>>&
+    absl::flat_hash_map<ProcInstance*, std::vector<JitChannelQueuePair>>&
         channel_queues) {
+  const auto& indices = jitted_function_base.queue_indices();
+  for (const auto& [name, index] : indices) {
+    XLS_RET_CHECK_GE(index, 0);
+    XLS_RET_CHECK_LT(index, indices.size());
+  }
   for (ProcInstance* proc_instance :
        queue_mgr->elaboration().GetInstances(proc)) {
-    channel_queues[proc_instance].resize(
-        jitted_function_base.queue_indices().size());
-    for (const auto& [channel_name, index] :
-         jitted_function_base.queue_indices()) {
-      XLS_ASSIGN_OR_RETURN(
-          ChannelInstance * channel_instance,
-          GetChannelInstance(proc_instance, channel_name, queue_mgr));
-      channel_queues[proc_instance][index] =
-          &queue_mgr->GetJitQueue(channel_instance);
+    std::vector<JitChannelQueuePair>& queues = channel_queues[proc_instance];
+    queues.resize(indices.size());
+    if (proc->is_new_style_proc()) {
+      for (const auto& interface : proc->channel_interfaces()) {
+        auto it = indices.find(interface->name());
+        if (it == indices.end()) {
+          continue;
+        }
+        JitChannelQueue* queue = &queue_mgr->GetJitQueue(
+            proc_instance->GetChannelBinding(interface.get()).instance);
+        if (interface->direction() == ChannelDirection::kSend) {
+          queues[it->second].send = queue;
+        } else {
+          queues[it->second].receive = queue;
+        }
+      }
+      for (const auto& [name, index] : indices) {
+        XLS_RET_CHECK(queues[index].send != nullptr ||
+                      queues[index].receive != nullptr)
+            << "No channel interface named " << name << " in " << proc->name();
+      }
+      continue;
+    }
+    for (const auto& [name, index] : indices) {
+      XLS_ASSIGN_OR_RETURN(ChannelInstance * channel_instance,
+                           proc_instance->GetChannelInstance(name));
+      JitChannelQueue* queue = &queue_mgr->GetJitQueue(channel_instance);
+      queues[index] = {.send = queue, .receive = queue};
     }
   }
   return absl::OkStatus();
@@ -317,7 +325,7 @@ absl::Status InitializeChannelQueues(
     std::optional<JitFunctionType> packed, const EvaluatorOptions& options) {
   // TODO(allight): Supporting observer callbacks in aot would be nice.
   auto jit = std::unique_ptr<ProcJit>(
-      new ProcJit(proc, jit_runtime, queue_mgr, /*orc_jit=*/nullptr,
+      new ProcJit(proc, jit_runtime, /*orc_jit=*/nullptr,
                   /*has_observer_callbacks=*/false, options));
   XLS_ASSIGN_OR_RETURN(
       jit->jitted_function_base_,
@@ -336,7 +344,7 @@ absl::StatusOr<std::unique_ptr<ProcJit>> ProcJit::Create(
                                       jit_options.include_observer_callbacks(),
                                       jit_options.jit_observer()));
   auto jit = absl::WrapUnique(
-      new ProcJit(proc, jit_runtime, queue_mgr, std::move(orc_jit),
+      new ProcJit(proc, jit_runtime, std::move(orc_jit),
                   jit_options.include_observer_callbacks(), options));
   XLS_ASSIGN_OR_RETURN(
       jit->jitted_function_base_,
@@ -391,29 +399,22 @@ absl::StatusOr<TickResult> ProcJit::Tick(ProcContinuation& continuation) const {
       jitted_function_base_.continuation_points().at(next_continuation_point);
   XLS_ASSIGN_OR_RETURN(Node * early_exit_node,
                        cont->proc()->GetNodeById(early_exit_node_id));
+  XLS_RET_CHECK(early_exit_node->Is<ChannelNode>());
+  const auto& indices = jitted_function_base_.queue_indices();
+  auto it = indices.find(early_exit_node->As<ChannelNode>()->channel_name());
+  XLS_RET_CHECK(it != indices.end());
+  const JitChannelQueuePair& queues =
+      cont->instance_context()->channel_queues[it->second];
   if (early_exit_node->Is<Send>()) {
-    // Execution exited after sending data on a channel.
-    XLS_ASSIGN_OR_RETURN(
-        ChannelInstance * channel_instance,
-        GetChannelInstance(continuation.proc_instance(),
-                           early_exit_node->As<Send>()->channel_name(),
-                           queue_mgr_));
-
     // The send executed so some progress should have been made.
     XLS_RET_CHECK_NE(next_continuation_point, start_continuation_point);
     return TickResult{.execution_state = TickExecutionState::kSentOnChannel,
-                      .channel_instance = channel_instance,
+                      .channel_instance = queues.send->channel_instance(),
                       .progress_made = true};
   }
-  XLS_RET_CHECK(early_exit_node->Is<Receive>());
-  XLS_ASSIGN_OR_RETURN(
-      ChannelInstance * channel_instance,
-      GetChannelInstance(continuation.proc_instance(),
-                         early_exit_node->As<Receive>()->channel_name(),
-                         queue_mgr_));
   return TickResult{
       .execution_state = TickExecutionState::kBlockedOnReceive,
-      .channel_instance = channel_instance,
+      .channel_instance = queues.receive->channel_instance(),
       .progress_made = next_continuation_point != start_continuation_point};
 }
 

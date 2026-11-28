@@ -305,6 +305,7 @@ cc_library(
         "//xls/common/status:ret_check",
         "//xls/common/status:status_macros",
         "//xls/interpreter:channel_queue",
+        "//xls/ir:channel",
         "//xls/ir:ram_rewrite_cc_proto",
         "//xls/ir:type",
         "//xls/ir:value",

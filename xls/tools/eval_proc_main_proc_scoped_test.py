@@ -1124,11 +1124,15 @@ rewrites {
     )
 
   @parameterized_proc_backends
-  def test_proc_rewritten_memory(self, backend):
-    ir_file = PROC_REWRITTEN_MEMORY_IR_PATH
+  def test_proc_rewritten_memory_with_same_name_request(self, backend):
+    # Give the proc input and the RAM request output the same interface name.
+    with open(PROC_REWRITTEN_MEMORY_IR_PATH, encoding="utf-8") as f:
+      ir_file = self.create_tempfile(
+          content=f.read().replace("_in_ch", "mem_req")
+      )
     ram_rewrites_file = BLOCK_MEMORY_REWRITES_PATH
     input_file = self.create_tempfile(content=textwrap.dedent("""
-          _in_ch : {
+          mem_req : {
             bits[32]:42
             bits[32]:101
             bits[32]:50
@@ -1146,7 +1150,7 @@ rewrites {
 
     shared_args = [
         EVAL_PROC_MAIN_PATH,
-        ir_file,
+        ir_file.full_path,
         "--ticks",
         "17",  # Need double the ticks for the memory model to run
         "-v=1",

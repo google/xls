@@ -152,13 +152,14 @@ class ProcInstance {
     return instantiated_procs_;
   }
 
-  // Returns the ChannelInstance with the given name in this proc instance. The
-  // channel instance can refer to an interface channel or a channel defined in
-  // the proc. The name of the channel interface (ChannelInterface::name) may
-  // differ than than name of the channel it is bound to
-  // (ChannelInstance::channel.name).
+  // Returns the instance bound to this channel interface name and direction.
+  // The interface name can differ from the name of its bound channel. With no
+  // direction, the lookup is ambiguous if the send and receive interfaces bind
+  // to distinct instances. Package-scoped channels use one instance for both
+  // directions.
   absl::StatusOr<ChannelInstance*> GetChannelInstance(
-      std::string_view channel_interface_name) const;
+      std::string_view name,
+      std::optional<ChannelDirection> direction = std::nullopt) const;
 
   // Return the binding for the given channel interface. For new-style procs
   // only.
@@ -202,9 +203,11 @@ class ProcInstance {
   // only the channel interfaces in this proc.
   absl::flat_hash_map<ChannelRef, ChannelBinding> channel_bindings_;
 
-  // Map from channel interface name to channel instance for all channel
-  // interfaces in the proc.
-  absl::flat_hash_map<std::string, ChannelInstance*> channel_name_map_;
+  struct ChannelInstances {
+    ChannelInstance* send = nullptr;
+    ChannelInstance* receive = nullptr;
+  };
+  absl::flat_hash_map<std::string, ChannelInstances> channel_name_map_;
 };
 
 // Data structure representing the elaboration tree.
@@ -385,12 +388,6 @@ class ProcElaboration {
   // All proc instances in the elaboration indexed by instantiation path.
   absl::flat_hash_map<ProcInstantiationPath, ProcInstance*>
       proc_instances_by_path_;
-
-  // All channel instances in the elaboration indexed by channel interface name
-  // (new style) or channel name (old style) and instantiation path.
-  absl::flat_hash_map<std::pair<std::string, ProcInstantiationPath>,
-                      ChannelInstance*>
-      channel_instances_by_path_;
 
   // List of instances of each Proc/Channel.
   absl::flat_hash_map<Proc*, std::vector<ProcInstance*>> instances_of_proc_;
