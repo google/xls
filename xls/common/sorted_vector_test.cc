@@ -66,5 +66,28 @@ TEST(SortedVectorTest, CustomComparator) {
   EXPECT_FALSE(sv.contains(4));
 }
 
+TEST(SortedVectorTest, Find) {
+  auto sv = SortedVector<int>::create({5, 1, 3});
+  EXPECT_EQ(sv.find(1), sv.begin());
+  EXPECT_EQ(*sv.find(3), 3);
+  EXPECT_EQ(*sv.find(5), 5);
+  EXPECT_EQ(sv.find(0), sv.end());
+  EXPECT_EQ(sv.find(2), sv.end());
+  EXPECT_EQ(sv.find(4), sv.end());
+  EXPECT_EQ(sv.find(6), sv.end());
+
+  struct Descending {
+    std::strong_ordering operator()(int a, int b) const { return b <=> a; }
+  };
+  auto desc = SortedVector<int>::create<Descending>({5, 1, 3});
+  EXPECT_EQ(*desc.find(3), 3);
+  EXPECT_EQ(desc.find(2), desc.end());
+  EXPECT_EQ(desc.find(6), desc.end());
+  EXPECT_EQ(desc.find(0), desc.end());
+
+  SortedVector<int> empty;
+  EXPECT_EQ(empty.find(1), empty.end());
+}
+
 }  // namespace
 }  // namespace xabsl

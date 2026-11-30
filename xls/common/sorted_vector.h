@@ -74,7 +74,6 @@ class SortedVector final {
   constexpr auto data() const { return storage_.data(); }
 
   constexpr auto size() const { return storage_.size(); }
-  constexpr auto length() const { return storage_.length(); }
 
   constexpr auto empty() const { return storage_.empty(); }
 
@@ -111,8 +110,8 @@ class SortedVector final {
       // The entry would be past the end.
       return it;
     }
-    if (comp_(*it, value)) {
-      // The value is not present, since it's larger than its lower bound.
+    if (comp_(value, *it)) {
+      // The value is not present, since it's smaller than its lower bound.
       return storage_.end();
     }
     return it;
