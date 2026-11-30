@@ -40,7 +40,8 @@ constexpr std::string_view kUsage = R"(
 
 ABSL_FLAG(std::string, input, "", "Input LLVM IR file.");
 ABSL_FLAG(std::string, output_object, "", "Output object file.");
-ABSL_FLAG(int64_t, llvm_opt_level, 3, "LLVM optimization level.");
+ABSL_FLAG(int64_t, llvm_opt_level, 3,
+          "LLVM optimization level for IR and machine code, from 0 to 3.");
 #ifdef ABSL_HAVE_MEMORY_SANITIZER
 static constexpr bool kHasMsan = true;
 #else

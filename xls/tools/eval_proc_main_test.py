@@ -638,16 +638,76 @@ class EvalProcTest(parameterized.TestCase):
         backend,
     ] + backend_extra_args
 
-    for opt_level in (0, 1, 2, 3):
-      output = run_command(shared_args + ["--llvm_opt_level", str(opt_level)])
-      if backend == "serial_jit":
+    cases = [
+        ([], 3, 3, []),
+        *[
+            ([f"--llvm_opt_level={level}"], level, level, [])
+            for level in range(4)
+        ],
+        (["--llvm_middle_end_opt_level=0"], 0, 3, []),
+        (["--llvm_codegen_opt_level=0"], 3, 0, []),
+        (
+            [
+                "--llvm_opt_level=2",
+                "--llvm_middle_end_opt_level=2",
+                "--llvm_codegen_opt_level=2",
+            ],
+            2,
+            2,
+            [],
+        ),
+        (
+            ["--llvm_middle_end_opt_level=3", "--llvm_opt_level=1"],
+            3,
+            1,
+            ["--llvm_middle_end_opt_level=3 overrides --llvm_opt_level=1"],
+        ),
+        (
+            ["--llvm_opt_level=3", "--llvm_codegen_opt_level=0"],
+            3,
+            0,
+            ["--llvm_codegen_opt_level=0 overrides --llvm_opt_level=3"],
+        ),
+        (
+            [
+                "--llvm_middle_end_opt_level=0",
+                "--llvm_codegen_opt_level=2",
+                "--llvm_opt_level=1",
+            ],
+            0,
+            2,
+            [
+                "--llvm_middle_end_opt_level=0 overrides --llvm_opt_level=1",
+                "--llvm_codegen_opt_level=2 overrides --llvm_opt_level=1",
+            ],
+        ),
+    ]
+    for flags, ir_level, codegen_level, overrides in cases:
+      with self.subTest(flags=flags):
+        output = run_command(shared_args + flags)
         self.assertIn(
-            "Proc __eval_proc_main_test__test_proc_0_next", output.stderr
+            f"LLVM optimization levels: IR {ir_level}, codegen {codegen_level}",
+            output.stderr,
         )
-      else:
-        self.assertIn("Cycle[5]: resetting? false", output.stderr)
+        self.assertEqual(
+            [
+                line
+                for line in output.stderr.splitlines()
+                if line.startswith("Warning: --llvm_")
+            ],
+            [f"Warning: {override} for this stage." for override in overrides],
+        )
+        if backend == "serial_jit":
+          self.assertIn(
+              "Proc __eval_proc_main_test__test_proc_0_next", output.stderr
+          )
+        else:
+          self.assertIn("Cycle[5]: resetting? false", output.stderr)
 
-  def test_llvm_opt_level_invalid(self):
+  @parameterized.parameters(
+      "llvm_opt_level", "llvm_middle_end_opt_level", "llvm_codegen_opt_level"
+  )
+  def test_llvm_opt_level_invalid(self, option):
     input_file = self.create_tempfile(content=textwrap.dedent("""
           eval_proc_main_test__in_ch : {
             bits[64]:42
@@ -685,14 +745,14 @@ class EvalProcTest(parameterized.TestCase):
 
     for opt_level in ("-1", "4"):
       comp = subprocess.run(
-          shared_args + ["--llvm_opt_level", opt_level],
+          shared_args + [f"--{option}", opt_level],
           stdout=subprocess.PIPE,
           stderr=subprocess.PIPE,
           encoding="utf-8",
           check=False,
       )
       self.assertNotEqual(comp.returncode, 0)
-      self.assertIn("--llvm_opt_level must be between 0 and 3", comp.stderr)
+      self.assertIn(f"--{option} must be between 0 and 3", comp.stderr)
 
   def test_reset_static(self):
     input_file = self.create_tempfile(content=textwrap.dedent("""
