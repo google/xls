@@ -879,6 +879,141 @@ absl::StatusOr<std::vector<Node*>> MaybeSplitBitBasedSelect(
   return new_bbses;
 }
 
+// If the 1-bit mux `s ? on_true : on_false` (with `on_false == std::nullopt`
+// denoting an implicit constant 0, as in a 1-way `one_hot_sel`) has an arm that
+// is known constant, equals `s`, or equals `not(s)`, constructs and returns a
+// direct minimal boolean replacement (literal, `s`, `not(s)`, `and`, or `or`).
+// Returns std::nullopt when neither arm admits direct simplification.
+absl::StatusOr<std::optional<Node*>> MaybeMakeDirectOneBitMuxReplacement(
+    FunctionBase* f, const SourceInfo& loc, Node* s, Node* on_true,
+    std::optional<Node*> on_false, const QueryEngine& query_engine) {
+  auto known_bit = [&](Node* n) -> std::optional<bool> {
+    std::optional<Bits> known = query_engine.KnownValueAsBits(n);
+    if (!known.has_value()) {
+      return std::nullopt;
+    }
+    return known->IsOne();
+  };
+  auto is_not_s = [&](Node* n) {
+    return n->op() == Op::kNot && n->operand(0) == s;
+  };
+  auto make_not_s = [&]() -> absl::StatusOr<Node*> {
+    if (is_not_s(on_true)) {
+      return on_true;
+    }
+    if (on_false.has_value() && is_not_s(*on_false)) {
+      return *on_false;
+    }
+    return f->MakeNode<UnOp>(loc, s, Op::kNot);
+  };
+
+  std::optional<bool> true_bit = known_bit(on_true);
+  std::optional<bool> false_bit =
+      on_false.has_value() ? known_bit(*on_false) : std::optional<bool>(false);
+
+  // Under `s == 1`, `on_true == s` evaluates to 1 and `on_true == not(s)` to 0.
+  const bool true_is_one = (true_bit == true) || (on_true == s);
+  const bool true_is_zero = (true_bit == false) || is_not_s(on_true);
+  // Under `s == 0`, `on_false == s` evaluates to 0 and `on_false == not(s)` to
+  // 1.
+  const bool false_is_one =
+      (false_bit == true) || (on_false.has_value() && is_not_s(*on_false));
+  const bool false_is_zero =
+      !on_false.has_value() || (false_bit == false) || (*on_false == s);
+
+  if (true_is_one) {
+    if (false_is_one) {
+      return f->MakeNode<Literal>(loc, Value(UBits(1, 1)));
+    }
+    if (false_is_zero) {
+      return s;
+    }
+    return f->MakeNode<NaryOp>(loc, std::vector<Node*>{s, *on_false}, Op::kOr);
+  }
+  if (true_is_zero) {
+    if (false_is_zero) {
+      return f->MakeNode<Literal>(loc, Value(UBits(0, 1)));
+    }
+    if (false_is_one) {
+      return make_not_s();
+    }
+    XLS_ASSIGN_OR_RETURN(Node * s_not, make_not_s());
+    return f->MakeNode<NaryOp>(loc, std::vector<Node*>{s_not, *on_false},
+                               Op::kAnd);
+  }
+  if (false_is_one) {
+    XLS_ASSIGN_OR_RETURN(Node * s_not, make_not_s());
+    return f->MakeNode<NaryOp>(loc, std::vector<Node*>{s_not, on_true},
+                               Op::kOr);
+  }
+  if (false_is_zero) {
+    return f->MakeNode<NaryOp>(loc, std::vector<Node*>{s, on_true}, Op::kAnd);
+  }
+  return std::nullopt;
+}
+
+// Maximum number of arms (cases plus default) of a 1-bit `priority_sel` that
+// `MaybeLowerMultiCaseOneBitPrioritySelect` lowers to a boolean gate chain.
+//
+// The lowering emits one AND/OR (plus a NOT for 0-valued cases) per case in
+// series, so the chain's delay grows linearly with the number of arms, while a
+// `priority_sel`'s delay grows more slowly. For the worst-case alternating
+// `cases=[1, 0, 1, 0, ...]` pattern, `--delay_model=sky130` estimates the chain
+// to be faster than the `priority_sel` up to 5 arms (199 vs 334 ps at 3 arms,
+// 383 vs 419 ps at 5 arms) but slower from 6 arms on (475 vs 458 ps). Revisit
+// this limit if the delay models change.
+constexpr int64_t kMaxMultiCaseOneBitPrioritySelectArms = 5;
+
+// Lowers a small multi-case 1-bit `PrioritySelect` whose arms all reduce
+// completely to boolean gates without leaving a `PrioritySelect` behind:
+//
+//   priority_sel(s, cases=[1, 0], default=d) => or(s[0], and(not(s[1]), d))
+//   priority_sel(s, cases=[1, x], default=0) => or(s[0], and(s[1], x))
+//
+// Every arm (cases plus default) must be fully known, except that one of the
+// last two arms may be arbitrary. Limited to
+// `kMaxMultiCaseOneBitPrioritySelectArms` arms (see above).
+absl::StatusOr<bool> MaybeLowerMultiCaseOneBitPrioritySelect(
+    PrioritySelect* sel, const QueryEngine& query_engine) {
+  if (!sel->GetType()->IsBits() || sel->BitCountOrDie() != 1) {
+    return false;
+  }
+  const int64_t num_cases = sel->cases().size();
+  const int64_t num_arms = num_cases + 1;
+  if (num_arms <= 2 || num_arms > kMaxMultiCaseOneBitPrioritySelectArms) {
+    return false;
+  }
+  for (int64_t i = 0; i < num_cases - 1; ++i) {
+    if (!query_engine.IsFullyKnown(sel->get_case(i))) {
+      return false;
+    }
+  }
+  if (!query_engine.IsFullyKnown(sel->get_case(num_cases - 1)) &&
+      !query_engine.IsFullyKnown(sel->default_value())) {
+    return false;
+  }
+
+  FunctionBase* f = sel->function_base();
+  Node* acc = sel->default_value();
+  for (int64_t i = num_cases - 1; i >= 0; --i) {
+    XLS_ASSIGN_OR_RETURN(
+        Node * sel_bit,
+        f->MakeNode<BitSlice>(sel->loc(), sel->selector(), /*start=*/i,
+                              /*width=*/1));
+    XLS_ASSIGN_OR_RETURN(
+        std::optional<Node*> lowered,
+        MaybeMakeDirectOneBitMuxReplacement(
+            f, sel->loc(), sel_bit, sel->get_case(i), acc, query_engine));
+    XLS_RET_CHECK(lowered.has_value());
+    acc = *lowered;
+  }
+  VLOG(2) << absl::StrFormat(
+      "Lowering multi-case 1-bit priority-select with constant cases: %s",
+      sel->ToString());
+  XLS_RETURN_IF_ERROR(sel->ReplaceUsesWith(acc));
+  return true;
+}
+
 // Any type of select with only one non-literal-zero arm can be replaced with
 // an AND.
 //
@@ -1781,15 +1916,14 @@ absl::StatusOr<bool> SimplifyNode(Node* node, const QueryEngine& query_engine,
     return true;
   }
 
-  // We explode single-bit muxes into their constituent gates to expose more
-  // optimization opportunities. Since this creates more ops in the general
-  // case, we look for certain sub-cases:
+  // Lower single-bit muxes with a known-constant, selector, or
+  // complemented-selector arm directly into minimal boolean gates (e.g.,
+  // `priority_sel(s, cases=[1], default=d)` -> `or(s, d)`), without emitting a
+  // redundant `not(s)` term that downstream boolean simplification may miss on
+  // large cones.
   //
-  // * At least one of the selected values is a constant.
-  // * One of the selected values is also the selector.
-  //
-  // If the one-bit MUX is a one-hot select, one of the selected values is
-  // always a constant, since the default value is always zero.
+  // If the one-bit MUX is a one-hot select, the implicit default value is
+  // always zero.
   auto is_one_bit_mux = [&] {
     if (!node->GetType()->IsBits() || node->BitCountOrDie() != 1) {
       return false;
@@ -1805,12 +1939,7 @@ absl::StatusOr<bool> SimplifyNode(Node* node, const QueryEngine& query_engine,
     }
     return false;
   };
-  if (NarrowingEnabled(opt_level) && is_one_bit_mux() &&
-      (node->Is<OneHotSelect>() ||
-       query_engine.IsFullyKnown(node->operand(1)) ||
-       query_engine.IsFullyKnown(node->operand(2)) ||
-       node->operand(0) == node->operand(1) ||
-       node->operand(0) == node->operand(2))) {
+  if (is_one_bit_mux()) {
     FunctionBase* f = node->function_base();
     Node* s;
     Node* on_true;
@@ -1832,27 +1961,16 @@ absl::StatusOr<bool> SimplifyNode(Node* node, const QueryEngine& query_engine,
       on_true = node->As<OneHotSelect>()->get_case(0);
       on_false = std::nullopt;
     }
-    VLOG(3) << absl::StrFormat("Decomposing single-bit select: %s",
-                               node->ToString());
-    if (!on_false.has_value()) {
-      XLS_RETURN_IF_ERROR(node->ReplaceUsesWithNew<NaryOp>(
-                                  std::vector<Node*>{s, on_true}, Op::kAnd)
-                              .status());
+    XLS_ASSIGN_OR_RETURN(
+        std::optional<Node*> replacement,
+        MaybeMakeDirectOneBitMuxReplacement(f, node->loc(), s, on_true,
+                                            on_false, query_engine));
+    if (replacement.has_value()) {
+      VLOG(3) << absl::StrFormat("Decomposing single-bit select: %s",
+                                 node->ToString());
+      XLS_RETURN_IF_ERROR(node->ReplaceUsesWith(*replacement));
       return true;
     }
-    XLS_ASSIGN_OR_RETURN(
-        Node * lhs, f->MakeNode<NaryOp>(
-                        node->loc(), std::vector<Node*>{s, on_true}, Op::kAnd));
-    XLS_ASSIGN_OR_RETURN(Node * s_not,
-                         f->MakeNode<UnOp>(node->loc(), s, Op::kNot));
-    XLS_ASSIGN_OR_RETURN(
-        Node * rhs,
-        f->MakeNode<NaryOp>(node->loc(), std::vector<Node*>{s_not, *on_false},
-                            Op::kAnd));
-    XLS_RETURN_IF_ERROR(
-        node->ReplaceUsesWithNew<NaryOp>(std::vector<Node*>{lhs, rhs}, Op::kOr)
-            .status());
-    return true;
   }
 
   // Since masking with an 'and' can't be reasoned through as easily (e.g., by
@@ -2086,6 +2204,17 @@ absl::StatusOr<bool> SimplifyNode(Node* node, const QueryEngine& query_engine,
                                /*default_value=*/sel->default_value())
                             .status());
     return true;
+  }
+
+  // Lower small multi-case 1-bit PrioritySelects whose constant cases collapse
+  // completely into boolean gates.
+  if (SplitsEnabled(opt_level) && node->Is<PrioritySelect>()) {
+    XLS_ASSIGN_OR_RETURN(bool lowered,
+                         MaybeLowerMultiCaseOneBitPrioritySelect(
+                             node->As<PrioritySelect>(), query_engine));
+    if (lowered) {
+      return true;
+    }
   }
 
   // "Squeeze" the width of the mux when bits are known to reduce the cost of
