@@ -16,6 +16,7 @@
 #define XLS_IR_ABSTRACT_EVALUATOR_H_
 
 #include <bit>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <queue>
@@ -875,7 +876,7 @@ class AbstractEvaluator {
       return IfBits(high_bit_set, *default_value,
                     SelectInternal(selector, cases, default_value));
     } else if (case_bits > selector_bits) {
-      cases = cases.subspan(0, 1 << selector_bits);
+      cases = cases.subspan(0, size_t{1} << selector_bits);
       default_value = std::nullopt;
     }
     if (selector_bits == 1) {
@@ -889,10 +890,12 @@ class AbstractEvaluator {
     Span tail = selector.subspan(0, selector.size() - 1);
     return IfBits(
         msb,
-        SelectInternal(tail, cases.subspan(1 << tail.size()), default_value),
+        SelectInternal(tail, cases.subspan(size_t{1} << tail.size()),
+                       default_value),
         // NB default is nullopt b/c selector_bits <= case_bits which
         // means that the default value is not observable.
-        SelectInternal(tail, cases.subspan(0, 1 << tail.size()), std::nullopt));
+        SelectInternal(tail, cases.subspan(0, size_t{1} << tail.size()),
+                       std::nullopt));
   }
 
   // An implementation of PrioritySelect which takes a span of spans of Elements

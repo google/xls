@@ -1016,6 +1016,12 @@ TYPED_TEST(AbstractEvaluatorTest, Select) {
   test_it(UBits(4, 8), {0, 1, 2, 3, 4, 5, 6}, 7);
   test_it(UBits(4, 3), {0, 1, 2, 3, 4, 5, 6, 7});
   test_it(UBits(2, 4), {0, 1, 2, 3, 4, 5, 6, 7}, 8);
+  // Excess cases beyond 2^selector_bits (case_bits > selector_bits).
+  test_it(UBits(1, 1), {0, 1}, 9);
+  test_it(UBits(0, 1), {0, 1, 2, 3});
+  test_it(UBits(1, 1), {0, 1, 2, 3}, 9);
+  test_it(UBits(3, 2), {0, 1, 2, 3, 4});
+  test_it(UBits(3, 2), {0, 1, 2, 3, 4}, 9);
 }
 
 TYPED_TEST(AbstractEvaluatorTest, Shift) {
