@@ -157,8 +157,8 @@ absl::StatusOr<bool> RegisterCleanupPass::RemoveUnreadRegisters(
 
   for (Register* reg : unread_registers) {
     XLS_ASSIGN_OR_RETURN(RegisterRead * read, block->GetRegisterRead(reg));
-    XLS_ASSIGN_OR_RETURN(absl::Span<RegisterWrite* const> writes,
-                         block->GetRegisterWrites(reg));
+    XLS_ASSIGN_OR_RETURN(std::vector<RegisterWrite*> writes,
+                         GetRegisterWrites(block, reg));
     if (!read->IsDead()) {
       XLS_RETURN_IF_ERROR(
           read->ReplaceUsesWithNew<Literal>(
