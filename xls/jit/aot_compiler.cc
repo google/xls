@@ -66,6 +66,11 @@ namespace xls {
 // static
 absl::StatusOr<std::unique_ptr<AotCompiler>> AotCompiler::Create(
     const JitEvaluatorOptions& jit_options) {
+  if (jit_options.codegen_opt_level() < 0 ||
+      jit_options.codegen_opt_level() > 3) {
+    return absl::InvalidArgumentError(
+        "LLVM codegen optimization level must be between 0 and 3");
+  }
   LlvmCompiler::InitializeLlvm();
   auto compiler = std::unique_ptr<AotCompiler>(new AotCompiler(jit_options));
   XLS_RETURN_IF_ERROR(compiler->Init());
@@ -96,6 +101,8 @@ AotCompiler::CreateTargetMachine() {
   };
 
   error_or_target_builder->setRelocationModel(llvm::Reloc::Model::PIC_);
+  error_or_target_builder->setCodeGenOptLevel(
+      static_cast<llvm::CodeGenOptLevel>(jit_options_.codegen_opt_level()));
   error_or_target_builder->setCodeModel(
       error_or_target_builder->getTargetTriple().isAArch64()
           ? llvm::CodeModel::Large

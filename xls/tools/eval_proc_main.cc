@@ -117,8 +117,12 @@ ABSL_FLAG(std::string, backend, "serial_jit",
           " * block_interpreter: Interpret a block generated from a proc.\n"
           " * block_jit: JIT-backed block execution generated from a proc.");
 ABSL_FLAG(int64_t, llvm_opt_level, xls::LlvmCompiler::kDefaultOptLevel,
-          "The optimization level of the LLVM JIT. Valid values are from 0 "
-          "(no optimizations) to 3 (maximum optimizations).");
+          "The LLVM IR optimization level, from 0 to 3. Independent of "
+          "--llvm_codegen_opt_level.");
+ABSL_FLAG(int64_t, llvm_codegen_opt_level,
+          xls::LlvmCompiler::kDefaultCodegenOptLevel,
+          "The LLVM machine code optimization level: 0=None, 1=Less, "
+          "2=Default, 3=Aggressive. Independent of --llvm_opt_level.");
 ABSL_FLAG(std::string, block_signature_proto, "",
           "Path to textproto file containing signature from codegen");
 ABSL_FLAG(int64_t, max_cycles_no_output, 100,
@@ -307,13 +311,15 @@ struct EvaluateProcsOptions {
   std::optional<std::string> top = std::nullopt;
   ScopedObserver observer;
   int64_t llvm_opt_level = LlvmCompiler::kDefaultOptLevel;
+  int64_t llvm_codegen_opt_level = LlvmCompiler::kDefaultCodegenOptLevel;
 };
 
 static absl::StatusOr<std::unique_ptr<SerialProcRuntime>> GetRuntime(
     Package* package, bool use_jit, EvaluatorOptions evaluator_options,
-    int64_t llvm_opt_level) {
+    int64_t llvm_opt_level, int64_t llvm_codegen_opt_level) {
   JitEvaluatorOptions jit_options;
   jit_options.set_opt_level(llvm_opt_level);
+  jit_options.set_codegen_opt_level(llvm_codegen_opt_level);
   if (package->ChannelsAreProcScoped()) {
     XLS_RET_CHECK(package->HasTop());
     XLS_ASSIGN_OR_RETURN(Proc * top, package->GetTopAsProc());
@@ -348,9 +354,10 @@ absl::Status EvaluateProcs(
     }
   }
   evaluator_options.set_support_observers(uses_observers);
-  XLS_ASSIGN_OR_RETURN(runtime,
-                       GetRuntime(package, options.use_jit, evaluator_options,
-                                  options.llvm_opt_level));
+  XLS_ASSIGN_OR_RETURN(
+      runtime,
+      GetRuntime(package, options.use_jit, evaluator_options,
+                 options.llvm_opt_level, options.llvm_codegen_opt_level));
   if (options.use_jit) {
     XLS_ASSIGN_OR_RETURN(auto jit_queue, runtime->GetJitChannelQueueManager());
     jit = &jit_queue->runtime();
@@ -743,6 +750,7 @@ struct EvaluateBlockOptions {
   bool fail_on_assert;
   ScopedObserver observer;
   int64_t llvm_opt_level = LlvmCompiler::kDefaultOptLevel;
+  int64_t llvm_codegen_opt_level = LlvmCompiler::kDefaultCodegenOptLevel;
 };
 
 // Helper to hold various commonly needed port names for a particular ram.
@@ -892,7 +900,8 @@ absl::Status EvaluateBlock(
 
   bool needs_observer = !options.observer.empty();
   JitBlockEvaluator jit_block_evaluator(
-      /*supports_observer=*/needs_observer, options.llvm_opt_level);
+      /*supports_observer=*/needs_observer, options.llvm_opt_level,
+      options.llvm_codegen_opt_level);
   const BlockEvaluator& continuation_factory =
       options.use_jit
           ? static_cast<const BlockEvaluator&>(jit_block_evaluator)
@@ -1324,7 +1333,8 @@ absl::Status RealMain(
         .prob_input_valid_assert = prob_input_valid_assert,
         .show_trace = show_trace,
         .fail_on_assert = fail_on_assert,
-        .llvm_opt_level = absl::GetFlag(FLAGS_llvm_opt_level)};
+        .llvm_opt_level = absl::GetFlag(FLAGS_llvm_opt_level),
+        .llvm_codegen_opt_level = absl::GetFlag(FLAGS_llvm_codegen_opt_level)};
     if (backend == "block_jit") {
       block_options.use_jit = true;
     } else if (backend == "block_interpreter") {
@@ -1347,6 +1357,7 @@ absl::Status RealMain(
       .top = absl::GetFlag(FLAGS_top),
       .observer = std::move(observer),
       .llvm_opt_level = absl::GetFlag(FLAGS_llvm_opt_level),
+      .llvm_codegen_opt_level = absl::GetFlag(FLAGS_llvm_codegen_opt_level),
   };
 
   if (backend == "serial_jit") {
@@ -1400,6 +1411,10 @@ int main(int argc, char* argv[]) {
       << "--llvm_opt_level must be between 0 and 3";
   QCHECK_LE(absl::GetFlag(FLAGS_llvm_opt_level), 3)
       << "--llvm_opt_level must be between 0 and 3";
+  QCHECK_GE(absl::GetFlag(FLAGS_llvm_codegen_opt_level), 0)
+      << "--llvm_codegen_opt_level must be between 0 and 3";
+  QCHECK_LE(absl::GetFlag(FLAGS_llvm_codegen_opt_level), 3)
+      << "--llvm_codegen_opt_level must be between 0 and 3";
 
   if ((backend == "block_interpreter" || backend == "block_jit") &&
       absl::GetFlag(FLAGS_block_signature_proto).empty()) {

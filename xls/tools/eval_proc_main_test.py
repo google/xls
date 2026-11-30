@@ -593,15 +593,30 @@ class EvalProcTest(parameterized.TestCase):
     self.assertIn("Proc __eval_proc_main_test__test_proc_0_next", output.stderr)
 
   @parameterized.named_parameters(
-      ("proc_serial_jit", PROC_PATH, "serial_jit", []),
+      ("proc_serial_jit", PROC_PATH, "serial_jit", [], "llvm_opt_level"),
       (
           "block_jit",
           BLOCK_PATH,
           "block_jit",
           ["--block_signature_proto", BLOCK_SIG_PATH, "--show_trace"],
+          "llvm_opt_level",
+      ),
+      (
+          "proc_serial_jit_codegen",
+          PROC_PATH,
+          "serial_jit",
+          [],
+          "llvm_codegen_opt_level",
+      ),
+      (
+          "block_jit_codegen",
+          BLOCK_PATH,
+          "block_jit",
+          ["--block_signature_proto", BLOCK_SIG_PATH, "--show_trace"],
+          "llvm_codegen_opt_level",
       ),
   )
-  def test_llvm_opt_level(self, ir_path, backend, backend_extra_args):
+  def test_llvm_opt_level(self, ir_path, backend, backend_extra_args, option):
     input_file = self.create_tempfile(content=textwrap.dedent("""
           eval_proc_main_test__in_ch : {
             bits[64]:42
@@ -639,7 +654,7 @@ class EvalProcTest(parameterized.TestCase):
     ] + backend_extra_args
 
     for opt_level in (0, 1, 2, 3):
-      output = run_command(shared_args + ["--llvm_opt_level", str(opt_level)])
+      output = run_command(shared_args + [f"--{option}", str(opt_level)])
       if backend == "serial_jit":
         self.assertIn(
             "Proc __eval_proc_main_test__test_proc_0_next", output.stderr
@@ -647,7 +662,8 @@ class EvalProcTest(parameterized.TestCase):
       else:
         self.assertIn("Cycle[5]: resetting? false", output.stderr)
 
-  def test_llvm_opt_level_invalid(self):
+  @parameterized.parameters("llvm_opt_level", "llvm_codegen_opt_level")
+  def test_llvm_opt_level_invalid(self, option):
     input_file = self.create_tempfile(content=textwrap.dedent("""
           eval_proc_main_test__in_ch : {
             bits[64]:42
@@ -685,14 +701,14 @@ class EvalProcTest(parameterized.TestCase):
 
     for opt_level in ("-1", "4"):
       comp = subprocess.run(
-          shared_args + ["--llvm_opt_level", opt_level],
+          shared_args + [f"--{option}", opt_level],
           stdout=subprocess.PIPE,
           stderr=subprocess.PIPE,
           encoding="utf-8",
           check=False,
       )
       self.assertNotEqual(comp.returncode, 0)
-      self.assertIn("--llvm_opt_level must be between 0 and 3", comp.stderr)
+      self.assertIn(f"--{option} must be between 0 and 3", comp.stderr)
 
   def test_reset_static(self):
     input_file = self.create_tempfile(content=textwrap.dedent("""

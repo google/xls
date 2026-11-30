@@ -45,15 +45,15 @@ class OrcJit : public LlvmCompiler {
 
   absl::StatusOr<OrcJit*> AsOrcJit() override { return this; }
 
-  // Create an LLVM orc jit. This can be used by the AOT generator to manually
-  // control whether asan calls should be included. Users other than the AOT
-  // compiler should use the 3-argument version above. Passing nullopt to
-  // emit_msan directs the jit to use MSAN if the running binary is MSAN and
-  // vice-versa.
+  // Create an LLVM orc jit. opt_level controls IR optimization;
+  // codegen_opt_level independently controls machine code optimization
+  // (0=None, 1=Less, 2=Default, 3=Aggressive). Both accept values from 0 to 3.
+  // MSAN instrumentation matches the running binary.
   static absl::StatusOr<std::unique_ptr<OrcJit>> Create(
       int64_t opt_level = kDefaultOptLevel,
       bool include_observer_callbacks = false,
-      JitObserver* jit_observer = nullptr);
+      JitObserver* jit_observer = nullptr,
+      int64_t codegen_opt_level = LlvmCompiler::kDefaultCodegenOptLevel);
 
   void SetJitObserver(JitObserver* o) { jit_observer_ = o; }
 
@@ -79,7 +79,8 @@ class OrcJit : public LlvmCompiler {
   absl::Status InitInternal() override;
 
  private:
-  OrcJit(int64_t opt_level, bool include_msan, bool include_observer_callbacks);
+  OrcJit(int64_t opt_level, bool include_msan, bool include_observer_callbacks,
+         int64_t codegen_opt_level);
 
   // Method which optimizes the given module. Used within the JIT to form an IR
   // transform layer.
@@ -96,6 +97,7 @@ class OrcJit : public LlvmCompiler {
   std::unique_ptr<llvm::orc::IRTransformLayer> transform_layer_;
 
   JitObserver* jit_observer_ = nullptr;
+  int64_t codegen_opt_level_;
 };
 
 }  // namespace xls

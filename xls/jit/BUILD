@@ -488,6 +488,24 @@ cc_library(
     ],
 )
 
+cc_test(
+    name = "llvm_compiler_test",
+    srcs = ["llvm_compiler_test.cc"],
+    deps = [
+        ":aot_compiler",
+        ":jit_evaluator_options",
+        ":llvm_compiler",
+        ":orc_jit",
+        "//xls/common:xls_gunit_main",
+        "//xls/common/status:matchers",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@googletest//:gtest",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//llvm:Target",
+    ],
+)
+
 cc_library(
     name = "jit_emulated_tls",
     srcs = ["jit_emulated_tls.cc"],
