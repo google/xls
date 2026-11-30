@@ -30,9 +30,15 @@
 #include "xls/common/status/matchers.h"
 #include "xls/estimators/estimator_model.pb.h"
 #include "xls/ir/bits.h"
+#include "xls/ir/channel.h"
+#include "xls/ir/channel_ops.h"
+#include "xls/ir/function.h"
 #include "xls/ir/function_builder.h"
 #include "xls/ir/ir_test_base.h"
+#include "xls/ir/nodes.h"
 #include "xls/ir/op.h"
+#include "xls/ir/package.h"
+#include "xls/ir/source_location.h"
 
 namespace xls {
 
@@ -552,6 +558,38 @@ TEST_F(DelayEstimatorTest, ProtoDelayEstimatorInvalidFactors) {
               StatusIs(absl::StatusCode::kInvalidArgument));
   EXPECT_THAT(estimator->GetOperationDelayInPs(umul.node()),
               StatusIs(absl::StatusCode::kInvalidArgument));
+}
+
+TEST_F(DelayEstimatorTest, ProtoDelayEstimatorStructuralOpIsFree) {
+  // The model has no entry for kNewChannel.
+  estimator_model::CompiledEstimatorModel model_proto;
+  QCHECK(google::protobuf::TextFormat::ParseFromString(
+      R"pb(
+        metric: DELAY_METRIC
+        op_models {
+          op: "kAdd"
+          estimator { fixed: 10 }
+        }
+      )pb",
+      &model_proto));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<ProtoDelayEstimator> estimator,
+      ProtoDelayEstimator::Create("test_structural", model_proto));
+
+  // The hand-built node does not form valid IR, so use an unverified package.
+  Package p(TestName());
+  XLS_ASSERT_OK_AND_ASSIGN(
+      StreamingChannel * channel,
+      p.CreateStreamingChannel("ch", ChannelOps::kSendReceive,
+                               p.GetBitsType(32)));
+  FunctionBuilder fb(TestName(), &p);
+  fb.Param("x", p.GetBitsType(32));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  NewChannel* new_channel = f->AddNode(std::make_unique<NewChannel>(
+      SourceInfo(), channel->type(), channel, "new_ch", f));
+
+  ASSERT_TRUE(OpIsStructural(new_channel->op()));
+  EXPECT_THAT(estimator->GetOperationDelayInPs(new_channel), IsOkAndHolds(0));
 }
 
 }  // namespace xls

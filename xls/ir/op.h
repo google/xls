@@ -73,6 +73,11 @@ bool OpIsBitWise(Op op);
 // Returns whether the operation has side effects, eg., kAssert, kSend.
 bool OpIsSideEffecting(Op op);
 
+// Returns whether the operation only declares IR structure or connectivity and
+// emits no logic by itself, eg., kNewChannel. Structural ops have zero delay
+// and area and are never placed in a pipeline stage.
+bool OpIsStructural(Op op);
+
 // Forward declaration for base Node class
 class Node;
 
