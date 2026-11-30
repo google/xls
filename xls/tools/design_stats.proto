@@ -38,7 +38,7 @@ message PpaInfo {
 
 message DesignStats {
   optional string design = 1;
-  optional int32 repo_cl = 2;
+  optional int64 repo_cl = 2;
   optional string flow_identifier = 3;
   optional PpaInfo overall = 4;
   repeated PpaInfo per_stage = 5;
