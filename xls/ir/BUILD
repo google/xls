@@ -269,6 +269,7 @@ cc_test(
     shard_count = 16,
     deps = [
         ":bits",
+        ":bits_ops",
         ":function_builder",
         ":interval",
         ":interval_ops",
