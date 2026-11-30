@@ -326,5 +326,30 @@ TEST_F(StatelessQueryEngineTest, ZeroExtendConcat) {
   EXPECT_EQ(query_engine.KnownLeadingOnes(f->return_value()), 0);
 }
 
+TEST_F(StatelessQueryEngineTest, KnownNotEqualsOneHot) {
+  Package p("test_package");
+  FunctionBuilder fb("f", &p);
+  BValue x1 = fb.Param("x1", p.GetBitsType(1));
+  BValue x2 = fb.Param("x2", p.GetBitsType(2));
+  BValue oh2 = fb.OneHot(x1, LsbOrMsb::kLsb);
+  BValue oh3 = fb.OneHot(x2, LsbOrMsb::kLsb);
+  fb.Tuple({oh2, oh3});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  (void)f;
+
+  StatelessQueryEngine query_engine;
+  // Distinct bits of a OneHot node with an unknown input are not assumed
+  // unequal; in particular, width-3 one_hot can have two bits both equal to 0
+  // (e.g. x2 == 0 yields 0b100, where bit 0 == bit 1 == 0).
+  EXPECT_FALSE(query_engine.KnownNotEquals(TreeBitLocation(oh2.node(), 0),
+                                           TreeBitLocation(oh2.node(), 1)));
+  EXPECT_FALSE(query_engine.KnownNotEquals(TreeBitLocation(oh3.node(), 0),
+                                           TreeBitLocation(oh3.node(), 1)));
+  EXPECT_FALSE(query_engine.KnownNotEquals(TreeBitLocation(oh3.node(), 0),
+                                           TreeBitLocation(oh3.node(), 2)));
+  EXPECT_FALSE(query_engine.KnownNotEquals(TreeBitLocation(oh3.node(), 1),
+                                           TreeBitLocation(oh3.node(), 2)));
+}
+
 }  // namespace
 }  // namespace xls
