@@ -695,6 +695,7 @@ xls_dslx_fmt_test(
 cc_test(
     name = "apfloat_fuzz_test",
     srcs = ["apfloat_fuzz_test.cc"],
+    shard_count = 9,
     deps = [
         "//xls/common:xls_gunit_main",
         "//xls/common/fuzzing:fuzztest",
