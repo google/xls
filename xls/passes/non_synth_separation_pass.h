@@ -77,7 +77,7 @@ namespace xls {
 //
 // 3. **Gate-to-Select Conversion in the Non-Synthesizable Function**: Any
 //    `gate(cond, data)` operations inside `non_synth_<name>` are replaced with
-//    `sel(cond, cases=[data], default=0)` (`ReplaceGatesWithSelectsVisitor`).
+//    `sel(cond, cases=[0, data])` (`ReplaceGatesWithSelectsVisitor`).
 //    Because `gate` nodes are special power-optimization nodes that DCE does
 //    not remove, converting them to `sel` prevents unnecessary gate duplication
 //    and allows unused logic in the non-synthesizable function to be optimized

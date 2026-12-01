@@ -99,9 +99,10 @@ class ReplaceGatesWithSelectsVisitor : public DfsVisitorWithDefault {
         Node * zero_literal,
         f_->MakeNode<Literal>(gate->loc(), ZeroOfType(gate->GetType())));
     XLS_RETURN_IF_ERROR(
-        gate->ReplaceUsesWithNew<Select>(gate->condition(),
-                                         std::vector<Node*>({gate->data()}),
-                                         zero_literal)
+        gate->ReplaceUsesWithNew<Select>(
+                gate->condition(),
+                /*cases=*/std::vector<Node*>({zero_literal, gate->data()}),
+                /*default_value=*/std::nullopt)
             .status());
     XLS_RETURN_IF_ERROR(f_->RemoveNode(gate));
     return absl::OkStatus();
