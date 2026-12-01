@@ -24,7 +24,10 @@
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "absl/container/btree_map.h"
+#include "absl/status/status.h"
+#include "xls/common/logging/scoped_vlog_level.h"
 #include "xls/common/status/matchers.h"
+#include "xls/data_structures/binary_decision_diagram.h"
 #include "xls/data_structures/leaf_type_tree.h"
 #include "xls/ir/bits.h"
 #include "xls/ir/format_preference.h"
@@ -38,7 +41,9 @@
 #include "xls/ir/nodes.h"
 #include "xls/ir/op.h"
 #include "xls/ir/package.h"
+#include "xls/ir/proc.h"
 #include "xls/ir/ternary.h"
+#include "xls/ir/value.h"
 #include "xls/passes/predicate_state.h"
 #include "xls/passes/query_engine.h"
 #include "xls/solvers/prover_matchers.h"
@@ -732,5 +737,204 @@ TEST_F(BddQueryEngineTest, SpecializeGivenZeroBitTernary) {
   EXPECT_EQ(specialized->KnownValueAsBits(x.node()), std::nullopt);
 }
 
+TEST_F(BddQueryEngineTest, NodeDeletionAndReattachPruneVariableMaps) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(4));
+  BValue y = fb.Param("y", p->GetBitsType(4));
+  // UMul is not evaluated by BDD and allocates node_variables_.
+  BValue unused_mul = fb.UMul(x, y, 4);
+  // With complexity_limit=2, the upper bit of Add saturates and allocates
+  // bit_variables_ via GetVariableFor().
+  BValue sat_add = fb.Add(x, y);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(x));
+
+  BddQueryEngine query_engine(/*complexity_limit=*/2);
+  XLS_ASSERT_OK(query_engine.Populate(f).status());
+
+  std::optional<BddNodeIndex> mul_bit0 =
+      query_engine.GetBddNode(TreeBitLocation(unused_mul.node(), 0));
+  std::optional<BddNodeIndex> sat_bit3 =
+      query_engine.GetBddNode(TreeBitLocation(sat_add.node(), 3));
+  std::optional<BddNodeIndex> x_bit0 =
+      query_engine.GetBddNode(TreeBitLocation(x.node(), 0));
+  ASSERT_TRUE(mul_bit0.has_value());
+  ASSERT_TRUE(sat_bit3.has_value());
+  ASSERT_TRUE(x_bit0.has_value());
+
+  EXPECT_THAT(query_engine.GetTreeBitLocation(*mul_bit0),
+              testing::Optional(TreeBitLocation(unused_mul.node(), 0)));
+  EXPECT_THAT(query_engine.GetTreeBitLocation(*sat_bit3),
+              testing::Optional(TreeBitLocation(sat_add.node(), 3)));
+  EXPECT_THAT(query_engine.GetTreeBitLocation(*x_bit0),
+              testing::Optional(TreeBitLocation(x.node(), 0)));
+
+  XLS_ASSERT_OK(f->RemoveNode(unused_mul.node()));
+  XLS_ASSERT_OK(f->RemoveNode(sat_add.node()));
+  EXPECT_EQ(query_engine.GetTreeBitLocation(*mul_bit0), std::nullopt);
+  EXPECT_EQ(query_engine.GetTreeBitLocation(*sat_bit3), std::nullopt);
+
+  FunctionBuilder fb2("other", p.get());
+  BValue z = fb2.Param("z", p->GetBitsType(4));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f2, fb2.BuildWithReturnValue(z));
+  XLS_ASSERT_OK(query_engine.Populate(f2).status());
+  EXPECT_EQ(query_engine.GetTreeBitLocation(*x_bit0), std::nullopt);
+}
+
+TEST_F(BddQueryEngineTest, GarbageCollectReclaimsVariablesOfDeletedNodes) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(1));
+  BValue dead_seed = fb.Param("dead_seed", p->GetBitsType(4));
+  BValue dead_mul = fb.UMul(dead_seed, dead_seed, 32);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(x));
+
+  BddQueryEngine query_engine(BddQueryEngine::kDefaultComplexityLimit);
+  XLS_ASSERT_OK(query_engine.Populate(f).status());
+
+  ASSERT_TRUE(
+      query_engine.GetBddNode(TreeBitLocation(x.node(), 0)).has_value());
+  ASSERT_TRUE(
+      query_engine.GetBddNode(TreeBitLocation(dead_mul.node(), 0)).has_value());
+  const int64_t size_before_delete = query_engine.bdd().size();
+  ASSERT_GE(size_before_delete, 32);
+
+  // Removing dead_mul must prune its entries from variable maps so GC can
+  // collect its 32 BDD variables instead of pinning them as roots forever.
+  XLS_ASSERT_OK(f->RemoveNode(dead_mul.node()));
+  XLS_ASSERT_OK(query_engine.ForcePerformGarbageCollection());
+  EXPECT_LT(query_engine.bdd().size(), size_before_delete);
+}
+
+TEST_F(BddQueryEngineTest, FunctionBaseDeletionPrunesMapsAndAllowsDetachedGc) {
+  ScopedSetVlogLevel vlog("bdd_query_engine", 1);
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(4));
+  BValue mul = fb.UMul(x, x, 32);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(mul));
+
+  BddQueryEngine query_engine(BddQueryEngine::kDefaultComplexityLimit);
+  XLS_ASSERT_OK(query_engine.Populate(f).status());
+
+  std::optional<BddNodeIndex> x_bit0 =
+      query_engine.GetBddNode(TreeBitLocation(x.node(), 0));
+  std::optional<BddNodeIndex> mul_bit0 =
+      query_engine.GetBddNode(TreeBitLocation(mul.node(), 0));
+  ASSERT_TRUE(x_bit0.has_value());
+  ASSERT_TRUE(mul_bit0.has_value());
+  EXPECT_THAT(query_engine.GetTreeBitLocation(*x_bit0),
+              testing::Optional(TreeBitLocation(x.node(), 0)));
+  EXPECT_THAT(query_engine.GetTreeBitLocation(*mul_bit0),
+              testing::Optional(TreeBitLocation(mul.node(), 0)));
+  const int64_t size_before_delete = query_engine.bdd().size();
+  ASSERT_GE(size_before_delete, 32);
+
+  // Deleting the bound FunctionBase must clear variable maps and allow GC to
+  // run safely while detached (even with VLOG(1) enabled).
+  XLS_ASSERT_OK(p->RemoveFunction(f));
+  EXPECT_EQ(query_engine.GetTreeBitLocation(*x_bit0), std::nullopt);
+  EXPECT_EQ(query_engine.GetTreeBitLocation(*mul_bit0), std::nullopt);
+  XLS_ASSERT_OK(query_engine.MaybePerformGarbageCollection());
+  XLS_ASSERT_OK(query_engine.ForcePerformGarbageCollection());
+  EXPECT_LT(query_engine.bdd().size(), size_before_delete);
+}
+
+TEST_F(BddQueryEngineTest, GarbageCollectReclaimsSaturatedBitVariables) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(4));
+  BValue y = fb.Param("y", p->GetBitsType(4));
+  BValue live_add = fb.Add(x, y);
+  // Reuse the 8 parameter bits across a 64-bit Add so almost all BDD nodes are
+  // saturated bit_variables_ belonging to dead_add.
+  std::vector<BValue> x_reps(16, x);
+  std::vector<BValue> y_reps(16, y);
+  BValue x64 = fb.Concat(x_reps);
+  BValue y64 = fb.Concat(y_reps);
+  BValue dead_add = fb.Add(x64, y64);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(live_add));
+
+  BddQueryEngine query_engine(/*complexity_limit=*/2);
+  XLS_ASSERT_OK(query_engine.Populate(f).status());
+
+  std::optional<BddNodeIndex> live_sat_bit =
+      query_engine.GetBddNode(TreeBitLocation(live_add.node(), 3));
+  ASSERT_TRUE(live_sat_bit.has_value());
+  EXPECT_THAT(query_engine.GetTreeBitLocation(*live_sat_bit),
+              testing::Optional(TreeBitLocation(live_add.node(), 3)));
+
+  std::optional<BddNodeIndex> dead_sat_bit;
+  for (int64_t i = 0; i < 64; ++i) {
+    dead_sat_bit = query_engine.GetBddNode(TreeBitLocation(dead_add.node(), i));
+    ASSERT_TRUE(dead_sat_bit.has_value());
+  }
+  EXPECT_THAT(query_engine.GetTreeBitLocation(*dead_sat_bit),
+              testing::Optional(TreeBitLocation(dead_add.node(), 63)));
+  const int64_t size_before_delete = query_engine.bdd().size();
+  ASSERT_GE(size_before_delete, 60);
+
+  // Removing dead_add must prune its saturated bit_variables_ so GC reclaims
+  // them while keeping live_add's saturated bit_variables_ rooted.
+  XLS_ASSERT_OK(f->RemoveNode(dead_add.node()));
+  EXPECT_EQ(query_engine.GetTreeBitLocation(*dead_sat_bit), std::nullopt);
+  XLS_ASSERT_OK(query_engine.ForcePerformGarbageCollection());
+  EXPECT_LT(query_engine.bdd().size(), size_before_delete);
+  EXPECT_EQ(query_engine.GetBddNode(TreeBitLocation(live_add.node(), 3)),
+            live_sat_bit);
+  EXPECT_THAT(query_engine.GetTreeBitLocation(*live_sat_bit),
+              testing::Optional(TreeBitLocation(live_add.node(), 3)));
+}
+
+class CountingBddQueryEngine : public BddQueryEngine {
+ public:
+  using BddQueryEngine::BddQueryEngine;
+
+  int64_t gc_count() const { return gc_count_; }
+
+ protected:
+  absl::Status PerformGarbageCollection() override {
+    ++gc_count_;
+    return BddQueryEngine::PerformGarbageCollection();
+  }
+
+ private:
+  int64_t gc_count_ = 0;
+};
+
+TEST_F(BddQueryEngineTest, SkipsGcOnUncachedDeletionsAndOperandRemovals) {
+  auto p = CreatePackage();
+  ProcBuilder pb(TestName(), p.get());
+  BValue st = pb.StateRead(pb.StateElement("st", Value(UBits(0, 4))));
+  BValue pred = pb.Literal(UBits(1, 1));
+  BValue next_val = pb.Add(st, st);
+  BValue next = pb.Next(st, next_val, pred);
+  BValue uncached_dead = pb.Add(st, pb.Literal(UBits(1, 4)));
+  BValue cached_dead = pb.Add(st, pb.Literal(UBits(2, 4)));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+
+  CountingBddQueryEngine query_engine(BddQueryEngine::kDefaultComplexityLimit);
+  XLS_ASSERT_OK(query_engine.Populate(proc).status());
+
+  // No queries have occurred yet: deleting an uncached node or removing an
+  // optional operand cannot orphan any query-engine state.
+  XLS_ASSERT_OK(proc->RemoveNode(uncached_dead.node()));
+  XLS_ASSERT_OK(query_engine.MaybePerformGarbageCollection());
+  EXPECT_EQ(query_engine.gc_count(), 0);
+
+  XLS_ASSERT_OK(next.node()->As<Next>()->RemovePredicate());
+  XLS_ASSERT_OK(query_engine.MaybePerformGarbageCollection());
+  EXPECT_EQ(query_engine.gc_count(), 0);
+
+  // Caching a node and then deleting it must still mark GC needed.
+  ASSERT_TRUE(query_engine.GetBddNode(TreeBitLocation(cached_dead.node(), 0))
+                  .has_value());
+  XLS_ASSERT_OK(query_engine.MaybePerformGarbageCollection());
+  EXPECT_EQ(query_engine.gc_count(), 1);
+
+  XLS_ASSERT_OK(proc->RemoveNode(cached_dead.node()));
+  XLS_ASSERT_OK(query_engine.MaybePerformGarbageCollection());
+  EXPECT_EQ(query_engine.gc_count(), 2);
+}
 }  // namespace
 }  // namespace xls

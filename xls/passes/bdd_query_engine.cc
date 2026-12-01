@@ -21,6 +21,7 @@
 #include <iterator>
 #include <memory>
 #include <optional>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -1378,37 +1379,86 @@ bool BddQueryEngine::IsFullyKnown(
   return true;
 }
 
+void BddQueryEngine::EraseFromBddToBitLocs(const BddTree& tree) const {
+  for (const BddVector& bdd_vec : tree.elements()) {
+    for (const SaturatingBddNodeIndex& bdd_node : bdd_vec) {
+      if (const BddNodeIndex* idx = std::get_if<BddNodeIndex>(&bdd_node)) {
+        bdd_to_bit_locs_.erase(*idx);
+      }
+    }
+  }
+}
+
+bool BddQueryEngine::EraseBitVariablesFor(NodeRef node) const {
+  if (bit_variables_.empty()) {
+    return false;
+  }
+  if (auto bit_it = bit_variables_.find(node); bit_it != bit_variables_.end()) {
+    for (const auto& [_, bdd_node] : bit_it->second) {
+      bdd_to_bit_locs_.erase(bdd_node);
+    }
+    bit_variables_.erase(bit_it);
+    return true;
+  }
+  return false;
+}
+
+bool BddQueryEngine::OnNodeDeleted(Node* node) {
+  bool pruned = false;
+  const NodeRef node_ref(node);
+  if (auto it = node_variables_.find(node_ref); it != node_variables_.end()) {
+    EraseFromBddToBitLocs(*it->second);
+    node_variables_.erase(it);
+    pruned = true;
+  }
+  if (EraseBitVariablesFor(node_ref)) {
+    pruned = true;
+  }
+  return pruned;
+}
+
+void BddQueryEngine::OnFunctionBaseChanged() {
+  node_variables_.clear();
+  bit_variables_.clear();
+  bdd_to_bit_locs_.clear();
+  MarkGcNeeded();
+}
+
 BddNodeIndex BddQueryEngine::GetVariableFor(TreeBitLocation location) const {
   if (auto it = node_variables_.find(location.node_ref());
       it != node_variables_.end()) {
     if (it->second->type() == location.node()->GetType()) {
       return std::get<BddNodeIndex>(
           it->second->Get(location.tree_index()).at(location.bit_index()));
-    } else {
-      node_variables_.erase(it);
-      leaf_type_tree::ForEach(
-          it->second->AsView(), [&](const BddVector& bdd_vec) {
-            for (const auto& [bit_index, bdd_node] : iter::enumerate(bdd_vec)) {
-              bdd_to_bit_locs_.erase(ToBddNode(bdd_node));
-            }
-          });
     }
+    EraseFromBddToBitLocs(*it->second);
+    node_variables_.erase(it);
+    EraseBitVariablesFor(location.node_ref());
   }
-  if (auto it = bit_variables_.find(location); it != bit_variables_.end()) {
+  auto& node_bit_vars = bit_variables_[location.node_ref()];
+  auto [it, inserted] = node_bit_vars.try_emplace(location);
+  if (!inserted) {
     return it->second;
   }
   BddNodeIndex result = bdd_->NewVariable();
-  CHECK(bit_variables_.emplace(location, result).second);
+  it->second = result;
   CHECK(bdd_to_bit_locs_.emplace(result, location).second);
   return result;
 }
+
 BddTreeView BddQueryEngine::GetVariablesFor(NodeRef node) const {
-  if (auto it = node_variables_.find(node);
-      it != node_variables_.end() && it->second->type() == node->GetType()) {
-    // If a node has changed type (which can happen!), we need a new set of
-    // variables for it.
-    return it->second->AsView();
+  auto [it, inserted] = node_variables_.try_emplace(node);
+  if (!inserted) {
+    if (it->second->type() == node->GetType()) {
+      return it->second->AsView();
+    }
+    // If a node has changed type, remove stale reverse mappings before
+    // creating a new set of variables for it.
+    EraseFromBddToBitLocs(*it->second);
   }
+  // Clear any stale per-bit variables (e.g. if this node previously had
+  // saturated bits before being evaluated as unknown).
+  EraseBitVariablesFor(node);
   absl::StatusOr<BddTree> result =
       CreateUnknownOfType(node->GetType(), bdd_.get());
   CHECK_OK(result.status());
@@ -1423,9 +1473,8 @@ BddTreeView BddQueryEngine::GetVariablesFor(NodeRef node) const {
         }
         return absl::OkStatus();
       }));
-  return node_variables_
-      .insert_or_assign(node, std::make_unique<BddTree>(*std::move(result)))
-      .first->second->AsView();
+  it->second = std::make_unique<BddTree>(*std::move(result));
+  return it->second->AsView();
 }
 
 std::optional<TreeBitLocation> BddQueryEngine::GetTreeBitLocation(
@@ -1437,8 +1486,11 @@ std::optional<TreeBitLocation> BddQueryEngine::GetTreeBitLocation(
 }
 
 absl::Status BddQueryEngine::PerformGarbageCollection() {
-  VLOG(1) << "Performing garbage collection on bdd for "
-          << info().bound_function()->name();
+  const std::string_view bound_name =
+      info().bound_function() != nullptr
+          ? std::string_view(info().bound_function()->name())
+          : std::string_view("<detached>");
+  VLOG(1) << "Performing garbage collection on bdd for " << bound_name;
   if (bdd_->size() * 0.5 < bdd_->last_gc_node_size()) {
     VLOG(1) << "Skipping GC since not enough new nodes are present.";
     return absl::OkStatus();
@@ -1466,10 +1518,12 @@ absl::Status BddQueryEngine::PerformGarbageCollection() {
       }
     }
   }
-  for (const auto& [_, bit] : bit_variables_) {
-    if (!seen_nodes.Get(bit.value())) {
-      seen_nodes.Set(bit.value());
-      bdd_roots.push_back(bit);
+  for (const auto& [_, loc_map] : bit_variables_) {
+    for (const auto& [_, bit] : loc_map) {
+      if (!seen_nodes.Get(bit.value())) {
+        seen_nodes.Set(bit.value());
+        bdd_roots.push_back(bit);
+      }
     }
   }
   for (const auto& [b, _] : bdd_to_bit_locs_) {
@@ -1494,9 +1548,9 @@ absl::Status BddQueryEngine::PerformGarbageCollection() {
       }
     }
   }
-  XLS_ASSIGN_OR_RETURN(auto dead, bdd_->GarbageCollect(bdd_roots),
-                       _ << "Failed to GC on bdd-query-engine for '"
-                         << info().bound_function()->name() << "'");
+  XLS_ASSIGN_OR_RETURN(
+      auto dead, bdd_->GarbageCollect(bdd_roots),
+      _ << "Failed to GC on bdd-query-engine for '" << bound_name << "'");
   return absl::OkStatus();
 }
 

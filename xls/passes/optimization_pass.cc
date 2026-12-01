@@ -195,6 +195,17 @@ absl::Status OptimizationContext::CollectGarbage() {
   return absl::OkStatus();
 }
 
+absl::Status OptimizationContext::CollectGarbage(FunctionBase* f) {
+  auto it = shared_query_engines_.find(f);
+  if (it == shared_query_engines_.end()) {
+    return absl::OkStatus();
+  }
+  for (auto& [_, qe] : it->second) {
+    XLS_RETURN_IF_ERROR(qe.CollectGarbage());
+  }
+  return absl::OkStatus();
+}
+
 absl::StatusOr<const std::vector<Node*>&>
 OptimizationContext::ReverseTopoSortReference(FunctionBase* f) {
   auto it = reverse_topo_sort_.find(f);
