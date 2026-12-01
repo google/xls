@@ -961,6 +961,313 @@ TEST_F(ChannelToPortIoLoweringPassTest,
               m::Literal(3))));
 }
 
+TEST_F(ChannelToPortIoLoweringPassTest,
+       MultiStageSingleSendPerStageSkipsOneShotOnFinalStage) {
+  auto p = std::make_unique<Package>("test");
+  ScheduledProcBuilder pb(NewStyleProc(), "test_main", p.get());
+  BSendChannel out0 = pb.AddOutputChannel("out0", p->GetBitsType(32));
+  BSendChannel out1 = pb.AddOutputChannel("out1", p->GetBitsType(32));
+
+  BValue tkn = pb.Literal(Value::Token());
+  BValue s0 = pb.Send(out0, tkn, pb.Literal(Value(UBits(10, 32))));
+  pb.EndStage();
+  pb.Send(out1, s0, pb.Literal(Value(UBits(20, 32))));
+  XLS_ASSERT_OK(pb.Build());
+
+  EXPECT_THAT(Run(p.get()), IsOkAndHolds(true));
+  XLS_ASSERT_OK_AND_ASSIGN(Block * block, p->GetBlock("test_main"));
+
+  // Stage 0 send needs one-shot logic because stage 1 can stall on out1_rdy,
+  // while stage 1 send is alone in the final stage and needs no one-shot flop.
+  EXPECT_THAT(block->nodes(),
+              Contains(m::RegisterRead(HasSubstr("out0_already_done_reg"))));
+  EXPECT_THAT(
+      block->nodes(),
+      Not(Contains(m::RegisterRead(HasSubstr("out1_already_done_reg")))));
+}
+
+TEST_F(ChannelToPortIoLoweringPassTest,
+       SameStageMutuallyExclusiveStreamingSendsSkipOneShot) {
+  auto p = std::make_unique<Package>("test");
+  ScheduledProcBuilder pb(NewStyleProc(), "test_main", p.get());
+  BReceiveChannel sel_in = pb.AddInputChannel("sel_in", p->GetBitsType(1));
+  BSendChannel out0 = pb.AddOutputChannel("out0", p->GetBitsType(32));
+  BSendChannel out1 = pb.AddOutputChannel("out1", p->GetBitsType(32));
+
+  BValue tkn = pb.Literal(Value::Token());
+  BValue recv = pb.Receive(sel_in, tkn);
+  BValue sel = pb.TupleIndex(recv, 1);
+  BValue s0 = pb.SendIf(out0, pb.TupleIndex(recv, 0), sel,
+                        pb.Literal(Value(UBits(10, 32))));
+  pb.SendIf(out1, s0, pb.Not(sel), pb.Literal(Value(UBits(20, 32))));
+  XLS_ASSERT_OK(pb.Build());
+
+  EXPECT_THAT(Run(p.get()), IsOkAndHolds(true));
+  XLS_ASSERT_OK_AND_ASSIGN(Block * block, p->GetBlock("test_main"));
+  EXPECT_THAT(block->nodes(),
+              Not(Contains(m::RegisterRead(HasSubstr("already_done")))));
+}
+
+TEST_F(ChannelToPortIoLoweringPassTest,
+       SameStageNonExclusiveStreamingSendsAddOneShot) {
+  auto p = std::make_unique<Package>("test");
+  ScheduledProcBuilder pb(NewStyleProc(), "test_main", p.get());
+  BReceiveChannel pred_in = pb.AddInputChannel("pred_in", p->GetBitsType(2));
+  BSendChannel out0 = pb.AddOutputChannel("out0", p->GetBitsType(32));
+  BSendChannel out1 = pb.AddOutputChannel("out1", p->GetBitsType(32));
+
+  BValue tkn = pb.Literal(Value::Token());
+  BValue recv = pb.Receive(pred_in, tkn);
+  BValue preds = pb.TupleIndex(recv, 1);
+  BValue s0 = pb.SendIf(out0, pb.TupleIndex(recv, 0), pb.BitSlice(preds, 0, 1),
+                        pb.Literal(Value(UBits(10, 32))));
+  pb.SendIf(out1, s0, pb.BitSlice(preds, 1, 1),
+            pb.Literal(Value(UBits(20, 32))));
+  XLS_ASSERT_OK(pb.Build());
+
+  EXPECT_THAT(Run(p.get()), IsOkAndHolds(true));
+  XLS_ASSERT_OK_AND_ASSIGN(Block * block, p->GetBlock("test_main"));
+  EXPECT_THAT(block->nodes(),
+              Contains(m::RegisterRead(HasSubstr("out0_already_done"))));
+  EXPECT_THAT(block->nodes(),
+              Contains(m::RegisterRead(HasSubstr("out1_already_done"))));
+}
+
+TEST_F(ChannelToPortIoLoweringPassTest,
+       SameChannelMultipleSendsInStageSkipOneShot) {
+  auto p = std::make_unique<Package>("test");
+  ScheduledProcBuilder pb(NewStyleProc(), "test_main", p.get());
+  BReceiveChannel sel_in = pb.AddInputChannel("sel_in", p->GetBitsType(1));
+  BSendChannel out = pb.AddOutputChannel("out", p->GetBitsType(32));
+
+  BValue tkn = pb.Literal(Value::Token());
+  BValue recv = pb.Receive(sel_in, tkn);
+  BValue sel = pb.TupleIndex(recv, 1);
+  BValue s0 = pb.SendIf(out, pb.TupleIndex(recv, 0), sel,
+                        pb.Literal(Value(UBits(10, 32))));
+  pb.SendIf(out, s0, pb.Not(sel), pb.Literal(Value(UBits(20, 32))));
+  XLS_ASSERT_OK(pb.Build());
+
+  EXPECT_THAT(Run(p.get()), IsOkAndHolds(true));
+  XLS_ASSERT_OK_AND_ASSIGN(Block * block, p->GetBlock("test_main"));
+  EXPECT_THAT(block->nodes(),
+              Not(Contains(m::RegisterRead(HasSubstr("already_done")))));
+}
+
+TEST_F(ChannelToPortIoLoweringPassTest,
+       ReadyValidAndValidDataCoSendOnlyAddsOneShotOnValidDataChannel) {
+  auto p = std::make_unique<Package>("test");
+  ScheduledProcBuilder pb(NewStyleProc(), "test_main", p.get());
+  BSendChannel rv_out = pb.AddOutputChannel("rv_out", p->GetBitsType(32));
+  BSendChannel vd_out = pb.AddOutputChannel("vd_out", p->GetBitsType(32));
+  vd_out.channel_interface()->SetFlowControl(FlowControl::kValidData);
+
+  BValue tkn = pb.Literal(Value::Token());
+  BValue s0 = pb.Send(rv_out, tkn, pb.Literal(Value(UBits(10, 32))));
+  pb.Send(vd_out, s0, pb.Literal(Value(UBits(20, 32))));
+  XLS_ASSERT_OK(pb.Build());
+
+  EXPECT_THAT(Run(p.get()), IsOkAndHolds(true));
+  XLS_ASSERT_OK_AND_ASSIGN(Block * block, p->GetBlock("test_main"));
+  // vd_out has no ready signal so it cannot stall rv_out, whereas rv_out can
+  // stall the stage after vd_out has already pulsed valid.
+  EXPECT_THAT(block->nodes(),
+              Not(Contains(m::RegisterRead(HasSubstr("rv_out_already_done")))));
+  EXPECT_THAT(block->nodes(),
+              Contains(m::RegisterRead(HasSubstr("vd_out_already_done"))));
+}
+
+TEST_F(ChannelToPortIoLoweringPassTest,
+       AsymmetricMutexSubsetOnlyAddsOneShotToCoFiringChannels) {
+  // Three ready/valid channels A, B, C in one stage where A -> !B && A -> !C,
+  // while B and C can co-fire: A fires solo and needs no one-shot logic, while
+  // B and C both need one-shot logic.
+  auto p = std::make_unique<Package>("test");
+  ScheduledProcBuilder pb(NewStyleProc(), "test_main", p.get());
+  BReceiveChannel sel_in = pb.AddInputChannel("sel_in", p->GetBitsType(2));
+  BSendChannel out_a = pb.AddOutputChannel("out_a", p->GetBitsType(32));
+  BSendChannel out_b = pb.AddOutputChannel("out_b", p->GetBitsType(32));
+  BSendChannel out_c = pb.AddOutputChannel("out_c", p->GetBitsType(32));
+
+  BValue tkn = pb.Literal(Value::Token());
+  BValue recv = pb.Receive(sel_in, tkn);
+  BValue sel = pb.TupleIndex(recv, 1);
+  BValue pred_a = pb.Eq(sel, pb.Literal(Value(UBits(0, 2))));
+  BValue pred_b = pb.Ne(sel, pb.Literal(Value(UBits(0, 2))));
+  BValue pred_c = pb.Eq(sel, pb.Literal(Value(UBits(1, 2))));
+
+  BValue s0 = pb.SendIf(out_a, pb.TupleIndex(recv, 0), pred_a,
+                        pb.Literal(Value(UBits(10, 32))));
+  BValue s1 = pb.SendIf(out_b, s0, pred_b, pb.Literal(Value(UBits(20, 32))));
+  pb.SendIf(out_c, s1, pred_c, pb.Literal(Value(UBits(30, 32))));
+  XLS_ASSERT_OK(pb.Build());
+
+  EXPECT_THAT(Run(p.get()), IsOkAndHolds(true));
+  XLS_ASSERT_OK_AND_ASSIGN(Block * block, p->GetBlock("test_main"));
+  EXPECT_THAT(block->nodes(),
+              Not(Contains(m::RegisterRead(HasSubstr("out_a_already_done")))));
+  EXPECT_THAT(block->nodes(),
+              Contains(m::RegisterRead(HasSubstr("out_b_already_done"))));
+  EXPECT_THAT(block->nodes(),
+              Contains(m::RegisterRead(HasSubstr("out_c_already_done"))));
+}
+
+TEST_F(ChannelToPortIoLoweringPassTest,
+       IndependentValidOnlyCoFireSubsetSkipsOneShotOnSoloReadyValidChannels) {
+  // Subset {rv_a (ready/valid), vd_b (valid-only)} co-fires when sel == 1, and
+  // rv_c (ready/valid) fires when sel == 0: rv_a never co-fires with any other
+  // stallable channel (vd_b cannot stall, rv_c is mutually exclusive), so only
+  // vd_b needs one-shot logic.
+  auto p = std::make_unique<Package>("test");
+  ScheduledProcBuilder pb(NewStyleProc(), "test_main", p.get());
+  BReceiveChannel sel_in = pb.AddInputChannel("sel_in", p->GetBitsType(1));
+  BSendChannel rv_a = pb.AddOutputChannel("rv_a", p->GetBitsType(32));
+  BSendChannel vd_b = pb.AddOutputChannel("vd_b", p->GetBitsType(32));
+  vd_b.channel_interface()->SetFlowControl(FlowControl::kValidData);
+  BSendChannel rv_c = pb.AddOutputChannel("rv_c", p->GetBitsType(32));
+
+  BValue tkn = pb.Literal(Value::Token());
+  BValue recv = pb.Receive(sel_in, tkn);
+  BValue sel = pb.TupleIndex(recv, 1);
+
+  BValue s0 = pb.SendIf(rv_a, pb.TupleIndex(recv, 0), sel,
+                        pb.Literal(Value(UBits(10, 32))));
+  BValue s1 = pb.SendIf(vd_b, s0, sel, pb.Literal(Value(UBits(20, 32))));
+  pb.SendIf(rv_c, s1, pb.Not(sel), pb.Literal(Value(UBits(30, 32))));
+  XLS_ASSERT_OK(pb.Build());
+
+  EXPECT_THAT(Run(p.get()), IsOkAndHolds(true));
+  XLS_ASSERT_OK_AND_ASSIGN(Block * block, p->GetBlock("test_main"));
+  EXPECT_THAT(block->nodes(),
+              Not(Contains(m::RegisterRead(HasSubstr("rv_a_already_done")))));
+  EXPECT_THAT(block->nodes(),
+              Contains(m::RegisterRead(HasSubstr("vd_b_already_done"))));
+  EXPECT_THAT(block->nodes(),
+              Not(Contains(m::RegisterRead(HasSubstr("rv_c_already_done")))));
+}
+
+TEST_F(ChannelToPortIoLoweringPassTest,
+       LiteralAlwaysFalsePredicatedSendSkipsOneShotWithUnpredicatedSend) {
+  // Literal always-false SendIf alongside an unpredicated Send: neither channel
+  // can stall while the other completes, so neither needs one-shot logic.
+  auto p = std::make_unique<Package>("test");
+  ScheduledProcBuilder pb(NewStyleProc(), "test_main", p.get());
+  BSendChannel out_a = pb.AddOutputChannel("out_a", p->GetBitsType(32));
+  BSendChannel out_b = pb.AddOutputChannel("out_b", p->GetBitsType(32));
+
+  BValue tkn = pb.Literal(Value::Token());
+  BValue s0 = pb.Send(out_a, tkn, pb.Literal(Value(UBits(10, 32))));
+  pb.SendIf(out_b, s0, pb.Literal(Value(UBits(0, 1))),
+            pb.Literal(Value(UBits(20, 32))));
+  XLS_ASSERT_OK(pb.Build());
+
+  EXPECT_THAT(Run(p.get()), IsOkAndHolds(true));
+  XLS_ASSERT_OK_AND_ASSIGN(Block * block, p->GetBlock("test_main"));
+  EXPECT_THAT(block->nodes(),
+              Not(Contains(m::RegisterRead(HasSubstr("already_done")))));
+}
+
+TEST_F(ChannelToPortIoLoweringPassTest,
+       BddProvenAlwaysFalsePredicatedSendSkipsOneShotWithUnpredicatedSend) {
+  // Non-literal BDD-proven always-false predicate (`sel && !sel`) alongside an
+  // unpredicated Send: neither channel needs one-shot logic.
+  auto p = std::make_unique<Package>("test");
+  ScheduledProcBuilder pb(NewStyleProc(), "test_main", p.get());
+  BReceiveChannel sel_in = pb.AddInputChannel("sel_in", p->GetBitsType(1));
+  BSendChannel out_a = pb.AddOutputChannel("out_a", p->GetBitsType(32));
+  BSendChannel out_b = pb.AddOutputChannel("out_b", p->GetBitsType(32));
+
+  BValue tkn = pb.Literal(Value::Token());
+  BValue recv = pb.Receive(sel_in, tkn);
+  BValue sel = pb.TupleIndex(recv, 1);
+  BValue always_false = pb.And(sel, pb.Not(sel));
+  BValue s0 =
+      pb.Send(out_a, pb.TupleIndex(recv, 0), pb.Literal(Value(UBits(10, 32))));
+  pb.SendIf(out_b, s0, always_false, pb.Literal(Value(UBits(20, 32))));
+  XLS_ASSERT_OK(pb.Build());
+
+  EXPECT_THAT(Run(p.get()), IsOkAndHolds(true));
+  XLS_ASSERT_OK_AND_ASSIGN(Block * block, p->GetBlock("test_main"));
+  EXPECT_THAT(block->nodes(),
+              Not(Contains(m::RegisterRead(HasSubstr("already_done")))));
+}
+
+TEST_F(ChannelToPortIoLoweringPassTest,
+       SatisfiablePredicatedSendTriggersOneShotWithUnpredicatedSend) {
+  // Positive control: satisfiable predicated SendIf alongside an unpredicated
+  // Send can co-fire when `sel == 1`, so both channels need one-shot logic.
+  auto p = std::make_unique<Package>("test");
+  ScheduledProcBuilder pb(NewStyleProc(), "test_main", p.get());
+  BReceiveChannel sel_in = pb.AddInputChannel("sel_in", p->GetBitsType(1));
+  BSendChannel out_a = pb.AddOutputChannel("out_a", p->GetBitsType(32));
+  BSendChannel out_b = pb.AddOutputChannel("out_b", p->GetBitsType(32));
+
+  BValue tkn = pb.Literal(Value::Token());
+  BValue recv = pb.Receive(sel_in, tkn);
+  BValue sel = pb.TupleIndex(recv, 1);
+  BValue s0 =
+      pb.Send(out_a, pb.TupleIndex(recv, 0), pb.Literal(Value(UBits(10, 32))));
+  pb.SendIf(out_b, s0, sel, pb.Literal(Value(UBits(20, 32))));
+  XLS_ASSERT_OK(pb.Build());
+
+  EXPECT_THAT(Run(p.get()), IsOkAndHolds(true));
+  XLS_ASSERT_OK_AND_ASSIGN(Block * block, p->GetBlock("test_main"));
+  EXPECT_THAT(block->nodes(),
+              Contains(m::RegisterRead(HasSubstr("out_a_already_done"))));
+  EXPECT_THAT(block->nodes(),
+              Contains(m::RegisterRead(HasSubstr("out_b_already_done"))));
+}
+
+TEST_F(ChannelToPortIoLoweringPassTest,
+       ValidlessStreamingOutputSkipsOneShotWithStallableCoSend) {
+  auto p = std::make_unique<Package>("test");
+  ScheduledProcBuilder pb(NewStyleProc(), "test_main", p.get());
+  BSendChannel rv_out = pb.AddOutputChannel("rv_out", p->GetBitsType(32));
+  BSendChannel no_fc_out = pb.AddOutputChannel(
+      "no_fc_out", p->GetBitsType(32), ChannelKind::kStreaming, std::nullopt,
+      FlowControl::kNone);
+
+  BValue tkn = pb.Literal(Value::Token());
+  BValue s0 = pb.Send(rv_out, tkn, pb.Literal(Value(UBits(10, 32))));
+  pb.Send(no_fc_out, s0, pb.Literal(Value(UBits(20, 32))));
+  XLS_ASSERT_OK(pb.Build());
+
+  PassResults results;
+  BlockConversionContext context;
+  BlockConversionPassOptions options;
+  options.codegen_options.clock_name("clk");
+  options.codegen_options.reset("rst", /*asynchronous=*/false,
+                                /*active_low=*/false,
+                                /*reset_data_path=*/false);
+  XLS_ASSERT_OK(ScheduledBlockConversionPass()
+                    .Run(p.get(), options, &results, context)
+                    .status());
+
+  XLS_ASSERT_OK_AND_ASSIGN(Block * block, p->GetBlock("test_main"));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Node * placeholder_data,
+      block->MakeNode<xls::Literal>(SourceInfo(), Value(UBits(0, 32))));
+  XLS_ASSERT_OK_AND_ASSIGN(OutputPort * data_port,
+                           block->AddOutputPort("no_fc_out", placeholder_data));
+  XLS_ASSERT_OK(block->AddChannelPortMetadata(ChannelPortMetadata{
+      .channel_name = "no_fc_out",
+      .type = p->GetBitsType(32),
+      .direction = ChannelDirection::kSend,
+      .channel_kind = ChannelKind::kStreaming,
+      .flop_kind = FlopKind::kNone,
+      .data_port = data_port->GetName(),
+      .valid_port = std::nullopt,
+      .ready_port = std::nullopt,
+  }));
+
+  ASSERT_THAT(
+      ChannelToPortIoLoweringPass().Run(p.get(), options, &results, context),
+      IsOkAndHolds(true));
+  XLS_ASSERT_OK(VerifyPackage(p.get(), {.incomplete_lowering = true}));
+  EXPECT_THAT(block->nodes(),
+              Not(Contains(m::RegisterRead(HasSubstr("already_done")))));
+}
+
 void ExpectRegisterReset(Block* block, std::string_view reg_name,
                          bool expect_reset) {
   XLS_ASSERT_OK_AND_ASSIGN(Register * reg, block->GetRegister(reg_name));

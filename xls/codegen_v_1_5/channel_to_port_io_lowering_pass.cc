@@ -14,7 +14,6 @@
 
 #include "xls/codegen_v_1_5/channel_to_port_io_lowering_pass.h"
 
-#include <algorithm>
 #include <compare>
 #include <cstdint>
 #include <memory>
@@ -33,6 +32,7 @@
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
 #include "absl/container/inlined_vector.h"
+#include "absl/container/linked_hash_set.h"
 #include "absl/log/check.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
@@ -62,6 +62,9 @@
 #include "xls/ir/value_utils.h"
 #include "xls/passes/bdd_query_engine.h"
 #include "xls/passes/pass_base.h"
+#include "xls/passes/query_engine.h"
+#include "xls/passes/stateless_query_engine.h"
+#include "xls/passes/union_query_engine.h"
 #include "xls/public/function_builder.h"
 
 namespace xls::codegen {
@@ -1032,67 +1035,116 @@ absl::Status ConnectSendsToConnector(
   return absl::OkStatus();
 }
 
-// Restrict BDD analysis to a subset of nodes.
-//
-// Currently limited to those cheap to analyze using BDDs plus
-// compare ops.
-bool UseNodeForMutualExclusionBDD(const Node* node) {
-  if (std::all_of(node->operands().begin(), node->operands().end(),
-                  IsSingleBitType) &&
-      IsSingleBitType(node)) {
-    return true;
-  }
-  return (node->Is<NaryOp>() || node->Is<UnOp>() || node->Is<BitSlice>() ||
-          node->Is<ExtendOp>() || node->Is<Concat>() ||
-          node->Is<BitwiseReductionOp>() || node->Is<Literal>()) ||
-         node->Is<CompareOp>();
-}
+struct StageStreamingOutputs {
+  // Whether `stage.active_outputs_ready()` already contained a non-trivial
+  // backpressure condition before `LowerIoToPorts` wired in streaming channel
+  // ready signals (for example, folded in by an earlier RAM or state lowering
+  // pass). Because that condition can stall the stage independently of any
+  // streaming `Send` predicate, any streaming `Send` in such a stage needs
+  // one-shot protection.
+  bool has_preexisting_output_backpressure = false;
 
-absl::StatusOr<bool> AreStreamingOutputsMutuallyExclusive(
-    ScheduledBlock* block) {
-  // Find all send nodes associated with streaming channels.
-  int64_t streaming_send_count = 0;
-  std::vector<Node*> send_predicates;
+  // Number of distinct streaming output channels in this stage (used for
+  // diagnostics in combinational mode).
+  int64_t streaming_channel_count = 0;
 
-  for (Node* node : block->nodes()) {
+  // Streaming `Send`s in this stage whose target channel has a `ready` signal
+  // and can therefore stall `active_outputs_ready` when active.
+  struct StallableSend {
+    ChannelRef channel;
+    std::optional<Node*> predicate;
+  };
+  std::vector<StallableSend> stallable_sends;
+};
+
+absl::StatusOr<StageStreamingOutputs> CollectStageStreamingOutputs(
+    ScheduledBlock* block, int64_t stage_index,
+    const absl::flat_hash_map<DirectedChannelRef, Connector>& connections) {
+  StageStreamingOutputs info{
+      .has_preexisting_output_backpressure = !IsLiteralUnsignedOne(
+          block->stages()[stage_index].active_outputs_ready()),
+  };
+  absl::flat_hash_set<ChannelRef> distinct_streaming_channels;
+
+  for (Node* node : block->stages()[stage_index]) {
     if (!node->Is<Send>()) {
       continue;
     }
 
-    XLS_ASSIGN_OR_RETURN(ChannelRef channel, node->As<Send>()->GetChannelRef());
+    Send* send = node->As<Send>();
+    XLS_ASSIGN_OR_RETURN(ChannelRef channel, send->GetChannelRef());
     if (ChannelRefKind(channel) != ChannelKind::kStreaming) {
       continue;
     }
 
-    Send* send = node->As<Send>();
-    ++streaming_send_count;
-
-    if (send->predicate().has_value()) {
-      Node* predicate = send->predicate().value();
-      send_predicates.push_back(predicate);
+    distinct_streaming_channels.insert(channel);
+    auto conn_it =
+        connections.find(DirectedChannelRef{channel, ChannelDirection::kSend});
+    if (conn_it != connections.end() && conn_it->second.ready.has_value()) {
+      info.stallable_sends.push_back(StageStreamingOutputs::StallableSend{
+          .channel = channel,
+          .predicate = send->predicate(),
+      });
     }
   }
 
-  // If there is only <=1 streaming send node, outputs are mutually exclusive
-  if (streaming_send_count <= 1) {
+  info.streaming_channel_count = distinct_streaming_channels.size();
+  return info;
+}
+
+// Returns true if `send` (on `channel`) is proven never to fire in the same
+// cycle as any other output backpressure source in `stage_info`—neither
+// pre-existing stage output backpressure nor a stallable streaming `Send` on a
+// different channel.
+bool FiresWithoutOtherStallableStageOutputs(
+    Send* send, ChannelRef channel, const StageStreamingOutputs& stage_info,
+    const QueryEngine& query_engine) {
+  const bool has_other_stallable_channel =
+      absl::c_any_of(stage_info.stallable_sends,
+                     [&](const StageStreamingOutputs::StallableSend& other) {
+                       return other.channel != channel;
+                     });
+  if (!stage_info.has_preexisting_output_backpressure &&
+      !has_other_stallable_channel) {
     return true;
   }
 
-  // If there > 1 streaming send node and not all have predicates, then
-  // make an assumption that the streaming channels are not exclusive.
-  // TODO(tedhong): 2022-02-12 - Refine this to perform a less
-  // pessimistic assumption.
-  if (streaming_send_count != send_predicates.size()) {
+  // A send whose predicate is always false never activates, so it can never
+  // transfer twice regardless of other stage outputs.
+  if (send->predicate().has_value() &&
+      query_engine.IsAllZeros(*send->predicate())) {
+    return true;
+  }
+  if (stage_info.has_preexisting_output_backpressure) {
     return false;
   }
 
-  // Use BDD query engine to determine predicates are such that
-  // if one is true, the rest are false.
-  BddQueryEngine query_engine(BddQueryEngine::kDefaultComplexityLimit,
-                              UseNodeForMutualExclusionBDD);
-  XLS_RETURN_IF_ERROR(query_engine.Populate(block).status());
+  absl::linked_hash_set<Node*> other_predicates;
+  for (const StageStreamingOutputs::StallableSend& other :
+       stage_info.stallable_sends) {
+    if (other.channel == channel) {
+      continue;
+    }
+    // `send` is not proven always-false above, so an unpredicated `other` (or
+    // one sharing `send`'s predicate) cannot be proven inactive when `send`
+    // fires.
+    if (!other.predicate.has_value() || other.predicate == send->predicate()) {
+      return false;
+    }
+    other_predicates.insert(*other.predicate);
+  }
 
-  return query_engine.AtMostOneNodeTrue(send_predicates);
+  if (!send->predicate().has_value()) {
+    return absl::c_all_of(other_predicates, [&](Node* other_pred) {
+      return query_engine.IsAllZeros(other_pred);
+    });
+  }
+
+  TreeBitLocation send_bit(*send->predicate(), 0);
+  return absl::c_all_of(other_predicates, [&](Node* other_pred) {
+    return query_engine.AtMostOneTrue(
+        {send_bit, TreeBitLocation(other_pred, 0)});
+  });
 }
 
 // Adds logic to ensure that an output is not transferred more than once.
@@ -1763,7 +1815,8 @@ absl::StatusOr<std::optional<int64_t>> LastStageThatCanStall(
 absl::StatusOr<bool> LowerIoToPorts(
     ScheduledBlock* block,
     absl::flat_hash_map<DirectedChannelRef, Connector>& connections,
-    const BlockConversionPassOptions& options) {
+    const BlockConversionPassOptions& options,
+    BlockConversionContext& context) {
   absl::flat_hash_set<std::string> ram_channel_names =
       GetRamChannelNames(options);
 
@@ -1786,30 +1839,24 @@ absl::StatusOr<bool> LowerIoToPorts(
   // fire again in a later cycle. To prevent this, we add "one-shot" logic that
   // suppresses the send until its stage advances. A send needs this if:
   //
-  // 1. another send in the same stage might not be ready yet. We add one-shot
-  //    logic to every streaming send unless all streaming sends are provably
-  //    mutually exclusive.
+  // 1. another output in the same stage (either a stallable send on a different
+  //    streaming channel or a pre-existing `active_outputs_ready` condition)
+  //    can be active in the same cycle and might not be ready yet.
   // 2. a later stage can stall, which keeps the send's stage from advancing.
-  //
-  // TODO: do the analysis for (1) on a per-stage basis, and apply it
-  // per-channel.
-  bool needs_one_shot_logic = false;
-  const int64_t outgoing_channel_count =
-      absl::c_count_if(io_ops, [](const auto& channel_and_io_ops) {
-        return channel_and_io_ops.first.second == ChannelDirection::kSend;
-      });
-  if (outgoing_channel_count > 1) {
-    XLS_ASSIGN_OR_RETURN(bool outputs_mutually_exclusive,
-                         AreStreamingOutputsMutuallyExclusive(block));
-    needs_one_shot_logic = !outputs_mutually_exclusive;
-  }
-  if (needs_one_shot_logic &&
-      options.codegen_options.generate_combinational()) {
-    return absl::UnimplementedError(absl::StrFormat(
-        "Proc combinational generator only supports streaming output "
-        "channels which can be determined to be mutually exclusive, got %d "
-        "output channels which were not proven to be mutually exclusive",
-        outgoing_channel_count));
+  // `BddQueryEngine` is a `LazyQueryEngine`, so `Populate(block)` only attaches
+  // a change listener without evaluating node BDDs unless queried; reusing the
+  // shared engine from `context.opt_context` lets downstream passes reuse any
+  // computed BDDs.
+  UnionQueryEngine mutual_exclusion_query_engine = UnionQueryEngine::Of(
+      StatelessQueryEngine(),
+      context.opt_context.SharedQueryEngine<BddQueryEngine>(block));
+  XLS_RETURN_IF_ERROR(mutual_exclusion_query_engine.Populate(block).status());
+  std::vector<StageStreamingOutputs> stage_outputs;
+  stage_outputs.reserve(block->stages().size());
+  for (int64_t s = 0; s < static_cast<int64_t>(block->stages().size()); ++s) {
+    XLS_ASSIGN_OR_RETURN(StageStreamingOutputs stage_info,
+                         CollectStageStreamingOutputs(block, s, connections));
+    stage_outputs.push_back(std::move(stage_info));
   }
   XLS_ASSIGN_OR_RETURN(std::optional<int64_t> last_stage_that_can_stall,
                        LastStageThatCanStall(block, io_ops, connections));
@@ -1821,17 +1868,34 @@ absl::StatusOr<bool> LowerIoToPorts(
     auto it = connections.find(directed_channel);
     XLS_RET_CHECK(it != connections.end());
     Connector& connector = it->second;
+    if (!connector.valid.has_value()) {
+      continue;
+    }
 
-    bool later_stage_can_stall = false;
-    if (last_stage_that_can_stall.has_value() && connector.valid.has_value()) {
-      for (Node* send : io_ops_for_channel) {
-        XLS_ASSIGN_OR_RETURN(int64_t stage_index, block->GetStageIndex(send));
-        if (stage_index < *last_stage_that_can_stall) {
-          later_stage_can_stall = true;
+    bool channel_needs_one_shot = false;
+    for (Node* send : io_ops_for_channel) {
+      XLS_ASSIGN_OR_RETURN(int64_t stage_index, block->GetStageIndex(send));
+      const StageStreamingOutputs& stage_info = stage_outputs[stage_index];
+      const bool fires_solo = FiresWithoutOtherStallableStageOutputs(
+          send->As<Send>(), directed_channel.first, stage_info,
+          mutual_exclusion_query_engine);
+      if (!fires_solo) {
+        if (options.codegen_options.generate_combinational()) {
+          return absl::UnimplementedError(absl::StrFormat(
+              "Proc combinational generator only supports streaming output "
+              "channels which can be determined to be mutually exclusive, got "
+              "%d output channels which were not proven to be mutually "
+              "exclusive",
+              stage_info.streaming_channel_count));
         }
+        channel_needs_one_shot = true;
+      }
+      if (last_stage_that_can_stall.has_value() &&
+          stage_index < *last_stage_that_can_stall) {
+        channel_needs_one_shot = true;
       }
     }
-    if (!needs_one_shot_logic && !later_stage_can_stall) {
+    if (!channel_needs_one_shot) {
       continue;
     }
     XLS_RETURN_IF_ERROR(AddOneShotLogic(
@@ -1895,8 +1959,9 @@ absl::StatusOr<bool> ChannelToPortIoLoweringPass::RunInternal(
                          LowerChannelsToConnectors(scheduled_block, options));
     changed |= changed_connections;
 
-    XLS_ASSIGN_OR_RETURN(bool changed_io,
-                         LowerIoToPorts(scheduled_block, connections, options));
+    XLS_ASSIGN_OR_RETURN(
+        bool changed_io,
+        LowerIoToPorts(scheduled_block, connections, options, context));
     changed |= changed_io;
   }
 
