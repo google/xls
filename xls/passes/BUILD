@@ -1116,6 +1116,7 @@ xls_pass(
         "//xls/ir",
         "//xls/ir:bits",
         "//xls/ir:bits_ops",
+        "//xls/ir:node_util",
         "//xls/ir:op",
         "//xls/ir:value",
         "@abseil-cpp//absl/container:flat_hash_map",
@@ -1124,7 +1125,6 @@ xls_pass(
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/strings:str_format",
-        "@abseil-cpp//absl/types:span",
     ],
 )
 

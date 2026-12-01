@@ -54,7 +54,7 @@ namespace xls {
 //
 // **How it Works**:
 //
-// 1.  **Eligibility (`GetBinaryMuxArms`)**:
+// 1.  **Eligibility (`MatchBinarySelectLike`)**:
 //     The pass only runs when `options.splits_enabled()` is true. It inspects
 //     each `Select` and `PrioritySelect` with a 1-bit selector (`p`) and flat
 //     bit-vector type (`W >= 1`) in topological order, extracting its

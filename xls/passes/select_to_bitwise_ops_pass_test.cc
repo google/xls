@@ -261,5 +261,85 @@ TEST_F(SelectToBitwiseOpsPassTest, SelectWithDuplicateArmParts) {
               m::Xor(m::Concat(m::Xor(), m::Xor(), m::Xor()), m::And()));
 }
 
+TEST_F(SelectToBitwiseOpsPassTest, PrioritySelectWithConstantXorCase) {
+  auto p = CreatePackage();
+  FunctionBuilder fb("f", p.get());
+  BValue selector = fb.Param("p", p->GetBitsType(1));
+  BValue x = fb.Param("x", p->GetBitsType(8));
+  BValue xored = fb.Xor(x, fb.Literal(UBits(0x5a, 8)));
+  BValue result = fb.PrioritySelect(selector, {xored}, /*default_value=*/x);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(result));
+
+  solvers::ScopedVerifyEquivalence stays_equivalent{f};
+  EXPECT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(),
+              m::Xor(m::Param("x"), m::And(m::SignExt(m::Param("p")),
+                                           m::Literal("bits[8]:0x5a"))));
+}
+
+TEST_F(SelectToBitwiseOpsPassTest, PrioritySelectWithConstantXorCaseDefault) {
+  auto p = CreatePackage();
+  FunctionBuilder fb("f", p.get());
+  BValue selector = fb.Param("p", p->GetBitsType(1));
+  BValue x = fb.Param("x", p->GetBitsType(8));
+  BValue xored = fb.Xor(x, fb.Literal(UBits(0x5a, 8)));
+  BValue result = fb.PrioritySelect(selector, {x}, /*default_value=*/xored);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(result));
+
+  solvers::ScopedVerifyEquivalence stays_equivalent{f};
+  EXPECT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(),
+              m::Xor(m::Param("x"), m::And(m::SignExt(m::Not(m::Param("p"))),
+                                           m::Literal("bits[8]:0x5a"))));
+}
+
+TEST_F(SelectToBitwiseOpsPassTest, PrioritySelectWithAllOnesXorDelta) {
+  auto p = CreatePackage();
+  FunctionBuilder fb("f", p.get());
+  BValue selector = fb.Param("p", p->GetBitsType(1));
+  BValue x = fb.Param("x", p->GetBitsType(8));
+  BValue result = fb.PrioritySelect(selector, {fb.Not(x)}, /*default_value=*/x);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(result));
+
+  solvers::ScopedVerifyEquivalence stays_equivalent{f};
+  EXPECT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(),
+              m::Xor(m::Param("x"), m::SignExt(m::Param("p"))));
+}
+
+TEST_F(SelectToBitwiseOpsPassTest, PrioritySelectWithSplitXorCase) {
+  auto p = CreatePackage();
+  FunctionBuilder fb("f", p.get());
+  BValue selector = fb.Param("p", p->GetBitsType(1));
+  BValue x = fb.Param("x", p->GetBitsType(16));
+  BValue slice = fb.BitSlice(x, /*start=*/0, /*width=*/15);
+  BValue shifted = fb.Concat({slice, fb.Literal(UBits(0, 1))});
+  BValue xored = fb.Concat(
+      {fb.Xor(slice, fb.Literal(UBits(2064, 15))), fb.Literal(UBits(1, 1))});
+  BValue result =
+      fb.PrioritySelect(selector, {xored}, /*default_value=*/shifted);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(result));
+
+  solvers::ScopedVerifyEquivalence stays_equivalent{f};
+  EXPECT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_THAT(
+      f->return_value(),
+      m::Xor(m::Concat(m::BitSlice(m::Param("x"), /*start=*/0, /*width=*/15),
+                       m::Literal(0)),
+             m::And(m::SignExt(m::Param("p")), m::Literal("bits[16]:0x1021"))));
+}
+
+TEST_F(SelectToBitwiseOpsPassTest, PrioritySelectMultiBitSelectorUnchanged) {
+  auto p = CreatePackage();
+  FunctionBuilder fb("f", p.get());
+  BValue selector = fb.Param("p", p->GetBitsType(2));
+  BValue x = fb.Param("x", p->GetBitsType(8));
+  BValue xored = fb.Xor(x, fb.Literal(UBits(0x5a, 8)));
+  BValue result = fb.PrioritySelect(selector, {xored, x}, /*default_value=*/x);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(result));
+
+  EXPECT_THAT(Run(f), IsOkAndHolds(false));
+}
+
 }  // namespace
 }  // namespace xls
