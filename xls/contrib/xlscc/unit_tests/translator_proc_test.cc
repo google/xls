@@ -13681,6 +13681,209 @@ TEST_P(TranslatorProcTest_OldFSMOnly,
            /*max_ticks=*/400);
 }
 
+TEST_P(TranslatorProcTest, ShortCircuitNonblockingReadControlsLoopExit) {
+  // The read in the exit check must not run once `count < limit` is false,
+  // so the third value is left for the second activation. The check is in the
+  // loop body so that the pipelined loop stays in a single slice.
+  const std::string content = R"(
+    #include "/xls_builtin.h"
+
+    #pragma hls_top
+    void foo(__xls_channel<int>& limit_in,
+             __xls_channel<int>& in,
+             __xls_channel<int>& out) {
+      const int limit = limit_in.read();
+      int count = 0;
+      int sum = 0;
+      int value = 0;
+      #pragma hls_pipeline_init_interval 1
+      for (;;) {
+        if (!(count < limit && in.nb_read(value))) {
+          break;
+        }
+        sum += value;
+        ++count;
+      }
+      out.write(sum * 100 + count);
+    })";
+
+  HLSBlock block_spec;
+  {
+    block_spec.set_name("foo");
+
+    HLSChannel* limit_channel = block_spec.add_channels();
+    limit_channel->set_name("limit_in");
+    limit_channel->set_is_input(true);
+    limit_channel->set_type(CHANNEL_TYPE_FIFO);
+
+    HLSChannel* channel_in = block_spec.add_channels();
+    channel_in->set_name("in");
+    channel_in->set_is_input(true);
+    channel_in->set_type(CHANNEL_TYPE_FIFO);
+
+    HLSChannel* channel_out = block_spec.add_channels();
+    channel_out->set_name("out");
+    channel_out->set_is_input(false);
+    channel_out->set_type(CHANNEL_TYPE_FIFO);
+  }
+
+  absl::flat_hash_map<std::string, std::list<xls::Value>> inputs;
+  inputs["limit_in"] = {xls::Value(xls::SBits(2, 32)),
+                        xls::Value(xls::SBits(1, 32))};
+  inputs["in"] = {xls::Value(xls::SBits(5, 32)), xls::Value(xls::SBits(7, 32)),
+                  xls::Value(xls::SBits(9, 32))};
+
+  absl::flat_hash_map<std::string, std::list<xls::Value>> outputs;
+  outputs["out"] = {xls::Value(xls::SBits((5 + 7) * 100 + 2, 32)),
+                    xls::Value(xls::SBits(9 * 100 + 1, 32))};
+
+  ProcTest(content, block_spec, inputs, outputs, /*min_ticks=*/2);
+}
+
+TEST_P(TranslatorProcTest, ShortCircuitStaticUpdateInRightOperand) {
+  // The static is only incremented in activations where the left operand of
+  // && is true.
+  const std::string content = R"(
+    #include "/xls_builtin.h"
+
+    #pragma hls_top
+    void foo(__xls_channel<int>& in,
+             __xls_channel<int>& out) {
+      static int updates = 0;
+      const int x = in.read();
+      const bool updated = (x > 0) && (++updates > 0);
+      out.write(updates * 10 + (updated ? 1 : 0));
+    })";
+
+  HLSBlock block_spec;
+  {
+    block_spec.set_name("foo");
+
+    HLSChannel* channel_in = block_spec.add_channels();
+    channel_in->set_name("in");
+    channel_in->set_is_input(true);
+    channel_in->set_type(CHANNEL_TYPE_FIFO);
+
+    HLSChannel* channel_out = block_spec.add_channels();
+    channel_out->set_name("out");
+    channel_out->set_is_input(false);
+    channel_out->set_type(CHANNEL_TYPE_FIFO);
+  }
+
+  absl::flat_hash_map<std::string, std::list<xls::Value>> inputs;
+  inputs["in"] = {xls::Value(xls::SBits(1, 32)), xls::Value(xls::SBits(0, 32)),
+                  xls::Value(xls::SBits(2, 32))};
+
+  absl::flat_hash_map<std::string, std::list<xls::Value>> outputs;
+  outputs["out"] = {xls::Value(xls::SBits(11, 32)),
+                    xls::Value(xls::SBits(10, 32)),
+                    xls::Value(xls::SBits(21, 32))};
+
+  ProcTest(content, block_spec, inputs, outputs, /*min_ticks=*/3);
+}
+
+TEST_P(TranslatorProcTest, ShortCircuitBlockingWriteInRightOperand) {
+  // The write in the right operand of && only happens when x > 0.
+  const std::string content = R"(
+    #include "/xls_builtin.h"
+
+    static bool Forward(__xls_channel<int>& channel, int value) {
+      channel.write(value);
+      return true;
+    }
+
+    #pragma hls_top
+    void foo(__xls_channel<int>& in,
+             __xls_channel<int>& out,
+             __xls_channel<int>& done) {
+      const int x = in.read();
+      const bool forwarded = (x > 0) && Forward(out, x);
+      done.write(forwarded ? 1 : 0);
+    })";
+
+  HLSBlock block_spec;
+  {
+    block_spec.set_name("foo");
+
+    HLSChannel* channel_in = block_spec.add_channels();
+    channel_in->set_name("in");
+    channel_in->set_is_input(true);
+    channel_in->set_type(CHANNEL_TYPE_FIFO);
+
+    HLSChannel* channel_out = block_spec.add_channels();
+    channel_out->set_name("out");
+    channel_out->set_is_input(false);
+    channel_out->set_type(CHANNEL_TYPE_FIFO);
+
+    HLSChannel* done_channel = block_spec.add_channels();
+    done_channel->set_name("done");
+    done_channel->set_is_input(false);
+    done_channel->set_type(CHANNEL_TYPE_FIFO);
+  }
+
+  absl::flat_hash_map<std::string, std::list<xls::Value>> inputs;
+  inputs["in"] = {xls::Value(xls::SBits(3, 32)), xls::Value(xls::SBits(0, 32)),
+                  xls::Value(xls::SBits(4, 32))};
+
+  absl::flat_hash_map<std::string, std::list<xls::Value>> outputs;
+  outputs["out"] = {xls::Value(xls::SBits(3, 32)),
+                    xls::Value(xls::SBits(4, 32))};
+  outputs["done"] = {xls::Value(xls::SBits(1, 32)),
+                     xls::Value(xls::SBits(0, 32)),
+                     xls::Value(xls::SBits(1, 32))};
+
+  ProcTest(content, block_spec, inputs, outputs, /*min_ticks=*/3);
+}
+
+TEST_P(TranslatorProcTest, ShortCircuitOrBlockingReadInRightOperand) {
+  // When the left operand of || is true the blocking read is skipped, so
+  // the single value on `in` is consumed by the second activation.
+  const std::string content = R"(
+    #include "/xls_builtin.h"
+
+    #pragma hls_top
+    void foo(__xls_channel<int>& select_in,
+             __xls_channel<int>& in,
+             __xls_channel<int>& out) {
+      const int select = select_in.read();
+      const bool accepted = (select != 0) || (in.read() == 5);
+      out.write(accepted ? 1 : 0);
+    })";
+
+  HLSBlock block_spec;
+  {
+    block_spec.set_name("foo");
+
+    HLSChannel* select_channel = block_spec.add_channels();
+    select_channel->set_name("select_in");
+    select_channel->set_is_input(true);
+    select_channel->set_type(CHANNEL_TYPE_FIFO);
+
+    HLSChannel* channel_in = block_spec.add_channels();
+    channel_in->set_name("in");
+    channel_in->set_is_input(true);
+    channel_in->set_type(CHANNEL_TYPE_FIFO);
+
+    HLSChannel* channel_out = block_spec.add_channels();
+    channel_out->set_name("out");
+    channel_out->set_is_input(false);
+    channel_out->set_type(CHANNEL_TYPE_FIFO);
+  }
+
+  absl::flat_hash_map<std::string, std::list<xls::Value>> inputs;
+  inputs["select_in"] = {
+      xls::Value(xls::SBits(1, 32)), xls::Value(xls::SBits(0, 32)),
+      xls::Value(xls::SBits(0, 32)), xls::Value(xls::SBits(1, 32))};
+  inputs["in"] = {xls::Value(xls::SBits(5, 32)), xls::Value(xls::SBits(4, 32))};
+
+  absl::flat_hash_map<std::string, std::list<xls::Value>> outputs;
+  outputs["out"] = {
+      xls::Value(xls::SBits(1, 32)), xls::Value(xls::SBits(1, 32)),
+      xls::Value(xls::SBits(0, 32)), xls::Value(xls::SBits(1, 32))};
+
+  ProcTest(content, block_spec, inputs, outputs, /*min_ticks=*/4);
+}
+
 }  // namespace
 
 }  // namespace xlscc

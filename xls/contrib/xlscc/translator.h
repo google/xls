@@ -775,6 +775,14 @@ class Translator final : public GeneratorBase,
       clang::BinaryOperator::Opcode clang_op, bool is_assignment,
       std::shared_ptr<CType> result_type, const clang::Expr* lhs,
       const clang::Expr* rhs, const xls::SourceInfo& loc);
+  // Translates the short-circuit operators && and ||. The right operand is
+  // generated under the condition implied by the left operand, so the IO ops
+  // and assignments it contains (directly or through calls) inherit that
+  // condition.
+  absl::StatusOr<CValue> GenerateShortCircuitOp(
+      clang::BinaryOperator::Opcode clang_op,
+      std::shared_ptr<CType> result_type, const clang::Expr* left_expression,
+      const clang::Expr* right_expression, const xls::SourceInfo& loc);
   absl::Status MinSizeArraySlices(CValue& true_cv, CValue& false_cv,
                                   std::shared_ptr<CType>& result_type,
                                   const xls::SourceInfo& loc);

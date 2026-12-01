@@ -1942,12 +1942,11 @@ absl::StatusOr<xls::Op> Translator::XLSOpcodeFromClang(
         return xls::Op::kEq;
       case clang::BinaryOperatorKind::BO_NE:
         return xls::Op::kNe;
-      // Clang generates an ImplicitCast to bool for the parameters to
-      //  logical expressions (eg && ||), so logical ops (eg & |) are sufficient
-      case clang::BinaryOperatorKind::BO_LAnd:
+      // The short-circuit operators && and || never reach this function:
+      // GenerateShortCircuitOp() translates them so that the right operand
+      // is generated under the condition implied by the left operand.
       case clang::BinaryOperatorKind::BO_AndAssign:
         return xls::Op::kAnd;
-      case clang::BinaryOperatorKind::BO_LOr:
       case clang::BinaryOperatorKind::BO_OrAssign:
       // For now AddAssign is implemented as OR which works for all cases except
       // for when the right hand side is an integer type set to all ones and the
@@ -3004,10 +3003,55 @@ absl::StatusOr<CValue> Translator::Generate_UnaryOp(
   }
 }
 
+absl::StatusOr<CValue> Translator::GenerateShortCircuitOp(
+    clang::BinaryOperator::Opcode clang_op, std::shared_ptr<CType> result_type,
+    const clang::Expr* left_expression, const clang::Expr* right_expression,
+    const xls::SourceInfo& loc) {
+  const bool is_logical_and = clang_op == clang::BinaryOperatorKind::BO_LAnd;
+  XLSCC_CHECK(is_logical_and || clang_op == clang::BinaryOperatorKind::BO_LOr,
+              loc);
+  XLSCC_CHECK(result_type->Is<CBoolType>(), loc);
+
+  // C++ sequences the left operand before the right one and evaluates the
+  // right operand only when the left one does not already determine the
+  // result ([expr.log.and], [expr.log.or]). Clang inserts an implicit
+  // conversion to bool for both operands.
+  XLS_ASSIGN_OR_RETURN(CValue lhs_value, GenerateIR_Expr(left_expression, loc));
+  XLS_ASSIGN_OR_RETURN(TrackedBValue lhs_boolean,
+                       GenBoolConvert(lhs_value, loc));
+
+  TrackedBValue rhs_condition =
+      is_logical_and ? lhs_boolean
+                     : TrackedBValue(context().fb->Not(lhs_boolean, loc));
+
+  TrackedBValue rhs_boolean;
+  {
+    // Everything generated for the right operand (IO ops, assignments, and
+    // the IO ops of any function it calls) inherits the short-circuit
+    // condition through the translation context, like the arms of ?:.
+    PushContextGuard context_guard(*this, rhs_condition, loc);
+    XLS_ASSIGN_OR_RETURN(CValue rhs_value,
+                         GenerateIR_Expr(right_expression, loc));
+    XLS_ASSIGN_OR_RETURN(rhs_boolean, GenBoolConvert(rhs_value, loc));
+  }
+
+  // When the right operand is not evaluated its value cannot change the
+  // result of the bitwise operator, so no select is needed.
+  TrackedBValue result = is_logical_and
+                             ? context().fb->And(lhs_boolean, rhs_boolean, loc)
+                             : context().fb->Or(lhs_boolean, rhs_boolean, loc);
+  return CValue(result, result_type);
+}
+
 absl::StatusOr<CValue> Translator::Generate_BinaryOp(
     clang::BinaryOperatorKind clang_op, bool is_assignment,
     std::shared_ptr<CType> result_type, const clang::Expr* lhs,
     const clang::Expr* rhs, const xls::SourceInfo& loc) {
+  if (clang_op == clang::BinaryOperatorKind::BO_LAnd ||
+      clang_op == clang::BinaryOperatorKind::BO_LOr) {
+    XLSCC_CHECK(!is_assignment, loc);
+    return GenerateShortCircuitOp(clang_op, result_type, lhs, rhs, loc);
+  }
   CValue result;
   {
     // Don't reduce operands to logical boolean operators to 1 bit.

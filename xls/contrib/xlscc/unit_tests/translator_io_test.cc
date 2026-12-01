@@ -427,6 +427,187 @@ TEST_F(TranslatorIOTest, TernaryReadConditional2) {
          /*outputs=*/{IOOpTest("out", 3, true)});
 }
 
+TEST_F(TranslatorIOTest, ReadShortCircuitAnd) {
+  const std::string content = R"(
+       #include "/xls_builtin.h"
+       #pragma hls_top
+       void my_package(__xls_channel<int>& in,
+                       __xls_channel<int>& out) {
+         int x = in.read();
+         if (x < 8 && in.read() == 2) {
+           x += 100;
+         }
+         out.write(x);
+       })";
+
+  // The left operand is false, so the second read must not be performed.
+  IOTest(content,
+         /*inputs=*/
+         {IOOpTest("in", 10, /*condition=*/true),
+          IOOpTest("in", 2, /*condition=*/false)},
+         /*outputs=*/{IOOpTest("out", 10, /*condition=*/true)});
+  IOTest(content,
+         /*inputs=*/
+         {IOOpTest("in", 1, /*condition=*/true),
+          IOOpTest("in", 2, /*condition=*/true)},
+         /*outputs=*/{IOOpTest("out", 101, /*condition=*/true)});
+}
+
+TEST_F(TranslatorIOTest, NonblockingReadShortCircuitAnd) {
+  const std::string content = R"(
+       #include "/xls_builtin.h"
+       #pragma hls_top
+       void my_package(__xls_channel<int>& cond_in,
+                       __xls_channel<int>& in,
+                       __xls_channel<int>& out) {
+         const bool condition = cond_in.read() != 0;
+         int v = 0;
+         const bool got = condition && in.nb_read(v);
+         out.write(got ? v : -1);
+       })";
+
+  const xls::Value value_in = xls::Value::Tuple(
+      {xls::Value(xls::SBits(5, 32)), xls::Value::Bool(true)});
+  // The left operand is false, so the read must not be performed.
+  IOTest(content,
+         /*inputs=*/
+         {IOOpTest("cond_in", 0, true), IOOpTest("in", value_in, false)},
+         /*outputs=*/{IOOpTest("out", -1, true)});
+  IOTest(content,
+         /*inputs=*/
+         {IOOpTest("cond_in", 1, true), IOOpTest("in", value_in, true)},
+         /*outputs=*/{IOOpTest("out", 5, true)});
+  const xls::Value value_not_ready = xls::Value::Tuple(
+      {xls::Value(xls::SBits(5, 32)), xls::Value::Bool(false)});
+  IOTest(content,
+         /*inputs=*/
+         {IOOpTest("cond_in", 1, true), IOOpTest("in", value_not_ready, true)},
+         /*outputs=*/{IOOpTest("out", -1, true)});
+}
+
+TEST_F(TranslatorIOTest, NonblockingReadShortCircuitOr) {
+  const std::string content = R"(
+       #include "/xls_builtin.h"
+       #pragma hls_top
+       void my_package(__xls_channel<int>& cond_in,
+                       __xls_channel<int>& in,
+                       __xls_channel<int>& out) {
+         const bool condition = cond_in.read() != 0;
+         int v = 0;
+         const bool done = condition || in.nb_read(v);
+         out.write(done ? v : -1);
+       })";
+
+  const xls::Value value_in = xls::Value::Tuple(
+      {xls::Value(xls::SBits(5, 32)), xls::Value::Bool(true)});
+  // The left operand is true, so the read must not be performed and v must
+  // keep its initial value.
+  IOTest(content,
+         /*inputs=*/
+         {IOOpTest("cond_in", 1, true), IOOpTest("in", value_in, false)},
+         /*outputs=*/{IOOpTest("out", 0, true)});
+  IOTest(content,
+         /*inputs=*/
+         {IOOpTest("cond_in", 0, true), IOOpTest("in", value_in, true)},
+         /*outputs=*/{IOOpTest("out", 5, true)});
+  const xls::Value value_not_ready = xls::Value::Tuple(
+      {xls::Value(xls::SBits(5, 32)), xls::Value::Bool(false)});
+  IOTest(content,
+         /*inputs=*/
+         {IOOpTest("cond_in", 0, true), IOOpTest("in", value_not_ready, true)},
+         /*outputs=*/{IOOpTest("out", -1, true)});
+}
+
+TEST_F(TranslatorIOTest, NonblockingReadShortCircuitAndNested) {
+  const std::string content = R"(
+       #include "/xls_builtin.h"
+       #pragma hls_top
+       void my_package(__xls_channel<int>& flags_in,
+                       __xls_channel<int>& in,
+                       __xls_channel<int>& out) {
+         const int flags = flags_in.read();
+         const bool a = (flags & 1) != 0;
+         const bool b = (flags & 2) != 0;
+         int v = 0;
+         const bool got = !a && !b && in.nb_read(v);
+         out.write(got ? v : -1);
+       })";
+
+  const xls::Value value_in = xls::Value::Tuple(
+      {xls::Value(xls::SBits(5, 32)), xls::Value::Bool(true)});
+  for (const int flags : {1, 2, 3}) {
+    IOTest(content,
+           /*inputs=*/
+           {IOOpTest("flags_in", flags, true), IOOpTest("in", value_in, false)},
+           /*outputs=*/{IOOpTest("out", -1, true)});
+  }
+  IOTest(content,
+         /*inputs=*/
+         {IOOpTest("flags_in", 0, true), IOOpTest("in", value_in, true)},
+         /*outputs=*/{IOOpTest("out", 5, true)});
+}
+
+TEST_F(TranslatorIOTest, NonblockingReadShortCircuitAndInSubroutine) {
+  const std::string content = R"(
+       #include "/xls_builtin.h"
+       bool HelperWithNbRead(__xls_channel<int>& ch, int& v) {
+         return ch.nb_read(v);
+       }
+       #pragma hls_top
+       void my_package(__xls_channel<int>& cond_in,
+                       __xls_channel<int>& in,
+                       __xls_channel<int>& out) {
+         const bool condition = cond_in.read() != 0;
+         int v = 0;
+         const bool got = condition && HelperWithNbRead(in, v);
+         out.write(got ? v : -1);
+       })";
+
+  const xls::Value value_in = xls::Value::Tuple(
+      {xls::Value(xls::SBits(5, 32)), xls::Value::Bool(true)});
+  IOTest(content,
+         /*inputs=*/
+         {IOOpTest("cond_in", 0, true), IOOpTest("in", value_in, false)},
+         /*outputs=*/{IOOpTest("out", -1, true)});
+  IOTest(content,
+         /*inputs=*/
+         {IOOpTest("cond_in", 1, true), IOOpTest("in", value_in, true)},
+         /*outputs=*/{IOOpTest("out", 5, true)});
+}
+
+TEST_F(TranslatorIOTest, NonblockingReadShortCircuitAndSequencing) {
+  const std::string content = R"(
+       #include "/xls_builtin.h"
+       #pragma hls_top
+       void my_package(__xls_channel<int>& in_first,
+                       __xls_channel<int>& in_second,
+                       __xls_channel<int>& out) {
+         int x = 0;
+         int y = 0;
+         const bool got_both = in_first.nb_read(x) && in_second.nb_read(y);
+         out.write(got_both ? (x * 10 + y) : -1);
+       })";
+
+  const xls::Value first = xls::Value::Tuple(
+      {xls::Value(xls::SBits(1, 32)), xls::Value::Bool(true)});
+  const xls::Value second = xls::Value::Tuple(
+      {xls::Value(xls::SBits(2, 32)), xls::Value::Bool(true)});
+  // The left operand is evaluated first, so its op comes first in io_ops.
+  IOTest(
+      content,
+      /*inputs=*/
+      {IOOpTest("in_first", first, true), IOOpTest("in_second", second, true)},
+      /*outputs=*/{IOOpTest("out", 12, true)});
+  const xls::Value not_ready = xls::Value::Tuple(
+      {xls::Value(xls::SBits(1, 32)), xls::Value::Bool(false)});
+  // The second read is not performed when the first one has no data.
+  IOTest(content,
+         /*inputs=*/
+         {IOOpTest("in_first", not_ready, true),
+          IOOpTest("in_second", second, false)},
+         /*outputs=*/{IOOpTest("out", -1, true)});
+}
+
 TEST_F(TranslatorIOTest, Subroutine) {
   const std::string content = R"(
        #include "/xls_builtin.h"

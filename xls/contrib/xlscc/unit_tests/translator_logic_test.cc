@@ -697,6 +697,21 @@ TEST_F(TranslatorLogicTest, GlobalEnum) {
   Run({{"a", 11}}, 11 + 3 + 3, content);
 }
 
+TEST_F(TranslatorLogicTest, ShortCircuitAndOrSideEffectInRightOperand) {
+  const std::string content = R"(
+    int my_package(int x) {
+      int side = x;
+      bool and_false = (x > 10) && (++side > 0);
+      bool or_true = (x < 10) || (++side > 0);
+      bool and_run = (x > 0) && (++side > 0);
+      bool or_run = (x > 10) || (++side > 0);
+      return side * 100 + (and_false ? 1 : 0) + (or_true ? 2 : 0) +
+             (and_run ? 4 : 0) + (or_run ? 8 : 0);
+    })";
+  Run({{"x", 5}}, 700 + 2 + 4 + 8, content);
+  Run({{"x", 0}}, 100 + 2 + 8, content);
+}
+
 TEST_F(TranslatorLogicTest, MaximumEnum) {
   std::string_view content = R"(
        enum BlahE {
