@@ -14,6 +14,7 @@
 
 #include "xls/ir/bits_ops.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <limits>
@@ -704,6 +705,29 @@ TEST(BitsOpsTest, ShiftRightLogical) {
 
   Bits b4 = UBits(0x8000, 16);
   EXPECT_EQ(bits_ops::ShiftRightLogical(b4, 15), UBits(0x0001, 16));
+}
+
+TEST(BitsOpsTest, ShiftRightLogicalBoundaries) {
+  auto reference = [](const Bits& b, int64_t shift) {
+    shift = std::min(shift, b.bit_count());
+    return bits_ops::Concat(
+        {UBits(0, shift), b.Slice(shift, b.bit_count() - shift)});
+  };
+  for (int64_t width : {0, 1, 5, 63, 64, 65, 127, 128, 130}) {
+    InlineBitmap bmp(width);
+    for (int64_t i = 0; i < width; ++i) {
+      if ((i % 3) == 0 || i == width - 1) {
+        bmp.Set(i);
+      }
+    }
+    Bits val = Bits::FromBitmap(bmp);
+    for (int64_t shift :
+         {int64_t{0}, int64_t{1}, int64_t{7}, int64_t{63}, int64_t{64},
+          width > 0 ? width - 1 : int64_t{0}, width, width + 10}) {
+      EXPECT_EQ(bits_ops::ShiftRightLogical(val, shift), reference(val, shift))
+          << "width=" << width << " shift=" << shift;
+    }
+  }
 }
 
 TEST(BitsOpsTest, ShiftRightArith) {

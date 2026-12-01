@@ -570,9 +570,23 @@ Bits ShiftLeftLogical(const Bits& bits, int64_t shift_amount) {
 
 Bits ShiftRightLogical(const Bits& bits, int64_t shift_amount) {
   CHECK_GE(shift_amount, 0);
-  shift_amount = std::min(shift_amount, bits.bit_count());
-  return Concat({UBits(0, shift_amount),
-                 bits.Slice(shift_amount, bits.bit_count() - shift_amount)});
+  if (shift_amount == 0) {
+    return bits;
+  }
+  const int64_t bit_count = bits.bit_count();
+  if (shift_amount >= bit_count) {
+    return Bits(bit_count);
+  }
+  if (bit_count <= 64) {
+    // Fast path for the common single-word case: avoid intermediate slice /
+    // concat allocations and `InlineBitmap::Overwrite`'s general multi-word
+    // shift loop. `InlineBitmap` keeps unused upper bits zero-masked.
+    return UBits(bits.bitmap().GetWord(0) >> shift_amount, bit_count);
+  }
+  InlineBitmap result(bit_count);
+  result.Overwrite(bits.bitmap(), bit_count - shift_amount,
+                   /*w_offset=*/0, /*r_offset=*/shift_amount);
+  return Bits::FromBitmap(std::move(result));
 }
 
 Bits ShiftRightArith(const Bits& bits, int64_t shift_amount) {
