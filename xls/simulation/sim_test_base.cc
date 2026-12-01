@@ -106,7 +106,7 @@ void SimTestBase::RunAndExpectEq(
     XLS_ASSERT_OK_AND_ASSIGN(Function * entry, package->GetTopAsFunction());
     XLS_ASSERT_OK_AND_ASSIGN(InterpreterResult<Value> result,
                              InterpretFunctionKwargs(entry, args));
-    XLS_ASSERT_OK(InterpreterEventsToStatus(result.events));
+    XLS_ASSERT_OK(result.events.ToStatus());
     unopt_events = result.events;
     ASSERT_TRUE(ValuesEqual(expected, result.value))
         << "(interpreted unoptimized IR)";
@@ -121,7 +121,7 @@ void SimTestBase::RunAndExpectEq(
       XLS_ASSERT_OK_AND_ASSIGN(Function * main, package->GetTopAsFunction());
       XLS_ASSERT_OK_AND_ASSIGN(InterpreterResult<Value> result,
                                InterpretFunctionKwargs(main, args));
-      XLS_ASSERT_OK(InterpreterEventsToStatus(result.events));
+      XLS_ASSERT_OK(result.events.ToStatus());
       ASSERT_EQ(unopt_events, result.events);
       ASSERT_TRUE(ValuesEqual(expected, result.value))
           << "(interpreted optimized IR)";
