@@ -24,6 +24,7 @@
 
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
+#include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
 #include "absl/types/span.h"
@@ -40,13 +41,33 @@ namespace xls {
 
 // Identifies a node `part` produced by an EquivalenceMapping application.
 struct CompositionPart {
+  // The EquivalenceMapping that produced the `part`, where the part is stored
+  // in a temporary package created by the mapping.
   std::shared_ptr<EquivalenceMapping> mapping;
   Node* part;
 
+  // Comparing mappings is non trivial; it is expensive to compare mapping's
+  // destination temporary packages and not full proof: two mappings can produce
+  // isomorphic temp IR and only differ in their operand/output handling. So we
+  // require the folding graph user to provide a unique ID for each composition.
+  // This is not optional, and the default value indicates the user forgot to
+  // assign an ID which we use to return a status error.
+  constexpr static int64_t kUnassignedCompositionId = -1;
+  int64_t composition_id = kUnassignedCompositionId;
+
   // If the `part` node is the same, the mapping producing it is the same.
   bool operator==(const CompositionPart& other) const {
-    return part == other.part;
+    return composition_id == other.composition_id && part == other.part;
   }
+};
+
+// Ordering key for sources and destinations of folding actions.
+struct NodeOrPartId {
+  int64_t node_id;
+  std::optional<int64_t> composition_id = std::nullopt;
+  std::optional<int64_t> part_id = std::nullopt;
+
+  auto operator<=>(const NodeOrPartId&) const = default;
 };
 
 // This class represents a single folding action where the destination of the
@@ -93,12 +114,14 @@ class FoldingAction {
     return to_composition_.has_value() ? to_composition_->part : to_;
   }
 
-  // Returns the id of the decomposed destination part, or nullopt if not
-  // decomposing the destination.
-  std::optional<int64_t> GetToPartId() const {
-    return to_composition_.has_value()
-               ? std::make_optional(to_composition_->part->id())
-               : std::nullopt;
+  // Returns an ordering key for the destination.
+  NodeOrPartId GetToId() const {
+    if (!to_composition_.has_value()) {
+      return NodeOrPartId{.node_id = to_->id()};
+    }
+    return NodeOrPartId{.node_id = to_->id(),
+                        .composition_id = to_composition_->composition_id,
+                        .part_id = to_composition_->part->id()};
   }
 
   // The (operand -> node) edges that impact visibility of the 'to' node. Each
@@ -184,12 +207,14 @@ class BinaryFoldingAction : public FoldingAction {
     return from_composition_.has_value() ? from_composition_->part : from_;
   }
 
-  // Returns the id of the decomposed source part, or nullopt if not decomposing
-  // the source.
-  std::optional<int64_t> GetFromPartId() const {
-    return from_composition_.has_value()
-               ? std::make_optional(from_composition_->part->id())
-               : std::nullopt;
+  // Returns an ordering key for the source.
+  NodeOrPartId GetFromId() const {
+    if (!from_composition_.has_value()) {
+      return NodeOrPartId{.node_id = from_->id()};
+    }
+    return NodeOrPartId{.node_id = from_->id(),
+                        .composition_id = from_composition_->composition_id,
+                        .part_id = from_composition_->part->id()};
   }
 
   const VisibilityEdges& GetFromVisibilityEdges() const { return from_edges_; }
@@ -200,17 +225,19 @@ class BinaryFoldingAction : public FoldingAction {
     return from_composition_;
   }
 
-  // Returns "FROM_NAME -> TO_NAME" where each name is either "NODE_NAME" or
-  // "NODE_NAME:PART_NAME" if the node is being decomposed.
+  // Returns "FROM_NAME->TO_NAME" where each name is either "NODE_NAME" or
+  // "NODE_NAME:COMPOSITION_ID:PART_NAME" if the node is being decomposed.
   std::string GetName() const {
-    auto name_with_part = [](Node* node, Node* node_or_part) {
-      if (node_or_part == node) {
+    auto name_with_part = [](Node* node,
+                             const std::optional<CompositionPart>& comp) {
+      if (!comp.has_value()) {
         return node->GetName();
       }
-      return absl::StrCat(node->GetName(), ":", node_or_part->GetName());
+      return absl::StrCat(node->GetName(), ":", comp->composition_id, ":",
+                          comp->part->GetName());
     };
-    return absl::StrCat(name_with_part(from_, GetFromOrPart()), "->",
-                        name_with_part(GetTo(), GetToOrPart()));
+    return absl::StrCat(name_with_part(from_, from_composition_), "->",
+                        name_with_part(GetTo(), to_composition()));
   }
 
  private:
@@ -251,6 +278,15 @@ class NaryFoldingAction : public FoldingAction {
 
     Node* GetNodeOrPart() const {
       return composition.has_value() ? composition->part : node;
+    }
+
+    NodeOrPartId GetNodeOrPartId() const {
+      if (!composition.has_value()) {
+        return NodeOrPartId{.node_id = node->id()};
+      }
+      return NodeOrPartId{.node_id = node->id(),
+                          .composition_id = composition->composition_id,
+                          .part_id = composition->part->id()};
     }
 
     bool operator==(const NodeVisibility& other) const = default;
@@ -358,6 +394,14 @@ class FoldingGraph {
       std::vector<std::unique_ptr<BinaryFoldingAction>> foldable_actions);
   void IdentifyCliques();
 };
+
+// Returns an error if any action's CompositionPart has an unassigned id, if
+// distinct decompositions of the same node share an id, or if parts of the same
+// decomposition use different ids.
+absl::Status VerifyUniqueCompositionIds(
+    absl::Span<BinaryFoldingAction* const> actions);
+absl::Status VerifyUniqueCompositionIds(
+    absl::Span<const std::unique_ptr<BinaryFoldingAction>> actions);
 
 // Checks if building visibility expression as result of performing this folding
 // would create a data cycle.
