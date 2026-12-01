@@ -231,6 +231,7 @@ bzl_library(
         ":xls_dslx_rules_bzl",
         ":xls_ir_macros_bzl",
         ":xls_ir_rules_bzl",
+        ":xls_providers_bzl",
         ":xls_rules_bzl",
         ":xls_toolchains_bzl",
         ":xls_type_check_utils_bzl",

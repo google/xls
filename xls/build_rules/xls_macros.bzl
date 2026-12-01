@@ -56,6 +56,12 @@ load(
     "xls_benchmark_ir",
 )
 load(
+    "//xls/build_rules:xls_providers.bzl",
+    "CODEGEN_FIELDS",
+    "OPT_IR_FIELDS",
+    "SCHEDULING_FIELDS",
+)
+load(
     "//xls/build_rules:xls_rules.bzl",
     "xls_dslx_opt_ir",
     "xls_dslx_verilog",
@@ -594,34 +600,19 @@ Examples:
     ir_tags = ir_tags if ir_tags != None else []
     synth_tags = synth_tags if synth_tags != None else []
 
-    # Setup shared arguments
-    SHARED_FLAGS = (
-        "top",
-        "delay_model",
-    )
-    IR_OPT_FLAGS = (
-        "ir_dump_path",
-        "passes",
-        "skip_passes",
-        "opt_level",
-        "area_model",
-        "convert_array_index_to_select",
-        "use_context_narrowing_analysis",
-        "optimize_for_best_case_throughput",
-        "decouple_state_access",
-        "enable_resource_sharing",
-        "force_resource_sharing",
-        "area_model",
-    )
+    # Partition benchmark_ir_args into optimizer and codegen/scheduling subsets
+    # using the shared provider field definitions so shared flags (such as
+    # `top`, `delay_model`, and `opt_level`) flow to both targets while
+    # benchmark-only flags are forwarded only to `xls_benchmark_ir`.
     opt_ir_args = {
         k: v
         for k, v in benchmark_ir_args.items()
-        if k in IR_OPT_FLAGS or k in SHARED_FLAGS
+        if k in OPT_IR_FIELDS
     }
     benchmark_ir_codegen_args = {
         k: v
         for k, v in benchmark_ir_args.items()
-        if k not in IR_OPT_FLAGS or k in SHARED_FLAGS
+        if k in CODEGEN_FIELDS or k in SCHEDULING_FIELDS
     }
 
     # Add default opt args

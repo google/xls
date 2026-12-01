@@ -24,6 +24,7 @@
 #include "absl/status/statusor.h"
 #include "xls/tools/scheduling_options_flags.pb.h"
 
+ABSL_DECLARE_FLAG(std::string, scheduling_options_proto);
 ABSL_DECLARE_FLAG(std::optional<std::string>,
                   scheduling_options_used_textproto_file);
 
