@@ -269,13 +269,13 @@ TEST_F(BddQueryEngineTest, ForceNodeToBeModeledAsVariable) {
 
   XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
   BddQueryEngine query_engine(
-      /*path_limit=*/0, [](const Node* n) { return n->op() != Op::kOr; });
+      /*complexity_limit=*/0, [](const Node* n) { return n->op() != Op::kOr; });
   XLS_ASSERT_OK(query_engine.Populate(f).status());
   EXPECT_FALSE(KnownEquals(query_engine, andop.node(), my_one.node()));
   EXPECT_TRUE(KnownEquals(query_engine, andop.node(), my_zero.node()));
   EXPECT_FALSE(KnownEquals(query_engine, orop.node(), my_one.node()));
   EXPECT_FALSE(KnownEquals(query_engine, orop.node(), my_zero.node()));
-  BddQueryEngine query_engine_empty_op_set(/*path_limit=*/0);
+  BddQueryEngine query_engine_empty_op_set(/*complexity_limit=*/0);
   XLS_ASSERT_OK(query_engine_empty_op_set.Populate(f).status());
   EXPECT_FALSE(
       KnownEquals(query_engine_empty_op_set, andop.node(), my_one.node()));
@@ -303,7 +303,7 @@ TEST_F(BddQueryEngineTest, BitValuesImplyNodeValuePredicateAlwaysFalse) {
   EXPECT_FALSE(result.has_value());
 }
 
-TEST_F(BddQueryEngineTest, ImpliedNodeTernaryChecksPathLength) {
+TEST_F(BddQueryEngineTest, ImpliedNodeTernaryChecksComplexityLimit) {
   auto p = CreatePackage();
   // Function found with fuzzing and would OOM the process when BDD query engine
   // is called with specific arguments.
@@ -329,7 +329,7 @@ fn __sample__main(x0: bits[16], x1: bits[8], x2: bits[10], x3: bits[1]) -> (bits
 }
 )",
                                              p.get()));
-  BddQueryEngine query_engine(/*path_limit=*/1024);
+  BddQueryEngine query_engine(/*complexity_limit=*/1024);
   XLS_ASSERT_OK(query_engine.Populate(f).status());
   XLS_ASSERT_OK_AND_ASSIGN(Node * sel_node, f->GetNode("sel.78"));
   // NB The specific target is irrelevant.
@@ -341,9 +341,9 @@ fn __sample__main(x0: bits[16], x1: bits[8], x2: bits[10], x3: bits[1]) -> (bits
   for (int64_t i = 1; i < sel_node->BitCountOrDie(); ++i) {
     vals.push_back({TreeBitLocation(sel_node, i), false});
   }
-  // This will blow up the path depth.
+  // This will blow up the complexity.
   EXPECT_EQ(query_engine.ImpliedNodeTernary(vals, target), std::nullopt)
-      << "Expected failure to find result due to path-size explosion.";
+      << "Expected failure to find result due to complexity explosion.";
 }
 TEST_F(BddQueryEngineTest, SpecializeGivenIntervalsHandlesSaturation) {
   // Found via fuzzing. When told to specialize on an interval set, if one

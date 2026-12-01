@@ -88,7 +88,7 @@ absl::StatusOr<bool> AreStreamingOutputsMutuallyExclusive(Proc* proc) {
 
   // Use BDD query engine to determine predicates are such that
   // if one is true, the rest are false.
-  BddQueryEngine query_engine(BddQueryEngine::kDefaultPathLimit,
+  BddQueryEngine query_engine(BddQueryEngine::kDefaultComplexityLimit,
                               UseNodeInBddEngine);
   XLS_RETURN_IF_ERROR(query_engine.Populate(proc).status());
 

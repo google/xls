@@ -444,7 +444,7 @@ absl::Status PrintScheduleInfo(const PackageSchedule& package_schedule,
     std::cout << "\n\nFunction: " << function_base->name() << "\n";
     // NB query engines are associated with a specific function, so we need to
     // create a new one for each function.
-    BddQueryEngine query_engine(BddQueryEngine::kDefaultPathLimit);
+    BddQueryEngine query_engine(BddQueryEngine::kDefaultComplexityLimit);
     XLS_RETURN_IF_ERROR(query_engine.Populate(function_base).status());
     XLS_RETURN_IF_ERROR(PrintScheduleInfo(function_base, schedule, query_engine,
                                           delay_estimator, clock_period_ps));
@@ -805,7 +805,7 @@ absl::Status RealMain(std::string_view path) {
       RunOptimizationAndPrintStats(package.get(), pass_options));
 
   FunctionBase* f = package->GetTop().value();
-  BddQueryEngine query_engine(BddQueryEngine::kDefaultPathLimit);
+  BddQueryEngine query_engine(BddQueryEngine::kDefaultComplexityLimit);
   XLS_RETURN_IF_ERROR(query_engine.Populate(f).status());
   PrintNodeBreakdown(f);
 

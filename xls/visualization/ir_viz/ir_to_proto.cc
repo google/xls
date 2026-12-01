@@ -223,10 +223,10 @@ absl::StatusOr<viz::FunctionBase> FunctionBaseToVisualizationProto(
     }
   }
 
-  auto query_engine =
-      UnionQueryEngine::Of(BddQueryEngine(BddQueryEngine::kDefaultPathLimit),
-                           PartialInfoQueryEngine(),
-                           ProcStateRangeQueryEngine(), BitCountQueryEngine());
+  auto query_engine = UnionQueryEngine::Of(
+      BddQueryEngine(BddQueryEngine::kDefaultComplexityLimit),
+      PartialInfoQueryEngine(), ProcStateRangeQueryEngine(),
+      BitCountQueryEngine());
   XLS_RETURN_IF_ERROR(query_engine.Populate(function).status());
 
   using NodeDAG =

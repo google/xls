@@ -58,44 +58,44 @@ class BddQueryEngine
   using SharedBddTree = SharedLeafTypeTree<BddVector>;
 
  public:
-  // The suggested default limit on the number of paths from a BDD node to the
-  // BDD terminal nodes 0 and 1. If a BDD node associated with a particular bit
-  // in the function ({Node*, bit index} pair) exceeds this value the bit's
-  // representation in the BDD is replaced with a new BDD variable. This
-  // provides a mechanism for limiting the growth of the BDD.
-  static constexpr int64_t kDefaultPathLimit = 1024;
+  // The suggested default limit on BDD complexity. If a BDD node associated
+  // with a particular bit in the function ({Node*, bit index} pair) exceeds
+  // this value the bit's representation in the BDD is replaced with a new BDD
+  // variable. This provides a mechanism for limiting the growth of the BDD.
+  static constexpr int64_t kDefaultComplexityLimit = 1024;
 
   // Calculating if at most one bit is true is quadratic so we limit it to
   // values this large or smaller.
   static constexpr int64_t kOneHotSizeLimit = 300;
 
   // Returns an instance of the recommended default BddQueryEngine, using
-  // kDefaultPathLimit and filtering to operate only on nodes that satisfy
+  // kDefaultComplexityLimit and filtering to operate only on nodes that satisfy
   // IsCheapForBdds.
   static std::unique_ptr<BddQueryEngine> MakeDefault() {
-    return std::make_unique<BddQueryEngine>(kDefaultPathLimit);
+    return std::make_unique<BddQueryEngine>(kDefaultComplexityLimit);
   }
 
-  // `path_limit` is the maximum number of paths from the BDD node to the
-  // terminals 0 and 1 to allow for a BDD expression before truncating it.
+  // `complexity_limit` is the maximum BDD complexity to allow for a BDD
+  // expression before truncating it.
   // `node_filter` is an optional function which filters the nodes to be
   // evaluated. If this function returns false for a node then the node will not
   // be evaluated using BDDs. The node's bits will be new variables in the BDD
   // for which no information is known. If `node_filter` returns true, the node
   // still might *not* be evaluated because some kinds of nodes are never
   // evaluated for various reasons including computation expense.
-  explicit BddQueryEngine(int64_t path_limit = 0,
+  explicit BddQueryEngine(int64_t complexity_limit = 0,
                           std::optional<std::function<bool(const Node*)>>
                               node_filter = std::nullopt)
-      : path_limit_(path_limit),
+      : complexity_limit_(complexity_limit),
         node_filter_(node_filter),
         bdd_(std::make_unique<BinaryDecisionDiagram>(
-            path_limit > 0 ? path_limit
-                           : BinaryDecisionDiagram::kDefaultMaxPaths)),
-        evaluator_(
-            std::make_unique<SaturatingBddEvaluator>(path_limit, bdd_.get())) {}
+            complexity_limit > 0
+                ? complexity_limit
+                : BinaryDecisionDiagram::kDefaultMaxComplexity)),
+        evaluator_(std::make_unique<SaturatingBddEvaluator>(complexity_limit,
+                                                            bdd_.get())) {}
 
-  int64_t path_limit() const { return path_limit_; }
+  int64_t complexity_limit() const { return complexity_limit_; }
 
   std::optional<SharedLeafTypeTree<TernaryVector>> GetTernary(
       Node* node) const override;
@@ -151,7 +151,7 @@ class BddQueryEngine
         << location;
     SaturatingBddNodeIndex node =
         info->Get(location.tree_index()).at(location.bit_index());
-    if (std::holds_alternative<TooManyPaths>(node)) {
+    if (std::holds_alternative<BddSaturated>(node)) {
       return std::nullopt;
     }
     return std::get<BddNodeIndex>(node);
@@ -165,7 +165,7 @@ class BddQueryEngine
     }
     SaturatingBddNodeIndex node =
         info->Get(location.tree_index()).at(location.bit_index());
-    if (std::holds_alternative<TooManyPaths>(node)) {
+    if (std::holds_alternative<BddSaturated>(node)) {
       return GetVariableFor(location);
     }
     return std::get<BddNodeIndex>(node);
@@ -226,23 +226,23 @@ class BddQueryEngine
   // !(A && B) <=> A implies !B
   bool MutuallyExclusive(const BddNodeIndex& a, const BddNodeIndex& b) const;
 
-  // Returns true if the expression of the given BDD node exceeds the path
-  // limit.
+  // Returns true if the expression of the given BDD node exceeds the
+  // complexity limit.
   // TODO(meheff): This should be part of the BDD itself where a query can be
-  // performed and the BDD method returns a union of path limit exceeded or
-  // the result of the query.
-  bool ExceedsPathLimit(SaturatingBddNodeIndex node) const {
-    if (path_limit_ <= 0) {
+  // performed and the BDD method returns a union of complexity limit exceeded
+  // or the result of the query.
+  bool ExceedsComplexityLimit(SaturatingBddNodeIndex node) const {
+    if (complexity_limit_ <= 0) {
       return false;
     }
-    if (HasTooManyPaths(node)) {
+    if (IsBddSaturated(node)) {
       return true;
     }
-    return bdd().path_count(std::get<BddNodeIndex>(node)) > path_limit_;
+    return bdd().complexity(std::get<BddNodeIndex>(node)) > complexity_limit_;
   }
 
-  // The maximum number of paths in expression in the BDD before truncating.
-  int64_t path_limit_;
+  // The maximum complexity of an expression in the BDD before truncating.
+  int64_t complexity_limit_;
 
   std::optional<std::function<bool(const Node*)>> node_filter_;
 

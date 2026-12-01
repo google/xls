@@ -1088,7 +1088,7 @@ absl::StatusOr<bool> AreStreamingOutputsMutuallyExclusive(
 
   // Use BDD query engine to determine predicates are such that
   // if one is true, the rest are false.
-  BddQueryEngine query_engine(BddQueryEngine::kDefaultPathLimit,
+  BddQueryEngine query_engine(BddQueryEngine::kDefaultComplexityLimit,
                               UseNodeForMutualExclusionBDD);
   XLS_RETURN_IF_ERROR(query_engine.Populate(block).status());
 

@@ -2439,7 +2439,7 @@ ResourceSharingPass::VisibilityAnalyses::Create(FunctionBase* f,
   XLS_RETURN_IF_ERROR(post_dom->Attach(f).status());
 
   auto bdd_engine =
-      std::make_unique<BddQueryEngine>(config.max_path_count_for_bdd_engine);
+      std::make_unique<BddQueryEngine>(config.max_complexity_for_bdd_engine);
   XLS_RETURN_IF_ERROR(bdd_engine->Populate(f).status());
 
   auto bpa = std::make_unique<BitProvenanceAnalysis>();
@@ -2447,7 +2447,7 @@ ResourceSharingPass::VisibilityAnalyses::Create(FunctionBase* f,
   XLS_ASSIGN_OR_RETURN(
       auto op_visibility,
       OperandVisibilityAnalysis::Create(
-          config.max_path_count_for_edge_in_general_visibility_analysis,
+          config.max_complexity_for_edge_in_general_visibility_analysis,
           nda.get(), bdd_engine.get()));
   auto op_visibility_ptr =
       std::make_unique<OperandVisibilityAnalysis>(std::move(op_visibility));
@@ -2457,7 +2457,7 @@ ResourceSharingPass::VisibilityAnalyses::Create(FunctionBase* f,
                                             bdd_engine.get(), post_dom.get()));
 
   XLS_ASSIGN_OR_RETURN(auto op_vis_large, OperandVisibilityAnalysis::Create(
-                                              bdd_engine->path_limit(),
+                                              bdd_engine->complexity_limit(),
                                               nda.get(), bdd_engine.get()));
   auto op_vis_large_ptr =
       std::make_unique<OperandVisibilityAnalysis>(std::move(op_vis_large));

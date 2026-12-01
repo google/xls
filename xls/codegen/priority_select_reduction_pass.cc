@@ -48,7 +48,7 @@ absl::StatusOr<bool> PrioritySelectReductionPass::RunInternal(
     }
     CodegenMetadata& metadata = context.GetMetadataForBlock(block.get());
 
-    BddQueryEngine query_engine(BddQueryEngine::kDefaultPathLimit);
+    BddQueryEngine query_engine(BddQueryEngine::kDefaultComplexityLimit);
     XLS_RETURN_IF_ERROR(query_engine.Populate(block.get()).status());
     XLS_ASSIGN_OR_RETURN(std::vector<Node*> reverse_topo_sort_nodes,
                          ReverseTopoSort(block.get()));

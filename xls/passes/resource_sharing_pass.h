@@ -194,8 +194,8 @@ class ResourceSharingPass : public OptimizationFunctionBasePass {
     const uint64_t max_delay_increase;
     const uint64_t max_delay_increase_per_fold;
     const int64_t max_edges_to_handle;
-    const int64_t max_path_count_for_edge_in_general_visibility_analysis;
-    const int64_t max_path_count_for_bdd_engine;
+    const int64_t max_complexity_for_edge_in_general_visibility_analysis;
+    const int64_t max_complexity_for_bdd_engine;
   };
   template <typename Sink>
   friend void AbslStringify(Sink& sink, const Config& config) {
@@ -205,13 +205,13 @@ class ResourceSharingPass : public OptimizationFunctionBasePass {
                  "max_delay_increase=%d,"
                  "max_delay_increase_per_fold=%d,"
                  "max_edges_to_handle=%d,"
-                 "max_path_count_for_general_visibility_analysis=%d,"
-                 "max_path_count_for_bdd_engine=%d",
+                 "max_complexity_for_general_visibility_analysis=%d,"
+                 "max_complexity_for_bdd_engine=%d",
                  config.min_area_savings, config.max_delay_spread_squared,
                  config.max_delay_increase, config.max_delay_increase_per_fold,
                  config.max_edges_to_handle,
-                 config.max_path_count_for_edge_in_general_visibility_analysis,
-                 config.max_path_count_for_bdd_engine);
+                 config.max_complexity_for_edge_in_general_visibility_analysis,
+                 config.max_complexity_for_bdd_engine);
   }
 
   // TODO: area vs. delay trade-off heuristics in resource sharing should be
@@ -228,12 +228,12 @@ class ResourceSharingPass : public OptimizationFunctionBasePass {
   // avoids large visibility expressions that will likely be disqualified later
   // also, pruning edges is O(edges^2), so this value should be relatively small
   static constexpr int64_t kDefaultMaxEdgesToHandle = 50;
-  // the BDD expression path count for each edge is much more constrained than
-  // the total path count to prevent a conservatively chosen visibility
+  // the BDD expression complexity for each edge is much more constrained than
+  // the total complexity to prevent a conservatively chosen visibility
   // expression being dominated by a single, complicated edge.
   static constexpr int64_t
-      kDefaultMaxPathCountForEdgeInGeneralVisibilityAnalysis = 64;
-  static constexpr int64_t kDefaultMaxPathCountForBddEngine = 4096;
+      kDefaultMaxComplexityForEdgeInGeneralVisibilityAnalysis = 64;
+  static constexpr int64_t kDefaultMaxComplexityForBddEngine = 4096;
 
   struct MutuallyExclPair {
     Node* one;
@@ -503,15 +503,15 @@ class ResourceSharingPass : public OptimizationFunctionBasePass {
       uint64_t max_delay_increase = kDefaultMaxDelayIncrease,
       uint64_t max_delay_increase_per_fold = kDefaultMaxDelayIncreasePerFold,
       int64_t max_edges_to_handle = kDefaultMaxEdgesToHandle,
-      int64_t max_path_count_for_edge_in_general_visibility_analysis =
-          kDefaultMaxPathCountForEdgeInGeneralVisibilityAnalysis,
-      int64_t max_path_count_for_bdd_engine = kDefaultMaxPathCountForBddEngine)
+      int64_t max_complexity_for_edge_in_general_visibility_analysis =
+          kDefaultMaxComplexityForEdgeInGeneralVisibilityAnalysis,
+      int64_t max_complexity_for_bdd_engine = kDefaultMaxComplexityForBddEngine)
       : OptimizationFunctionBasePass(kName, "Resource Sharing"),
         profitability_guard_(profitability_guard),
         config_(min_area_savings, max_delay_spread_squared, max_delay_increase,
                 max_delay_increase_per_fold, max_edges_to_handle,
-                max_path_count_for_edge_in_general_visibility_analysis,
-                max_path_count_for_bdd_engine) {}
+                max_complexity_for_edge_in_general_visibility_analysis,
+                max_complexity_for_bdd_engine) {}
 
   constexpr static Config kDefaultConfig = {
       .min_area_savings = ResourceSharingPass::kDefaultMinAreaSavings,
@@ -521,11 +521,11 @@ class ResourceSharingPass : public OptimizationFunctionBasePass {
       .max_delay_increase_per_fold =
           ResourceSharingPass::kDefaultMaxDelayIncreasePerFold,
       .max_edges_to_handle = ResourceSharingPass::kDefaultMaxEdgesToHandle,
-      .max_path_count_for_edge_in_general_visibility_analysis =
+      .max_complexity_for_edge_in_general_visibility_analysis =
           ResourceSharingPass::
-              kDefaultMaxPathCountForEdgeInGeneralVisibilityAnalysis,
-      .max_path_count_for_bdd_engine =
-          ResourceSharingPass::kDefaultMaxPathCountForBddEngine,
+              kDefaultMaxComplexityForEdgeInGeneralVisibilityAnalysis,
+      .max_complexity_for_bdd_engine =
+          ResourceSharingPass::kDefaultMaxComplexityForBddEngine,
   };
 
   RedundancyGuard GetRedundancyGuard(
@@ -543,8 +543,8 @@ class ResourceSharingPass : public OptimizationFunctionBasePass {
         config_(kDefaultMinAreaSavings, kDefaultMaxDelaySpreadSquared,
                 kDefaultMaxDelayIncrease, kDefaultMaxDelayIncreasePerFold,
                 kDefaultMaxEdgesToHandle,
-                kDefaultMaxPathCountForEdgeInGeneralVisibilityAnalysis,
-                kDefaultMaxPathCountForBddEngine) {}
+                kDefaultMaxComplexityForEdgeInGeneralVisibilityAnalysis,
+                kDefaultMaxComplexityForBddEngine) {}
 
   virtual absl::StatusOr<std::vector<std::unique_ptr<NaryFoldingAction>>>
   SelectFoldingActions(

@@ -127,12 +127,12 @@ absl::StatusOr<xls::UnionQueryEngine> MakeQueryEngine(
   switch (level) {
     case xls_ir_analysis_level_fast:
       return xls::UnionQueryEngine::Of(
-          xls::BddQueryEngine(xls::BddQueryEngine::kDefaultPathLimit),
+          xls::BddQueryEngine(xls::BddQueryEngine::kDefaultComplexityLimit),
           xls::PartialInfoQueryEngine(), xls::ProcStateRangeQueryEngine(),
           xls::BitCountQueryEngine());
     case xls_ir_analysis_level_range_with_context:
       return xls::UnionQueryEngine::Of(
-          xls::BddQueryEngine(xls::BddQueryEngine::kDefaultPathLimit),
+          xls::BddQueryEngine(xls::BddQueryEngine::kDefaultComplexityLimit),
           xls::PartialInfoQueryEngine(), xls::ProcStateRangeQueryEngine(),
           xls::BitCountQueryEngine(), xls::ContextSensitiveRangeQueryEngine());
     default:
