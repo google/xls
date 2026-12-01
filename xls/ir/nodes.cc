@@ -1212,6 +1212,19 @@ bool RegisterWrite::IsDefinitelyEqualTo(const Node* other) const {
          has_reset_ == other->As<RegisterWrite>()->has_reset_;
 }
 
+bool InstantiationConnection::IsDefinitelyEqualTo(const Node* other) const {
+  if (this == other) {
+    return true;
+  }
+  if (!Node::IsDefinitelyEqualTo(other)) {
+    return false;
+  }
+
+  const auto* other_conn = other->As<InstantiationConnection>();
+  return instantiation_ == other_conn->instantiation_ &&
+         port_name_ == other_conn->port_name_;
+}
+
 InstantiationOutput::InstantiationOutput(const SourceInfo& loc,
                                          Instantiation* instantiation,
                                          std::string_view port_name,
@@ -1227,18 +1240,6 @@ absl::StatusOr<Node*> InstantiationOutput::CloneInNewFunction(
   XLS_RET_CHECK_EQ(operand_count(), new_operands.size());
   return new_function->MakeNodeWithName<InstantiationOutput>(
       loc(), instantiation(), port_name(), GetNameView());
-}
-
-bool InstantiationOutput::IsDefinitelyEqualTo(const Node* other) const {
-  if (this == other) {
-    return true;
-  }
-  if (!Node::IsDefinitelyEqualTo(other)) {
-    return false;
-  }
-
-  return instantiation_ == other->As<InstantiationOutput>()->instantiation_ &&
-         port_name_ == other->As<InstantiationOutput>()->port_name_;
 }
 
 InstantiationInput::InstantiationInput(const SourceInfo& loc, Node* data,
@@ -1257,18 +1258,6 @@ absl::StatusOr<Node*> InstantiationInput::CloneInNewFunction(
   XLS_RET_CHECK_EQ(operand_count(), new_operands.size());
   return new_function->MakeNodeWithName<InstantiationInput>(
       loc(), new_operands[0], instantiation(), port_name(), GetNameView());
-}
-
-bool InstantiationInput::IsDefinitelyEqualTo(const Node* other) const {
-  if (this == other) {
-    return true;
-  }
-  if (!Node::IsDefinitelyEqualTo(other)) {
-    return false;
-  }
-
-  return instantiation_ == other->As<InstantiationInput>()->instantiation_ &&
-         port_name_ == other->As<InstantiationInput>()->port_name_;
 }
 
 absl::StatusOr<GateType> ParseGateType(std::string_view gate_type) {
@@ -1439,16 +1428,16 @@ absl::StatusOr<Node*> Next::CloneInNewFunction(
     new_predicate = new_operands[pred_idx];
   }
 
-    XLS_RET_CHECK(new_function->IsProc())
-        << this << " cloning into " << new_function;
-    XLS_ASSIGN_OR_RETURN(
-        int64_t idx,
-        function_base()->AsProcOrDie()->GetStateElementIndex(state_element()));
-    XLS_RET_CHECK_LT(idx, new_function->AsProcOrDie()->GetStateElementCount());
-    return new_function->MakeNodeWithName<Next>(
-        loc(), new_function->AsProcOrDie()->GetStateElement(idx),
-        new_operands[value_operand_number()], new_predicate, label(),
-        GetNameView());
+  XLS_RET_CHECK(new_function->IsProc())
+      << this << " cloning into " << new_function;
+  XLS_ASSIGN_OR_RETURN(
+      int64_t idx,
+      function_base()->AsProcOrDie()->GetStateElementIndex(state_element()));
+  XLS_RET_CHECK_LT(idx, new_function->AsProcOrDie()->GetStateElementCount());
+  return new_function->MakeNodeWithName<Next>(
+      loc(), new_function->AsProcOrDie()->GetStateElement(idx),
+      new_operands[value_operand_number()], new_predicate, label(),
+      GetNameView());
 }
 
 bool Select::AllCases(const std::function<bool(Node*)>& p) const {
