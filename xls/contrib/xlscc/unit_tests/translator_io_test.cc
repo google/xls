@@ -1110,6 +1110,47 @@ TEST_F(TranslatorIOTest, UnrolledConditionalIO) {
          /*outputs=*/{IOOpTest("out", 5, true)});
 }
 
+TEST_F(TranslatorIOTest, NonblockingReadInUnrolledLoopCondition) {
+  const std::string content = R"(
+       #include "/xls_builtin.h"
+       #pragma hls_top
+       void my_package(__xls_channel<int>& in,
+                       __xls_channel<int>& out) {
+         int sum = 0;
+         int v = 0;
+         #pragma hls_unroll yes
+         for (int i = 0; i < 3 && in.nb_read(v); ++i) {
+           sum += v;
+         }
+         out.write(sum);
+       })";
+
+  auto ready = [](int value) {
+    return xls::Value::Tuple(
+        {xls::Value(xls::SBits(value, 32)), xls::Value::Bool(true)});
+  };
+  auto not_ready = [](int value) {
+    return xls::Value::Tuple(
+        {xls::Value(xls::SBits(value, 32)), xls::Value::Bool(false)});
+  };
+  // As in C++, the condition is evaluated once before each iteration: the
+  // reads are the checks before iterations 0-2. In the check before iteration
+  // 3, `i < 3` is a compile-time false, so the read is short-circuited and no
+  // IO op is generated for it.
+  IOTest(content,
+         /*inputs=*/
+         {IOOpTest("in", ready(1), true), IOOpTest("in", ready(2), true),
+          IOOpTest("in", ready(4), true)},
+         /*outputs=*/{IOOpTest("out", 1 + 2 + 4, true)});
+  // The loop exits at the first read without data. The check before iteration
+  // 2 is still generated, but its condition is false.
+  IOTest(content,
+         /*inputs=*/
+         {IOOpTest("in", ready(1), true), IOOpTest("in", not_ready(2), true),
+          IOOpTest("in", ready(4), false)},
+         /*outputs=*/{IOOpTest("out", 1, true)});
+}
+
 TEST_F(TranslatorIOTest, UnrolledSubroutine) {
   const std::string content = R"(
        #include "/xls_builtin.h"

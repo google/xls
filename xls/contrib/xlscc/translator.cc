@@ -119,6 +119,27 @@ const clang::Expr* GetCastsSubexpr(const clang::Expr* expr) {
   return expr;
 }
 
+// Returns true if `context_stack` is currently within a subcontext that does
+// not propagate up within the current function.
+bool InNonPropagatingSubcontext(
+    const std::list<xlscc::TranslationContext>& context_stack) {
+  if (context_stack.empty()) {
+    return false;
+  }
+  const xlscc::GeneratedFunction* current_function = context_stack.front().sf;
+  for (auto it = context_stack.begin(); it != context_stack.end(); ++it) {
+    auto next_context = std::next(it);
+    if (next_context == context_stack.end() ||
+        next_context->sf != current_function) {
+      break;
+    }
+    if (!it->propagate_up) {
+      return true;
+    }
+  }
+  return false;
+}
+
 }  // namespace
 
 namespace xlscc {
@@ -2150,7 +2171,9 @@ absl::StatusOr<CValue> Translator::GetOnReset(const xls::SourceInfo& loc) {
                                       /*init_lvalue=*/nullptr, loc,
                                       /*check_unique_ids=*/false));
   }
-  context().sf->uses_on_reset = true;
+  if (!InNonPropagatingSubcontext(context_stack_)) {
+    context().sf->uses_on_reset = true;
+  }
 
   return context().variables.at(on_reset_decl);
 }
@@ -2797,11 +2820,6 @@ absl::Status Translator::DeclareStatic(
                            loc, check_unique_ids, /*declare_up_stack=*/true);
   }
 
-  context().sf->declaration_order_by_name_[lvalue] =
-      ++context().sf->declaration_count;
-
-  context().sf->static_values[lvalue] = init;
-
   // Mangle the name since statics with the same name may occur in different
   // contexts
   std::string xls_name = XLSNameMangle(clang::GlobalDecl(lvalue));
@@ -2809,8 +2827,31 @@ absl::Status Translator::DeclareStatic(
   XLS_ASSIGN_OR_RETURN(xls::Type * xls_type,
                        TranslateTypeToXLS(init.type(), loc));
 
-  const TrackedBValue bval = context().fb->Param(xls_name, xls_type, loc);
+  // Inside a discarded analysis or trial-unroll subcontext, represent the
+  // static with a temporary parameter removed at slice completion instead of
+  // registering a permanent parameter on the enclosing function.
+  const bool masked = InNonPropagatingSubcontext(context_stack_);
+  const std::string param_name =
+      masked ? absl::StrFormat("__masked_static_%s_%i", xls_name,
+                               next_masked_op_param_number_++)
+             : xls_name;
+
+  const TrackedBValue bval = context().fb->Param(param_name, xls_type, loc);
   XLSCC_CHECK(bval.valid(), loc);
+
+  const CValue init_cval(bval, init.type(), /*disable_type_check=*/false,
+                         init_lvalue);
+
+  if (masked) {
+    context().sf->masked_op_params_to_remove.push_back(
+        bval.node()->As<xls::Param>());
+    return DeclareVariable(lvalue, init_cval, loc, check_unique_ids);
+  }
+
+  context().sf->declaration_order_by_name_[lvalue] =
+      ++context().sf->declaration_count;
+
+  context().sf->static_values[lvalue] = init;
 
   if (generate_new_fsm_) {
     XLSCC_CHECK(!context().sf->slices.empty(), loc);
@@ -2827,9 +2868,6 @@ absl::Status Translator::DeclareStatic(
     context().sf->slices.back().side_effecting_parameters.push_back(
         side_effecting_param);
   }
-
-  const CValue init_cval(bval, init.type(), /*disable_type_check=*/false,
-                         init_lvalue);
 
   return DeclareVariable(lvalue, init_cval, loc, check_unique_ids,
                          /*declare_up_stack=*/true);

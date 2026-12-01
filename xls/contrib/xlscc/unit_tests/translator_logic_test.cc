@@ -1583,6 +1583,21 @@ TEST_F(TranslatorLogicTest, WhileUnroll) {
   Run({{"a", 11}, {"b", 20}}, 611, content);
 }
 
+TEST_F(TranslatorLogicTest, WhileUnrollSideEffectInCondition) {
+  std::string_view content = R"(
+      long long my_package(long long a, long long b) {
+        int i = 0;
+        #pragma hls_unroll yes
+        while (i++ < 4) {
+          a += b;
+        }
+        return (i * 100) + a;
+      })";
+  // The condition is evaluated exactly once per check, so the body runs 4
+  // times and the 5th check leaves i at 5.
+  Run({{"a", 11}, {"b", 20}}, 500 + 11 + 4 * 20, content);
+}
+
 TEST_F(TranslatorLogicTest, DoWhileUnroll) {
   std::string_view content = R"(
       long long my_package(long long a, long long b) {

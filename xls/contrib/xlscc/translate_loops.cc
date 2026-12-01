@@ -289,6 +289,17 @@ Translator::GenerateIR_LoopImplImpl(
   // as this must be preserved for the phis to be created. Therefore this must
   // be checked before that boundary.
   if (cond_expr != nullptr && !always_first_iter) {
+    // This translation of the condition is only analyzed, never executed: the
+    // condition is translated again, with its side effects, before the first
+    // iteration below. As in the trial unroll in GenerateIR_LoopImpl(), mask
+    // IO and discard variable updates so that a condition with side effects,
+    // such as `while (in.nb_read(v))` or `while (i++ < n)`, is not evaluated
+    // one extra time.
+    PushContextGuard analysis_guard(*this, loc);
+    context().propagate_up = false;
+    context().mask_memory_writes = true;
+    context().mask_io_other_than_memory_writes = true;
+
     XLS_ASSIGN_OR_RETURN(CValue cond_expr_cval,
                          GenerateIR_Expr(cond_expr, loc));
     CHECK(cond_expr_cval.type()->Is<CBoolType>());
@@ -300,6 +311,7 @@ Translator::GenerateIR_LoopImplImpl(
         BitMustBe(true, cond_bval, current_solver, current_z3_translator, loc));
 
     first_iter_cond_must_be_true = condition_must_be_true;
+    unique_decl_ids_ = saved_check_ids;
   }
 
   IOOp* begin_op = nullptr;
