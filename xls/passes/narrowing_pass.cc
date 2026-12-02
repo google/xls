@@ -768,6 +768,33 @@ class NarrowVisitor final : public DfsVisitorWithDefault {
     return Change();
   }
 
+  // Narrows the shift amount of a shift operation by stripping leading known
+  // zeros, or redundant leading sign bits when the retained sign bit is at or
+  // above the shift saturation width.
+  absl::StatusOr<Node*> MaybeNarrowShiftAmount(Node* shift) {
+    Node* shift_value = shift->operand(0);
+    Node* shift_amnt = shift->operand(1);
+    int64_t narrowed_width = UnsignedNarrowedWidth(shift_amnt, shift);
+
+    // If the shift amount has redundant leading sign bits, dropping them
+    // preserves non-negative values unchanged. Negative values still have
+    // their MSB set, so as long as 2^(new_width - 1) >= width(shift_value),
+    // both the original and narrowed amounts saturate the shift identically.
+    if (shift_value->BitCountOrDie() > 0) {
+      int64_t min_saturating_width =
+          static_cast<int64_t>(CeilOfLog2(shift_value->BitCountOrDie())) + 1;
+      int64_t sign_narrowed_width = std::max(
+          SignedNarrowedWidth(shift_amnt, shift), min_saturating_width);
+      narrowed_width = std::min(narrowed_width, sign_narrowed_width);
+    }
+
+    if (narrowed_width < shift_amnt->BitCountOrDie()) {
+      return shift->function_base()->MakeNode<BitSlice>(
+          shift->loc(), shift_amnt, /*start=*/0, /*width=*/narrowed_width);
+    }
+    return shift_amnt;
+  }
+
   // If leading bits are known of the shift-value we can remove any where the
   // unknown bits cannot overwrite them. We will also narrow shift_amnt and
   // split the value based on the calculated ranges of shift_amnt.
@@ -823,17 +850,8 @@ class NarrowVisitor final : public DfsVisitorWithDefault {
       return Change(shll, res);
     };
 
-    Node* narrowed_shift_amnt;
-    int64_t leading_amnt_zeros = CountLeadingKnownZeros(shift_amnt, shll);
-    if (leading_amnt_zeros > 0) {
-      XLS_ASSIGN_OR_RETURN(
-          narrowed_shift_amnt,
-          shll->function_base()->MakeNode<BitSlice>(
-              shll->loc(), shift_amnt, /*start=*/0,
-              /*width=*/shift_amnt->BitCountOrDie() - leading_amnt_zeros));
-    } else {
-      narrowed_shift_amnt = shift_amnt;
-    }
+    XLS_ASSIGN_OR_RETURN(Node * narrowed_shift_amnt,
+                         MaybeNarrowShiftAmount(shll));
 
     // Trailing Zero Narrowing:
     // If shift_value has Z trailing known zeros, we can slice off the bottom Z
@@ -989,18 +1007,8 @@ class NarrowVisitor final : public DfsVisitorWithDefault {
       }
       return Change();
     }
-    Node* narrowed_shift_amnt;
-    int64_t leading_amnt_zeros = CountLeadingKnownZeros(shift_amnt, shift);
-    if (leading_amnt_zeros > 0) {
-      XLS_ASSIGN_OR_RETURN(
-          narrowed_shift_amnt,
-          shift->function_base()->MakeNode<BitSlice>(
-              shift->loc(), shift_amnt, /*start=*/0,
-              /*width=*/shift_amnt->BitCountOrDie() - leading_amnt_zeros));
-      XLS_RETURN_IF_ERROR(Change());
-    } else {
-      narrowed_shift_amnt = shift_amnt;
-    }
+    XLS_ASSIGN_OR_RETURN(Node * narrowed_shift_amnt,
+                         MaybeNarrowShiftAmount(shift));
     if (to_ext_bit_count == shift->BitCountOrDie()) {
       // All bits are important to result, can't narrow the shift_value.
       if (narrowed_shift_amnt != shift_amnt) {

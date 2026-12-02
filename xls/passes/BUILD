@@ -3901,6 +3901,7 @@ cc_test(
         "//xls/ir:function_builder",
         "//xls/ir:ir_matcher",
         "//xls/ir:ir_test_base",
+        "//xls/ir:op",
         "//xls/ir:value",
         "//xls/solvers:ir_equivalence_testutils",
         "@abseil-cpp//absl/base:log_severity",
