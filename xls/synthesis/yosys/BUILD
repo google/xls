@@ -15,7 +15,7 @@
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
-load("//xls/build_rules:py_oss_defs.bzl", "pytype_strict_contrib_test")
+load("@rules_python//python:py_test.bzl", "py_test")
 
 package(
     default_applicable_licenses = ["//:license"],
@@ -103,7 +103,7 @@ cc_binary(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "yosys_server_test",
     srcs = ["yosys_server_test.py"],
     data = [
