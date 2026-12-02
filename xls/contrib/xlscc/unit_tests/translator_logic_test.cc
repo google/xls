@@ -4659,7 +4659,8 @@ std::string GenerateEnumDef(std::vector<std::optional<int64_t>> variants) {
 
 TEST_F(TranslatorLogicTest, EnumSingleZeroVariant) {
   auto content = GenerateEnumDef({0});
-  XLS_ASSERT_OK_AND_ASSIGN(std::string ir, SourceToIr(content, nullptr));
+  XLS_ASSERT_OK_AND_ASSIGN([[maybe_unused]] std::string ir,
+                           SourceToIr(content, nullptr));
   XLS_ASSERT_OK_AND_ASSIGN(auto meta, translator_->GenerateMetadata());
   int expected_width = 1;
   bool expected_sign = false;
@@ -4671,7 +4672,8 @@ TEST_F(TranslatorLogicTest, EnumSingleZeroVariant) {
 
 TEST_F(TranslatorLogicTest, EnumSinglePositiveVariant) {
   auto content = GenerateEnumDef({7});
-  XLS_ASSERT_OK_AND_ASSIGN(std::string ir, SourceToIr(content, nullptr));
+  XLS_ASSERT_OK_AND_ASSIGN([[maybe_unused]] std::string ir,
+                           SourceToIr(content, nullptr));
   XLS_ASSERT_OK_AND_ASSIGN(auto meta, translator_->GenerateMetadata());
   int expected_width = 3;
   bool expected_sign = false;
@@ -4683,7 +4685,8 @@ TEST_F(TranslatorLogicTest, EnumSinglePositiveVariant) {
 
 TEST_F(TranslatorLogicTest, EnumSingleNegativeVariant) {
   auto content = GenerateEnumDef({-128});
-  XLS_ASSERT_OK_AND_ASSIGN(std::string ir, SourceToIr(content, nullptr));
+  XLS_ASSERT_OK_AND_ASSIGN([[maybe_unused]] std::string ir,
+                           SourceToIr(content, nullptr));
   XLS_ASSERT_OK_AND_ASSIGN(auto meta, translator_->GenerateMetadata());
   int expected_width = 8;
   bool expected_sign = true;
@@ -4696,7 +4699,8 @@ TEST_F(TranslatorLogicTest, EnumSingleNegativeVariant) {
 // TODO(comc): 32-bit unsigned enums are currently not supported
 TEST_F(TranslatorLogicTest, EnumMinNegativeVariant) {
   auto content = GenerateEnumDef({0x80000000});
-  XLS_ASSERT_OK_AND_ASSIGN(std::string ir, SourceToIr(content, nullptr));
+  XLS_ASSERT_OK_AND_ASSIGN([[maybe_unused]] std::string ir,
+                           SourceToIr(content, nullptr));
   XLS_ASSERT_OK_AND_ASSIGN(auto meta, translator_->GenerateMetadata());
   int expected_width = 32;
   bool expected_sign = true;
@@ -4708,7 +4712,8 @@ TEST_F(TranslatorLogicTest, EnumMinNegativeVariant) {
 
 TEST_F(TranslatorLogicTest, EnumMaxPositiveVariant) {
   auto content = GenerateEnumDef({0x7FFFFFFF});
-  XLS_ASSERT_OK_AND_ASSIGN(std::string ir, SourceToIr(content, nullptr));
+  XLS_ASSERT_OK_AND_ASSIGN([[maybe_unused]] std::string ir,
+                           SourceToIr(content, nullptr));
   XLS_ASSERT_OK_AND_ASSIGN(auto meta, translator_->GenerateMetadata());
   int expected_width = 31;
   bool expected_sign = false;
@@ -4720,7 +4725,8 @@ TEST_F(TranslatorLogicTest, EnumMaxPositiveVariant) {
 
 TEST_F(TranslatorLogicTest, EnumAutoNumbered) {
   auto content = GenerateEnumDef({std::nullopt, std::nullopt, std::nullopt});
-  XLS_ASSERT_OK_AND_ASSIGN(std::string ir, SourceToIr(content, nullptr));
+  XLS_ASSERT_OK_AND_ASSIGN([[maybe_unused]] std::string ir,
+                           SourceToIr(content, nullptr));
   XLS_ASSERT_OK_AND_ASSIGN(auto meta, translator_->GenerateMetadata());
   int expected_width = 2;
   bool expected_sign = false;
@@ -4732,7 +4738,8 @@ TEST_F(TranslatorLogicTest, EnumAutoNumbered) {
 
 TEST_F(TranslatorLogicTest, EnumAutoNumberedAboveZero4Bit) {
   auto content = GenerateEnumDef({0, 14, std::nullopt});
-  XLS_ASSERT_OK_AND_ASSIGN(std::string ir, SourceToIr(content, nullptr));
+  XLS_ASSERT_OK_AND_ASSIGN([[maybe_unused]] std::string ir,
+                           SourceToIr(content, nullptr));
   XLS_ASSERT_OK_AND_ASSIGN(auto meta, translator_->GenerateMetadata());
   int expected_width = 4;
   bool expected_sign = false;
@@ -4744,7 +4751,8 @@ TEST_F(TranslatorLogicTest, EnumAutoNumberedAboveZero4Bit) {
 
 TEST_F(TranslatorLogicTest, EnumAutoNumberedAboveZero5Bit) {
   auto content = GenerateEnumDef({0, 15, std::nullopt});
-  XLS_ASSERT_OK_AND_ASSIGN(std::string ir, SourceToIr(content, nullptr));
+  XLS_ASSERT_OK_AND_ASSIGN([[maybe_unused]] std::string ir,
+                           SourceToIr(content, nullptr));
   XLS_ASSERT_OK_AND_ASSIGN(auto meta, translator_->GenerateMetadata());
   int expected_width = 5;
   bool expected_sign = false;
@@ -4756,7 +4764,8 @@ TEST_F(TranslatorLogicTest, EnumAutoNumberedAboveZero5Bit) {
 
 TEST_F(TranslatorLogicTest, EnumAutoNumberedNegative) {
   auto content = GenerateEnumDef({-16, std::nullopt});
-  XLS_ASSERT_OK_AND_ASSIGN(std::string ir, SourceToIr(content, nullptr));
+  XLS_ASSERT_OK_AND_ASSIGN([[maybe_unused]] std::string ir,
+                           SourceToIr(content, nullptr));
   XLS_ASSERT_OK_AND_ASSIGN(auto meta, translator_->GenerateMetadata());
   int expected_width = 5;
   bool expected_sign = true;

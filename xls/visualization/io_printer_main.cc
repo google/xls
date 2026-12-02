@@ -88,7 +88,7 @@ absl::Status RealMain(std::string_view ir_path,
   XLS_ASSIGN_OR_RETURN(auto package,
                        Parser::ParsePackage(package_text, ir_path));
   if (schedule_proto_path.has_value()) {
-    XLS_ASSIGN_OR_RETURN(std::string schedule_proto_text,
+    XLS_ASSIGN_OR_RETURN([[maybe_unused]] std::string schedule_proto_text,
                          GetFileContents(*schedule_proto_path));
     PackageScheduleProto schedule_pb;
     XLS_RETURN_IF_ERROR(ParseTextProtoFile(*schedule_proto_path, &schedule_pb));

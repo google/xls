@@ -344,7 +344,6 @@ absl::Status XlsccTestBase::ScanFile(
     xls::TempFile& temp, std::vector<std::string_view> argv,
     xlscc::CCParser* translator, const char* top_name,
     const char* top_class_name) {
-  std::string ps = temp.path();
 
   absl::Status ret;
   argv.push_back("-Werror");

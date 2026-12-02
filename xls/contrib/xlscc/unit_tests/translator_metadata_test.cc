@@ -147,7 +147,8 @@ TEST_F(TranslatorMetadataTest, NamespaceStructArray) {
       }
     })";
 
-  XLS_ASSERT_OK_AND_ASSIGN(std::string ir, SourceToIr(content, nullptr));
+  XLS_ASSERT_OK_AND_ASSIGN([[maybe_unused]] std::string ir,
+                           SourceToIr(content, nullptr));
 
   XLS_ASSERT_OK_AND_ASSIGN(xlscc_metadata::MetadataOutput meta,
                            translator_->GenerateMetadata());
@@ -254,7 +255,8 @@ TEST_F(TranslatorMetadataTest, NamespaceNestedStruct) {
       }
     })";
 
-  XLS_ASSERT_OK_AND_ASSIGN(std::string ir, SourceToIr(content, nullptr));
+  XLS_ASSERT_OK_AND_ASSIGN([[maybe_unused]] std::string ir,
+                           SourceToIr(content, nullptr));
 
   XLS_ASSERT_OK_AND_ASSIGN(xlscc_metadata::MetadataOutput meta,
                            translator_->GenerateMetadata());
@@ -395,7 +397,8 @@ TEST_F(TranslatorMetadataTest, ArrayOfStructs) {
       }
     })";
 
-  XLS_ASSERT_OK_AND_ASSIGN(std::string ir, SourceToIr(content, nullptr));
+  XLS_ASSERT_OK_AND_ASSIGN([[maybe_unused]] std::string ir,
+                           SourceToIr(content, nullptr));
 
   XLS_ASSERT_OK_AND_ASSIGN(xlscc_metadata::MetadataOutput meta,
                            translator_->GenerateMetadata());
@@ -532,7 +535,8 @@ TEST_F(TranslatorMetadataTest, RefConstParams) {
       b += a;
     })";
 
-  XLS_ASSERT_OK_AND_ASSIGN(std::string ir, SourceToIr(content, nullptr));
+  XLS_ASSERT_OK_AND_ASSIGN([[maybe_unused]] std::string ir,
+                           SourceToIr(content, nullptr));
 
   XLS_ASSERT_OK_AND_ASSIGN(xlscc_metadata::MetadataOutput meta,
                            translator_->GenerateMetadata());
@@ -600,7 +604,8 @@ TEST_F(TranslatorMetadataTest, StaticInt) {
     }
     } // namespace foo
     )";
-  XLS_ASSERT_OK_AND_ASSIGN(std::string ir, SourceToIr(content, nullptr));
+  XLS_ASSERT_OK_AND_ASSIGN([[maybe_unused]] std::string ir,
+                           SourceToIr(content, nullptr));
   XLS_ASSERT_OK_AND_ASSIGN(xlscc_metadata::MetadataOutput meta,
                            translator_->GenerateMetadata());
 
@@ -664,7 +669,8 @@ TEST_F(TranslatorMetadataTest, StaticIntNegative) {
     }
     } // namespace foo
     )";
-  XLS_ASSERT_OK_AND_ASSIGN(std::string ir, SourceToIr(content, nullptr));
+  XLS_ASSERT_OK_AND_ASSIGN([[maybe_unused]] std::string ir,
+                           SourceToIr(content, nullptr));
   XLS_ASSERT_OK_AND_ASSIGN(xlscc_metadata::MetadataOutput meta,
                            translator_->GenerateMetadata());
 
@@ -728,7 +734,8 @@ TEST_F(TranslatorMetadataTest, StaticFloats) {
     }
     } // namespace foo
     )";
-  XLS_ASSERT_OK_AND_ASSIGN(std::string ir, SourceToIr(content, nullptr));
+  XLS_ASSERT_OK_AND_ASSIGN([[maybe_unused]] std::string ir,
+                           SourceToIr(content, nullptr));
   XLS_ASSERT_OK_AND_ASSIGN(xlscc_metadata::MetadataOutput meta,
                            translator_->GenerateMetadata());
 
@@ -805,7 +812,8 @@ TEST_F(TranslatorMetadataTest, StaticBool) {
       }
       return inner;
     })";
-  XLS_ASSERT_OK_AND_ASSIGN(std::string ir, SourceToIr(content, nullptr));
+  XLS_ASSERT_OK_AND_ASSIGN([[maybe_unused]] std::string ir,
+                           SourceToIr(content, nullptr));
   XLS_ASSERT_OK_AND_ASSIGN(xlscc_metadata::MetadataOutput meta,
                            translator_->GenerateMetadata());
 
@@ -861,7 +869,8 @@ TEST_F(TranslatorMetadataTest, StaticArray) {
       inner += x[1];
       return inner;
     })";
-  XLS_ASSERT_OK_AND_ASSIGN(std::string ir, SourceToIr(content, nullptr));
+  XLS_ASSERT_OK_AND_ASSIGN([[maybe_unused]] std::string ir,
+                           SourceToIr(content, nullptr));
   XLS_ASSERT_OK_AND_ASSIGN(xlscc_metadata::MetadataOutput meta,
                            translator_->GenerateMetadata());
 
@@ -940,7 +949,8 @@ TEST_F(TranslatorMetadataTest, StaticStruct) {
       static Something foo = {3, 11};
       return foo.x;
     })";
-  XLS_ASSERT_OK_AND_ASSIGN(std::string ir, SourceToIr(content, nullptr));
+  XLS_ASSERT_OK_AND_ASSIGN([[maybe_unused]] std::string ir,
+                           SourceToIr(content, nullptr));
   XLS_ASSERT_OK_AND_ASSIGN(xlscc_metadata::MetadataOutput meta,
                            translator_->GenerateMetadata());
 
@@ -1064,7 +1074,8 @@ TEST_F(TranslatorMetadataTest, Static2DArray) {
       inner += x[1][1];
       return inner;
     })";
-  XLS_ASSERT_OK_AND_ASSIGN(std::string ir, SourceToIr(content, nullptr));
+  XLS_ASSERT_OK_AND_ASSIGN([[maybe_unused]] std::string ir,
+                           SourceToIr(content, nullptr));
   XLS_ASSERT_OK_AND_ASSIGN(xlscc_metadata::MetadataOutput meta,
                            translator_->GenerateMetadata());
 
@@ -1161,7 +1172,8 @@ TEST_F(TranslatorMetadataTest, CharDeclarations) {
     int my_package(signed char sc, unsigned char uc, char jc) {
       return sc + (int)uc + (int)jc;
     })";
-  XLS_ASSERT_OK_AND_ASSIGN(std::string ir, SourceToIr(content, nullptr));
+  XLS_ASSERT_OK_AND_ASSIGN([[maybe_unused]] std::string ir,
+                           SourceToIr(content, nullptr));
   XLS_ASSERT_OK_AND_ASSIGN(xlscc_metadata::MetadataOutput meta,
                            translator_->GenerateMetadata());
 
@@ -1251,7 +1263,8 @@ TEST_F(TranslatorMetadataTest, SyntheticInt) {
     }
     )";
 
-  XLS_ASSERT_OK_AND_ASSIGN(std::string ir, SourceToIr(content, nullptr));
+  XLS_ASSERT_OK_AND_ASSIGN([[maybe_unused]] std::string ir,
+                           SourceToIr(content, nullptr));
 
   XLS_ASSERT_OK_AND_ASSIGN(xlscc_metadata::MetadataOutput meta,
                            translator_->GenerateMetadata());
@@ -1320,7 +1333,8 @@ TEST_F(TranslatorMetadataTest, StaticSyntheticInt) {
     }
     )";
 
-  XLS_ASSERT_OK_AND_ASSIGN(std::string ir, SourceToIr(content, nullptr));
+  XLS_ASSERT_OK_AND_ASSIGN([[maybe_unused]] std::string ir,
+                           SourceToIr(content, nullptr));
 
   XLS_ASSERT_OK_AND_ASSIGN(xlscc_metadata::MetadataOutput meta,
                            translator_->GenerateMetadata());
@@ -1385,7 +1399,8 @@ TEST_F(TranslatorMetadataTest, ReturnReference) {
       }
     };)";
 
-  XLS_ASSERT_OK_AND_ASSIGN(std::string ir, SourceToIr(content, nullptr));
+  XLS_ASSERT_OK_AND_ASSIGN([[maybe_unused]] std::string ir,
+                           SourceToIr(content, nullptr));
 
   XLS_ASSERT_OK_AND_ASSIGN(xlscc_metadata::MetadataOutput meta,
                            translator_->GenerateMetadata());
@@ -1478,7 +1493,8 @@ TEST_F(TranslatorMetadataTest, StaticBits) {
     }
     )";
 
-  XLS_ASSERT_OK_AND_ASSIGN(std::string ir, SourceToIr(content, nullptr));
+  XLS_ASSERT_OK_AND_ASSIGN([[maybe_unused]] std::string ir,
+                           SourceToIr(content, nullptr));
 
   XLS_ASSERT_OK_AND_ASSIGN(xlscc_metadata::MetadataOutput meta,
                            translator_->GenerateMetadata());
@@ -1653,7 +1669,8 @@ TEST_F(TranslatorMetadataTest, EnumMember) {
     };
     )";
 
-  XLS_ASSERT_OK_AND_ASSIGN(std::string ir, SourceToIr(content, nullptr));
+  XLS_ASSERT_OK_AND_ASSIGN([[maybe_unused]] std::string ir,
+                           SourceToIr(content, nullptr));
 
   XLS_ASSERT_OK_AND_ASSIGN(xlscc_metadata::MetadataOutput meta,
                            translator_->GenerateMetadata());
@@ -1741,7 +1758,8 @@ TEST_F(TranslatorMetadataTest, NoContextCrash) {
       }
     )";
 
-  XLS_ASSERT_OK_AND_ASSIGN(std::string ir, SourceToIr(content, nullptr));
+  XLS_ASSERT_OK_AND_ASSIGN([[maybe_unused]] std::string ir,
+                           SourceToIr(content, nullptr));
 
   XLS_ASSERT_OK_AND_ASSIGN(xlscc_metadata::MetadataOutput meta,
                            translator_->GenerateMetadata());
@@ -1760,7 +1778,7 @@ TEST_F(TranslatorMetadataTest, XlsFixedBitIndexNoCrash) {
                            GetClangArgForIntTest());
   std::vector<std::string_view> clang_argv(clang_args.begin(),
                                            clang_args.end());
-  XLS_ASSERT_OK_AND_ASSIGN(std::string ir,
+  XLS_ASSERT_OK_AND_ASSIGN([[maybe_unused]] std::string ir,
                            SourceToIr(content, nullptr, clang_argv));
 
   XLS_ASSERT_OK_AND_ASSIGN(xlscc_metadata::MetadataOutput meta,
