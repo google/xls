@@ -468,7 +468,8 @@ proc my_proc(t: token, s: bits[32], init={token, 45}) {
       VerifyPackage(p.get(), /*codegen=*/true),
       StatusIs(
           absl::StatusCode::kInternal,
-          HasSubstr("Channel 'ch' (id 42) has no associated receive node")));
+          HasSubstr(
+              "Channel 'ch' (id 42) has no associated receive or peek node")));
 }
 
 // Using Proc Builder instead of IR to create an invalid receive on a

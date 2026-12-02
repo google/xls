@@ -69,6 +69,7 @@ enum class AstNodeKind : uint8_t {
   kNumber,
   kParam,
   kParametricBinding,
+  kPeek,
   kProc,
   kProcAlias,
   kProcDef,

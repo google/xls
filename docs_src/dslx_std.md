@@ -922,6 +922,17 @@ boolean will be false.
 fn recv_if_non_blocking<T: type>(tok: token, c: chan<T> in, predicate: bool, default_value: T) -> (token, T, bool)
 ```
 
+### `peek`: non-blocking peek of a value from a channel
+
+Performs a non-blocking peek from channel `c` without removing the value from
+the channel. If the channel is empty, the `default_value` is returned as
+the result, and the `bool` in the result indicates whether the value originated
+from the channel (i.e., `true` means the value came from the channel).
+
+```dslx-snippet
+fn peek<T: type>(tok: token, c: chan<T> in, default_value: T) -> (token, T, bool)
+```
+
 ### `read`: read the current value of a proc state element {#read}
 
 Reads the current value of a proc state element (`State<T>`) within a proc's

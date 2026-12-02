@@ -34,6 +34,7 @@
 #include "xls/ir/nodes.h"
 #include "xls/ir/op.h"
 #include "xls/ir/proc.h"
+#include "xls/ir/source_location.h"
 #include "xls/ir/type.h"
 #include "xls/ir/value.h"
 #include "xls/scheduling/pipeline_schedule.h"
@@ -220,6 +221,23 @@ TEST_F(ExtractStageTest, ProcSchedule) {
     }
   }
   EXPECT_EQ(schedule.length(), 3);
+}
+
+TEST_F(ExtractStageTest, PeekBecomesParam) {
+  Package p("p");
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * in_ch, p.CreateStreamingChannel("in", ChannelOps::kReceiveOnly,
+                                                p.GetBitsType(16)));
+  ProcBuilder pb("the_proc", &p);
+  pb.Peek(in_ch, pb.AfterAll({}), SourceInfo(), "the_peek");
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+  XLS_ASSERT_OK_AND_ASSIGN(PipelineSchedule schedule,
+                           PipelineSchedule::SingleStage(proc));
+
+  XLS_ASSERT_OK_AND_ASSIGN(Function * stage_fn,
+                           ExtractStage(proc, schedule, /*stage=*/0));
+  XLS_ASSERT_OK_AND_ASSIGN(Node * peek, stage_fn->GetNode("the_peek"));
+  EXPECT_THAT(peek, AllOf(m::Param(), m::Type("(token, bits[16], bits[1])")));
 }
 
 }  // namespace

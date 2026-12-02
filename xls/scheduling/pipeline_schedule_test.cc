@@ -810,6 +810,126 @@ TEST_P(PipelineScheduleTest, ProcSchedule) {
   EXPECT_EQ(schedule.cycle(send.node()), 2);
 }
 
+TEST_P(PipelineScheduleTest, PeekAfterSendSchedulesInLaterCycle) {
+  Package p("p");
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * in_ch, p.CreateStreamingChannel("in", ChannelOps::kReceiveOnly,
+                                                p.GetBitsType(16)));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * out_ch, p.CreateStreamingChannel("out", ChannelOps::kSendOnly,
+                                                 p.GetBitsType(16)));
+  TokenlessProcBuilder pb("the_proc", "tkn", &p);
+  BValue send = pb.Send(out_ch, pb.Literal(UBits(42, 16)));
+  auto [data, valid] = pb.Peek(in_ch);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build({}));
+
+  EXPECT_FALSE(RunPipelineSchedule(proc, TestDelayEstimator(),
+                                   options().pipeline_stages(1))
+                   .ok());
+  XLS_ASSERT_OK_AND_ASSIGN(PipelineSchedule schedule,
+                           RunPipelineSchedule(proc, TestDelayEstimator(),
+                                               options().pipeline_stages(2)));
+  EXPECT_GT(schedule.cycle(data.node()->operand(0)),
+            schedule.cycle(send.node()));
+}
+
+TEST_F(PipelineScheduleTest, VerifyConstraintsRejectsPeekInSameCycleAsSend) {
+  Package p("p");
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * in_ch, p.CreateStreamingChannel("in", ChannelOps::kReceiveOnly,
+                                                p.GetBitsType(16)));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * out_ch, p.CreateStreamingChannel("out", ChannelOps::kSendOnly,
+                                                 p.GetBitsType(16)));
+  TokenlessProcBuilder pb("the_proc", "tkn", &p);
+  pb.Send(out_ch, pb.Literal(UBits(42, 16)));
+  pb.Peek(in_ch);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build({}));
+  XLS_ASSERT_OK_AND_ASSIGN(PipelineSchedule schedule,
+                           PipelineSchedule::SingleStage(proc));
+
+  SchedulingOptions options;
+  EXPECT_THAT(schedule.VerifyConstraints(options.constraints(), options),
+              StatusIs(absl::StatusCode::kResourceExhausted,
+                       HasSubstr("after sends on which they depend")));
+}
+
+TEST_P(PipelineScheduleTest, ChainedPeeksSchedule) {
+  Package p("p");
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * in_ch, p.CreateStreamingChannel("in", ChannelOps::kReceiveOnly,
+                                                p.GetBitsType(16)));
+  TokenlessProcBuilder pb("the_proc", "tkn", &p);
+  auto [first, first_valid] = pb.Peek(in_ch);
+  auto [second, second_valid] = pb.Peek(in_ch);
+  pb.ReceiveIf(in_ch, pb.And(first_valid, second_valid));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build({}));
+
+  XLS_ASSERT_OK_AND_ASSIGN(PipelineSchedule schedule,
+                           RunPipelineSchedule(proc, TestDelayEstimator(),
+                                               options().clock_period_ps(10)));
+  EXPECT_EQ(schedule.length(), 1);
+}
+
+TEST_P(AsapPipelineScheduleTest, PeekAndReceiveInDifferentCycles) {
+  Package p("p");
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * in_ch, p.CreateStreamingChannel("in", ChannelOps::kReceiveOnly,
+                                                p.GetBitsType(16)));
+  TokenlessProcBuilder pb("the_proc", "tkn", &p);
+  auto [data, valid] = pb.Peek(in_ch);
+  pb.ReceiveIf(in_ch, pb.Not(valid));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build({}));
+
+  // ASAP ignores the peek constraint and schedules the receive a cycle after
+  // the peek; verification must reject that.
+  EXPECT_THAT(RunPipelineSchedule(proc, TestDelayEstimator(),
+                                  options().clock_period_ps(1)),
+              StatusIs(absl::StatusCode::kResourceExhausted,
+                       HasSubstr("not scheduled in the cycle required by")));
+}
+
+TEST_P(SdcPipelineScheduleTest, PeeksRelativeToReceives) {
+  Package p("p");
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * in_ch, p.CreateStreamingChannel("in", ChannelOps::kReceiveOnly,
+                                                p.GetBitsType(16)));
+  TokenlessProcBuilder pb("the_proc", "tkn", &p);
+  auto [peek1, peek1_valid] = pb.Peek(in_ch);
+  BValue recv1 = pb.Receive(in_ch);
+  auto [peek2, peek2_valid] = pb.Peek(in_ch);
+  BValue recv2 = pb.Receive(in_ch);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build({}));
+
+  XLS_ASSERT_OK_AND_ASSIGN(PipelineSchedule schedule,
+                           RunPipelineSchedule(proc, TestDelayEstimator(),
+                                               options().pipeline_stages(2)));
+  auto cycle = [&](BValue value) {
+    return schedule.cycle(value.node()->operand(0));
+  };
+  // A peek shares the cycle of the next receive and follows the previous one.
+  EXPECT_EQ(cycle(peek1), cycle(recv1));
+  EXPECT_EQ(cycle(peek2), cycle(recv1) + 1);
+  EXPECT_EQ(cycle(peek2), cycle(recv2));
+}
+
+TEST_P(PipelineScheduleTest, UnorderedPeekAndReceive) {
+  Package p("p");
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * in_ch, p.CreateStreamingChannel("in", ChannelOps::kReceiveOnly,
+                                                p.GetBitsType(16)));
+  ProcBuilder pb("the_proc", &p);
+  BValue token = pb.AfterAll({});
+  pb.Peek(in_ch, token);
+  pb.Receive(in_ch, token);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build({}));
+
+  EXPECT_THAT(
+      RunPipelineSchedule(proc, TestDelayEstimator(),
+                          options().pipeline_stages(1)),
+      StatusIs(absl::StatusCode::kInvalidArgument, HasSubstr("are unordered")));
+}
+
 TEST_P(PipelineScheduleTest, StatelessProcSchedule) {
   Package p("p");
   Type* u16 = p.GetBitsType(16);

@@ -104,9 +104,11 @@ class HasNonBlockingRecvVisitor : public AstNodeVisitorWithDefault {
     std::optional<std::string_view> builtin_name =
         dslx::GetBuiltinFnName(n->callee());
     if (builtin_name.has_value()) {
+      // A peek is latency-sensitive like a non-blocking receive.
       has_nb_recv_ = has_nb_recv_ ||
                      builtin_name.value() == "recv_non_blocking" ||
-                     builtin_name.value() == "recv_if_non_blocking";
+                     builtin_name.value() == "recv_if_non_blocking" ||
+                     builtin_name.value() == "peek";
     }
     return absl::OkStatus();
   }

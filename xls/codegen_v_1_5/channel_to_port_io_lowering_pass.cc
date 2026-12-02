@@ -259,7 +259,7 @@ GetLoopbackChannels(ScheduledBlock* block) {
                            GetChannelUsedByNode(node->As<ChannelNode>()));
       if (node->Is<Send>()) {
         send_channels.insert(channel);
-      } else if (node->Is<Receive>()) {
+      } else if (node->Is<Receive>() || node->Is<Peek>()) {
         receive_channels.insert(channel);
       }
     }
@@ -686,7 +686,7 @@ LowerChannelsToConnectors(ScheduledBlock* block,
           // Loopback channels are handled above.
           continue;
         }
-        if (node->Is<Receive>()) {
+        if (node->Is<Receive>() || node->Is<Peek>()) {
           channels.insert({channel, ChannelDirection::kReceive});
         } else if (node->Is<Send>()) {
           channels.insert({channel, ChannelDirection::kSend});
@@ -731,9 +731,11 @@ absl::Status ConnectReceivesToConnector(
 
   std::vector<int64_t> stage_indices;
   stage_indices.reserve(receives.size());
-  for (Node* receive : receives) {
-    XLS_RET_CHECK(receive->Is<Receive>());
-    XLS_ASSIGN_OR_RETURN(int64_t stage_index, block->GetStageIndex(receive));
+  for (Node* receive_or_peek : receives) {
+    XLS_RET_CHECK(receive_or_peek->Is<Receive>() ||
+                  receive_or_peek->Is<Peek>());
+    XLS_ASSIGN_OR_RETURN(int64_t stage_index,
+                         block->GetStageIndex(receive_or_peek));
     stage_indices.push_back(stage_index);
   }
 
@@ -744,33 +746,43 @@ absl::Status ConnectReceivesToConnector(
   // receive is active & ready.
   std::vector<Node*> ready_signals;
   ready_signals.reserve(receives.size());
-  for (const auto& [receive, stage_index] :
+  for (const auto& [receive_or_peek, stage_index] :
        iter::zip(receives, stage_indices)) {
     Stage& stage = block->stages()[stage_index];
-    Node* token = receive->As<Receive>()->token();
-    bool is_blocking = receive->As<Receive>()->is_blocking();
-    std::optional<Node*> predicate = receive->As<Receive>()->predicate();
+    ChannelNode* as_channel_node = receive_or_peek->As<ChannelNode>();
+    Node* token = as_channel_node->token();
+    bool is_blocking = as_channel_node->is_blocking();
+    std::optional<Node*> predicate = as_channel_node->predicate();
 
     // If needed, add identity nodes to signal that the predicate needs to be
-    // available at the receive's stage. (This enables pipeline register
+    // available at the operation's stage. (This enables pipeline register
     // insertion later.)
     if (predicate.has_value()) {
       XLS_ASSIGN_OR_RETURN(predicate,
                            MakeStagedUseIfNeeded(*predicate, stage_index, block,
-                                                 receive->loc()));
+                                                 receive_or_peek->loc()));
     }
 
-    // The ready signal from this receive is:
-    //     (predicate AND stage_done)
-    XLS_ASSIGN_OR_RETURN(Node * stage_done,
-                         block->GetOrCreateStageDone(stage_index));
-    Node* recv_finishing = stage_done;
-    if (predicate.has_value()) {
+    Node* recv_finishing = nullptr;
+    if (receive_or_peek->Is<Receive>()) {
+      // The ready signal from this receive is:
+      //     (predicate AND stage_done)
+      XLS_ASSIGN_OR_RETURN(Node * stage_done,
+                           block->GetOrCreateStageDone(stage_index));
+      recv_finishing = stage_done;
+      if (predicate.has_value()) {
+        XLS_ASSIGN_OR_RETURN(
+            recv_finishing,
+            block->MakeNode<NaryOp>(
+                receive_or_peek->loc(),
+                absl::MakeConstSpan({stage_done, *predicate}), Op::kAnd));
+      }
+    } else {
+      // Ignore setting ready signal value in case of `peek` operation.
       XLS_ASSIGN_OR_RETURN(
           recv_finishing,
-          block->MakeNode<NaryOp>(receive->loc(),
-                                  absl::MakeConstSpan({stage_done, *predicate}),
-                                  Op::kAnd));
+          block->MakeNodeInStage<Literal>(stage_index, receive_or_peek->loc(),
+                                          Value(UBits(0, 1))));
     }
     ready_signals.push_back(recv_finishing);
 
@@ -781,12 +793,12 @@ absl::Status ConnectReceivesToConnector(
       if (predicate.has_value()) {
         XLS_ASSIGN_OR_RETURN(
             Node * recv_inactive,
-            block->MakeNodeInStage<UnOp>(stage_index, receive->loc(),
+            block->MakeNodeInStage<UnOp>(stage_index, receive_or_peek->loc(),
                                          *predicate, Op::kNot));
         XLS_ASSIGN_OR_RETURN(
             recv_valid_or_inactive,
             block->MakeNodeInStage<NaryOp>(
-                stage_index, receive->loc(),
+                stage_index, receive_or_peek->loc(),
                 absl::MakeConstSpan({*connector.valid, recv_inactive}),
                 Op::kOr));
       }
@@ -812,21 +824,22 @@ absl::Status ConnectReceivesToConnector(
       if (gate_conditions.size() == 1) {
         gate_condition = gate_conditions.front();
       } else if (gate_conditions.size() > 1) {
-        XLS_ASSIGN_OR_RETURN(gate_condition, block->MakeNodeInStage<NaryOp>(
-                                                 stage_index, receive->loc(),
-                                                 gate_conditions, Op::kAnd));
+        XLS_ASSIGN_OR_RETURN(
+            gate_condition,
+            block->MakeNodeInStage<NaryOp>(stage_index, receive_or_peek->loc(),
+                                           gate_conditions, Op::kAnd));
       }
 
       if (gate_condition != nullptr) {
         XLS_ASSIGN_OR_RETURN(Node * zero,
                              block->MakeNodeInStage<Literal>(
-                                 stage_index, receive->loc(),
+                                 stage_index, receive_or_peek->loc(),
                                  ZeroOfType(connector.data->GetType())));
-        XLS_ASSIGN_OR_RETURN(data,
-                             block->MakeNodeInStage<Select>(
-                                 stage_index, receive->loc(), gate_condition,
-                                 absl::MakeConstSpan({zero, connector.data}),
-                                 /*default_value=*/std::nullopt));
+        XLS_ASSIGN_OR_RETURN(
+            data, block->MakeNodeInStage<Select>(
+                      stage_index, receive_or_peek->loc(), gate_condition,
+                      absl::MakeConstSpan({zero, connector.data}),
+                      /*default_value=*/std::nullopt));
       }
     }
 
@@ -836,46 +849,48 @@ absl::Status ConnectReceivesToConnector(
       if (connector.valid.has_value()) {
         valid = *connector.valid;
       } else {
-        XLS_ASSIGN_OR_RETURN(
-            valid, block->MakeNodeInStage<Literal>(stage_index, receive->loc(),
-                                                   Value(UBits(1, 1))));
+        XLS_ASSIGN_OR_RETURN(valid, block->MakeNodeInStage<Literal>(
+                                        stage_index, receive_or_peek->loc(),
+                                        Value(UBits(1, 1))));
       }
 
       if (predicate.has_value()) {
         XLS_ASSIGN_OR_RETURN(
             valid, block->MakeNodeInStage<NaryOp>(
-                       stage_index, receive->loc(),
+                       stage_index, receive_or_peek->loc(),
                        absl::MakeConstSpan({valid, *predicate}), Op::kAnd));
       }
 
       replacement_elements.push_back(valid);
     }
-    if (!connector.ready.has_value() &&
+    // A peek never consumes data, so only receives can fail to take it.
+    if (receive_or_peek->Is<Receive>() && !connector.ready.has_value() &&
         options.codegen_options.assert_on_valid_data_not_ready() &&
         connector.valid.has_value()) {
-      XLS_ASSIGN_OR_RETURN(Node * not_valid, block->MakeNodeInStage<UnOp>(
-                                                 stage_index, receive->loc(),
-                                                 *connector.valid, Op::kNot));
+      XLS_ASSIGN_OR_RETURN(
+          Node * not_valid,
+          block->MakeNodeInStage<UnOp>(stage_index, receive_or_peek->loc(),
+                                       *connector.valid, Op::kNot));
       XLS_ASSIGN_OR_RETURN(
           Node * not_valid_or_ready,
           block->MakeNodeInStage<NaryOp>(
-              stage_index, receive->loc(),
+              stage_index, receive_or_peek->loc(),
               absl::MakeConstSpan({not_valid, recv_finishing}), Op::kOr));
       XLS_RETURN_IF_ERROR(
           block
               ->MakeNode<Assert>(
                   recv_finishing->loc(), token, not_valid_or_ready,
-                  absl::StrCat("Unable to receive ", receive->GetName(),
+                  absl::StrCat("Unable to receive ", receive_or_peek->GetName(),
                                " due to not ready signal."),
-                  absl::StrCat(receive->GetName(), ".", stage_index),
+                  absl::StrCat(receive_or_peek->GetName(), ".", stage_index),
                   std::nullopt)
               .status());
     }
-    XLS_RETURN_IF_ERROR(receive
+    XLS_RETURN_IF_ERROR(receive_or_peek
                             ->ReplaceUsesWithNewInStage<Tuple>(
                                 stage_index, replacement_elements)
                             .status());
-    XLS_RETURN_IF_ERROR(block->RemoveNode(receive));
+    XLS_RETURN_IF_ERROR(block->RemoveNode(receive_or_peek));
   }
   if (!ready_signals.empty()) {
     XLS_ASSIGN_OR_RETURN(
@@ -1801,7 +1816,7 @@ absl::StatusOr<std::optional<int64_t>> LastStageThatCanStall(
     for (Node* io_op : io_ops_for_channel) {
       const bool can_stall = io_op->Is<Send>()
                                  ? connector.ready.has_value()
-                                 : io_op->As<Receive>()->is_blocking() &&
+                                 : io_op->As<ChannelNode>()->is_blocking() &&
                                        connector.valid.has_value();
       if (can_stall) {
         XLS_ASSIGN_OR_RETURN(int64_t stage_index, block->GetStageIndex(io_op));
@@ -1918,7 +1933,7 @@ absl::StatusOr<bool> LowerIoToPorts(
     } else {
       XLS_RET_CHECK_EQ(connector.direction, ChannelDirection::kReceive);
       XLS_RET_CHECK(absl::c_all_of(io_ops_for_channel, [](Node* io_op) {
-        return io_op->Is<Receive>();
+        return io_op->Is<Receive>() || io_op->Is<Peek>();
       }));
       XLS_RETURN_IF_ERROR(ConnectReceivesToConnector(
           io_ops_for_channel, connector, block, options));

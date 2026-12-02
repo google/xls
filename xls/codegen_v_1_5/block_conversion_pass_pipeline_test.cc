@@ -7473,6 +7473,34 @@ TEST_F(BlockConversionTest, TwoBitSelectorAllCasesPopulated) {
                                       m::InputPort("z"), m::InputPort("a")})));
 }
 
+TEST_F(BlockConversionTest, PeekSingleValue) {
+  Package package(TestName());
+  Type* u32 = package.GetBitsType(32);
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_in,
+      package.CreateSingleValueChannel("in", ChannelOps::kReceiveOnly, u32));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_out,
+      package.CreateSingleValueChannel("out", ChannelOps::kSendOnly, u32));
+
+  TokenlessProcBuilder pb(TestName(), /*token_name=*/"tkn", &package);
+  auto [data, valid] = pb.Peek(ch_in);
+  pb.SendIf(ch_out, valid, data);
+
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build({}));
+
+  CodegenOptions codegen_options = CodegenOptions();
+  codegen_options.module_name("Peek");
+  codegen_options.clock_name("clk");
+  codegen_options.generate_combinational(true);
+
+  XLS_ASSERT_OK_AND_ASSIGN(Block * block,
+                           ConvertToBlock(proc, codegen_options));
+
+  EXPECT_THAT(InterpretCombinationalBlock(block, {{"in", 42}}),
+              IsOkAndHolds(UnorderedElementsAre(Pair("out", 42))));
+}
+
 TEST_F(ProcConversionTestFixture, SimpleMultiProcConversion) {
   XLS_ASSERT_OK_AND_ASSIGN(std::unique_ptr<Package> p,
                            CreateMultiProcPackage());
@@ -8149,6 +8177,388 @@ TEST_F(ProcConversionTestFixture, DeclaredChannelInProc) {
   EXPECT_THAT(sinks.at(0).GetOutputSequenceAsUint64(),
               IsOkAndHolds(ElementsAre(10, 40, 100)));
 }
+
+class PeekOperationTestFixture : public BlockConversionTest,
+                                 public testing::WithParamInterface<int64_t> {
+ public:
+  static std::string PrintToStringParamName(
+      const testing::TestParamInfo<ParamType>& info) {
+    int64_t stage_count = info.param;
+    return absl::StrFormat("stage_count_%d", stage_count);
+  }
+
+  static SchedulingOptions GetSchedulingOptions() {
+    int64_t stage_count = GetParam();
+
+    SchedulingOptions scheduling_options;
+    scheduling_options.pipeline_stages(stage_count);
+    scheduling_options.delay_model("unit");
+    scheduling_options.schedule_all_procs(true);
+    return scheduling_options;
+  }
+
+  // Simulates the proc while inputs 1..8 and the output
+  // stall at random, and returns the sent values.
+  absl::StatusOr<std::vector<uint64_t>> SimulatePeekWithStalls(
+      Proc* proc, const SchedulingOptions& scheduling_options) {
+    CodegenOptions codegen_options = GetCodegenOptions();
+    XLS_ASSIGN_OR_RETURN(Block * block, ConvertToBlock(proc, codegen_options,
+                                                       scheduling_options));
+
+    std::vector<absl::flat_hash_map<std::string, uint64_t>> inputs;
+    XLS_RETURN_IF_ERROR(SetSignalsOverCycles(0, 100, {{"rst", 0}}, inputs));
+    XLS_RETURN_IF_ERROR(SetSignalsOverCycles(0, 0, {{"rst", 1}}, inputs));
+    ChannelSource source("_req_r", "_req_r_vld", "_req_r_rdy",
+                         /*io_probability=*/0.5, block);
+    XLS_RETURN_IF_ERROR(source.SetDataSequence({1, 2, 3, 4, 5, 6, 7, 8}));
+    ChannelSink sink("_resp_s", "_resp_s_vld", "_resp_s_rdy",
+                     /*io_probability=*/0.5, block);
+    XLS_RETURN_IF_ERROR(InterpretChannelizedSequentialBlockWithUint64(
+                            block, absl::MakeSpan(&source, 1),
+                            absl::MakeSpan(&sink, 1), inputs,
+                            codegen_options.reset())
+                            .status());
+    XLS_RET_CHECK(source.AllDataSent());
+    return sink.GetOutputSequenceAsUint64();
+  }
+
+  static CodegenOptions GetCodegenOptions() {
+    CodegenOptions codegen_options;
+    codegen_options.module_name("Peek");
+    codegen_options.clock_name("clk");
+    codegen_options.reset("rst", /*asynchronous=*/false,
+                          /*active_low=*/false, /*reset_data_path=*/false);
+    codegen_options.flop_inputs(true).flop_outputs(true);
+    codegen_options.flop_single_value_channels(true);
+    return codegen_options;
+  }
+};
+
+TEST_P(PeekOperationTestFixture, Peek) {
+  auto package = CreatePackage();
+  ProcBuilder pb(NewStyleProc{}, "Peek", package.get());
+  BReceiveChannel input = pb.AddInputChannel(
+      "_req_r", package->GetBitsType(32), ChannelKind::kStreaming,
+      ChannelStrictness::kProvenMutuallyExclusive, FlowControl::kReadyValid);
+  BSendChannel output = pb.AddOutputChannel(
+      "_resp_s", package->GetBitsType(32), ChannelKind::kStreaming,
+      ChannelStrictness::kProvenMutuallyExclusive, FlowControl::kReadyValid);
+  input.channel_interface()->SetFlopKind(FlopKind::kNone);
+  output.channel_interface()->SetFlopKind(FlopKind::kNone);
+  BValue token = pb.AfterAll({});
+  BValue peek = pb.Peek(input, token);
+  BValue valid = pb.TupleIndex(peek, 2);
+  BValue should_receive =
+      pb.And(valid, pb.UGt(pb.TupleIndex(peek, 1), pb.Literal(UBits(4, 32))));
+  BValue received = pb.ReceiveIf(input, pb.TupleIndex(peek, 0), should_receive);
+  pb.SendIf(output, pb.TupleIndex(received, 0), valid,
+            pb.TupleIndex(received, 1));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+
+  SchedulingOptions scheduling_options = GetSchedulingOptions();
+  CodegenOptions codegen_options = GetCodegenOptions();
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Block * block, ConvertToBlock(proc, codegen_options, scheduling_options));
+
+  std::vector<absl::flat_hash_map<std::string, uint64_t>> inputs;
+  XLS_ASSERT_OK(SetSignalsOverCycles(0, 5, {{"rst", 0}}, inputs));
+  XLS_ASSERT_OK(SetSignalsOverCycles(0, 0, {{"rst", 1}}, inputs));
+
+  ChannelSource source = ChannelSource("_req_r", "_req_r_vld", "_req_r_rdy",
+                                       /*io_probability=*/1.0, block);
+
+  XLS_ASSERT_OK(source.SetDataSequence({7, 5, 3}));
+
+  ChannelSink sink = ChannelSink("_resp_s", "_resp_s_vld", "_resp_s_rdy",
+                                 /*io_probability=*/1.0, block);
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      BlockIOResultsAsUint64 results,
+      InterpretChannelizedSequentialBlockWithUint64(
+          block, absl::MakeSpan(&source, 1), absl::MakeSpan(&sink, 1), inputs,
+          codegen_options.reset()));
+
+  // Peek prevented receiving packets with value <= 4.
+  EXPECT_FALSE(source.AllDataSent());
+  EXPECT_THAT(sink.GetOutputSequenceAsUint64(),
+              IsOkAndHolds(ElementsAre(7, 5, 0, 0, 0)));
+}
+
+TEST_P(PeekOperationTestFixture, PeekAfterReceiveWithStalls) {
+  if (GetParam() < 2) {
+    GTEST_SKIP() << "A peek after a receive needs a second stage.";
+  }
+  // Sends `peeked - received`, or 1 if nothing follows yet; with consecutive
+  // inputs every output is 1 unless the peek sees the wrong element.
+  auto package = CreatePackage();
+  ProcBuilder pb(NewStyleProc{}, "Peek", package.get());
+  BReceiveChannel input = pb.AddInputChannel(
+      "_req_r", package->GetBitsType(32), ChannelKind::kStreaming,
+      ChannelStrictness::kProvenMutuallyExclusive, FlowControl::kReadyValid);
+  BSendChannel output = pb.AddOutputChannel(
+      "_resp_s", package->GetBitsType(32), ChannelKind::kStreaming,
+      ChannelStrictness::kProvenMutuallyExclusive, FlowControl::kReadyValid);
+  input.channel_interface()->SetFlopKind(FlopKind::kNone);
+  output.channel_interface()->SetFlopKind(FlopKind::kNone);
+  BValue token = pb.AfterAll({});
+  BValue received = pb.Receive(input, token);
+  BValue peek = pb.Peek(input, pb.TupleIndex(received, 0));
+  BValue data = pb.Select(
+      pb.TupleIndex(peek, 2),
+      {pb.Literal(UBits(1, 32)),
+       pb.Subtract(pb.TupleIndex(peek, 1), pb.TupleIndex(received, 1))});
+  pb.Send(output, pb.TupleIndex(peek, 0), data);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+
+  EXPECT_THAT(SimulatePeekWithStalls(proc, GetSchedulingOptions()),
+              IsOkAndHolds(ElementsAre(1, 1, 1, 1, 1, 1, 1, 1)));
+}
+
+TEST_P(PeekOperationTestFixture, PeekBeforeAndAfterReceiveWithStalls) {
+  if (GetParam() < 2) {
+    GTEST_SKIP() << "A peek after a receive needs a second stage.";
+  }
+  // Sends `(before - received) * 100 + (after - received)`, with 1 for the
+  // second term if nothing follows yet; every output is 1 unless a peek sees
+  // the wrong element.
+  auto package = CreatePackage();
+  ProcBuilder pb(NewStyleProc{}, "Peek", package.get());
+  BReceiveChannel input = pb.AddInputChannel(
+      "_req_r", package->GetBitsType(32), ChannelKind::kStreaming,
+      ChannelStrictness::kProvenMutuallyExclusive, FlowControl::kReadyValid);
+  BSendChannel output = pb.AddOutputChannel(
+      "_resp_s", package->GetBitsType(32), ChannelKind::kStreaming,
+      ChannelStrictness::kProvenMutuallyExclusive, FlowControl::kReadyValid);
+  input.channel_interface()->SetFlopKind(FlopKind::kNone);
+  output.channel_interface()->SetFlopKind(FlopKind::kNone);
+  BValue token = pb.AfterAll({});
+  BValue before = pb.Peek(input, token);
+  BValue received = pb.Receive(input, pb.TupleIndex(before, 0));
+  BValue after = pb.Peek(input, pb.TupleIndex(received, 0));
+  BValue before_difference =
+      pb.Subtract(pb.TupleIndex(before, 1), pb.TupleIndex(received, 1));
+  BValue after_difference = pb.Select(
+      pb.TupleIndex(after, 2),
+      {pb.Literal(UBits(1, 32)),
+       pb.Subtract(pb.TupleIndex(after, 1), pb.TupleIndex(received, 1))});
+  BValue data = pb.Add(pb.UMul(before_difference, pb.Literal(UBits(100, 32))),
+                       after_difference);
+  pb.Send(output, pb.TupleIndex(after, 0), data);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+
+  EXPECT_THAT(SimulatePeekWithStalls(proc, GetSchedulingOptions()),
+              IsOkAndHolds(ElementsAre(1, 1, 1, 1, 1, 1, 1, 1)));
+}
+
+TEST_P(PeekOperationTestFixture, LoopbackChannelWithPeek) {
+  auto package = CreatePackage();
+  ProcBuilder pb(NewStyleProc{}, "Peek", package.get());
+  BReceiveChannel input = pb.AddInputChannel(
+      "_req_r", package->GetBitsType(32), ChannelKind::kStreaming,
+      ChannelStrictness::kProvenMutuallyExclusive, FlowControl::kReadyValid);
+  BSendChannel output = pb.AddOutputChannel(
+      "_resp_s", package->GetBitsType(32), ChannelKind::kStreaming,
+      ChannelStrictness::kProvenMutuallyExclusive, FlowControl::kReadyValid);
+  input.channel_interface()->SetFlopKind(FlopKind::kNone);
+  output.channel_interface()->SetFlopKind(FlopKind::kNone);
+  BValue token = pb.AfterAll({});
+  BChannelWithInterfaces loopback = pb.AddChannel(
+      "_loopback", package->GetBitsType(32), ChannelKind::kStreaming,
+      /*initial_values=*/{},
+      ChannelConfig(FifoConfig(/*depth=*/2, /*bypass=*/false,
+                               /*register_push_outputs=*/true,
+                               /*register_pop_outputs=*/false)));
+  loopback.send_interface.channel_interface()->SetFlowControl(
+      FlowControl::kNone);
+  loopback.receive_interface.channel_interface()->SetFlowControl(
+      FlowControl::kNone);
+  loopback.send_interface.channel_interface()->SetFlopKind(FlopKind::kNone);
+  loopback.receive_interface.channel_interface()->SetFlopKind(FlopKind::kNone);
+  BValue processing = pb.ReadStateElement("processing", UBits(0, 1));
+  BValue incoming = pb.ReceiveIf(input, token, pb.Not(processing));
+  BValue peek = pb.Peek(loopback.receive_interface, pb.TupleIndex(incoming, 0));
+  BValue received =
+      pb.ReceiveIf(loopback.receive_interface, pb.TupleIndex(peek, 0),
+                   pb.TupleIndex(peek, 2));
+  BValue packet = pb.TupleIndex(received, 1);
+  BValue finished = pb.UGt(packet, pb.Literal(UBits(100, 32)));
+  BValue selected = pb.Select(processing, {pb.TupleIndex(incoming, 1), packet});
+  pb.SendIf(loopback.send_interface, pb.TupleIndex(received, 0),
+            pb.Not(finished), pb.Shll(selected, pb.Literal(UBits(1, 32))));
+  pb.SendIf(output, pb.TupleIndex(received, 0), finished, packet);
+  pb.Next(processing, pb.Not(finished));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+
+  SchedulingOptions scheduling_options = GetSchedulingOptions();
+  CodegenOptions codegen_options = GetCodegenOptions();
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Block * block, ConvertToBlock(proc, codegen_options, scheduling_options));
+
+  std::vector<absl::flat_hash_map<std::string, uint64_t>> inputs;
+  XLS_ASSERT_OK(SetSignalsOverCycles(0, 20, {{"rst", 0}}, inputs));
+  XLS_ASSERT_OK(SetSignalsOverCycles(0, 0, {{"rst", 1}}, inputs));
+
+  ChannelSource source = ChannelSource("_req_r", "_req_r_vld", "_req_r_rdy",
+                                       /*io_probability=*/1.0, block);
+
+  XLS_ASSERT_OK(source.SetDataSequence({3}));
+
+  ChannelSink sink = ChannelSink("_resp_s", "_resp_s_vld", "_resp_s_rdy",
+                                 /*io_probability=*/1.0, block);
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      BlockIOResultsAsUint64 results,
+      InterpretChannelizedSequentialBlockWithUint64(
+          block, absl::MakeSpan(&source, 1), absl::MakeSpan(&sink, 1), inputs,
+          codegen_options.reset()));
+
+  EXPECT_THAT(sink.GetOutputSequenceAsUint64(), IsOkAndHolds(ElementsAre(192)));
+}
+
+TEST_P(PeekOperationTestFixture, TwoPeeksOneRecv) {
+  auto package = CreatePackage();
+  ProcBuilder pb(NewStyleProc{}, "Peek", package.get());
+  BReceiveChannel input = pb.AddInputChannel(
+      "_req_r", package->GetBitsType(32), ChannelKind::kStreaming,
+      ChannelStrictness::kProvenMutuallyExclusive, FlowControl::kReadyValid);
+  BSendChannel output = pb.AddOutputChannel(
+      "_resp_s", package->GetBitsType(32), ChannelKind::kStreaming,
+      ChannelStrictness::kProvenMutuallyExclusive, FlowControl::kReadyValid);
+  input.channel_interface()->SetFlopKind(FlopKind::kNone);
+  output.channel_interface()->SetFlopKind(FlopKind::kNone);
+  BValue token = pb.AfterAll({});
+  // Both peeks observe the same head before the consuming receive.
+  BValue first = pb.Peek(input, token);
+  BValue second = pb.Peek(input, token);
+  BValue valid = pb.And(pb.TupleIndex(first, 2), pb.TupleIndex(second, 2));
+  BValue received = pb.ReceiveIf(
+      input, pb.AfterAll({pb.TupleIndex(first, 0), pb.TupleIndex(second, 0)}),
+      valid);
+  pb.SendIf(output, pb.TupleIndex(received, 0), valid,
+            pb.TupleIndex(received, 1));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+
+  SchedulingOptions scheduling_options = GetSchedulingOptions();
+  CodegenOptions codegen_options = GetCodegenOptions();
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Block * block, ConvertToBlock(proc, codegen_options, scheduling_options));
+
+  std::vector<absl::flat_hash_map<std::string, uint64_t>> inputs;
+  XLS_ASSERT_OK(SetSignalsOverCycles(0, 20, {{"rst", 0}}, inputs));
+  XLS_ASSERT_OK(SetSignalsOverCycles(0, 0, {{"rst", 1}}, inputs));
+
+  ChannelSource source = ChannelSource("_req_r", "_req_r_vld", "_req_r_rdy",
+                                       /*io_probability=*/1.0, block);
+
+  XLS_ASSERT_OK(source.SetDataSequence({3}));
+
+  ChannelSink sink = ChannelSink("_resp_s", "_resp_s_vld", "_resp_s_rdy",
+                                 /*io_probability=*/1.0, block);
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      BlockIOResultsAsUint64 results,
+      InterpretChannelizedSequentialBlockWithUint64(
+          block, absl::MakeSpan(&source, 1), absl::MakeSpan(&sink, 1), inputs,
+          codegen_options.reset()));
+
+  EXPECT_THAT(sink.GetOutputSequenceAsUint64(), IsOkAndHolds(ElementsAre(3)));
+}
+
+TEST_P(PeekOperationTestFixture, OnePeekTwoRecvs) {
+  auto package = CreatePackage();
+  ProcBuilder pb(NewStyleProc{}, "Peek", package.get());
+  BReceiveChannel input = pb.AddInputChannel(
+      "_req_r", package->GetBitsType(32), ChannelKind::kStreaming,
+      ChannelStrictness::kProvenMutuallyExclusive, FlowControl::kReadyValid);
+  BSendChannel output = pb.AddOutputChannel(
+      "_resp_s", package->GetBitsType(32), ChannelKind::kStreaming,
+      ChannelStrictness::kProvenMutuallyExclusive, FlowControl::kReadyValid);
+  input.channel_interface()->SetFlopKind(FlopKind::kNone);
+  output.channel_interface()->SetFlopKind(FlopKind::kNone);
+  BValue token = pb.AfterAll({});
+  BValue peek = pb.Peek(input, token);
+  BValue peek_token = pb.TupleIndex(peek, 0);
+  BValue valid = pb.TupleIndex(peek, 2);
+  BValue large = pb.UGt(pb.TupleIndex(peek, 1), pb.Literal(UBits(4, 32)));
+  // The receives are mutually exclusive. Large packets are increased by ten.
+  BValue large_received = pb.ReceiveIf(input, peek_token, pb.And(valid, large));
+  BValue small_received =
+      pb.ReceiveIf(input, peek_token, pb.And(valid, pb.Not(large)));
+  BValue data = pb.Select(large, {pb.TupleIndex(small_received, 1),
+                                  pb.Add(pb.TupleIndex(large_received, 1),
+                                         pb.Literal(UBits(10, 32)))});
+  pb.SendIf(output,
+            pb.AfterAll({pb.TupleIndex(large_received, 0),
+                         pb.TupleIndex(small_received, 0)}),
+            valid, data);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+
+  SchedulingOptions scheduling_options = GetSchedulingOptions();
+  CodegenOptions codegen_options = GetCodegenOptions();
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Block * block, ConvertToBlock(proc, codegen_options, scheduling_options));
+
+  std::vector<absl::flat_hash_map<std::string, uint64_t>> inputs;
+  XLS_ASSERT_OK(SetSignalsOverCycles(0, 20, {{"rst", 0}}, inputs));
+  XLS_ASSERT_OK(SetSignalsOverCycles(0, 0, {{"rst", 1}}, inputs));
+
+  ChannelSource source = ChannelSource("_req_r", "_req_r_vld", "_req_r_rdy",
+                                       /*io_probability=*/1.0, block);
+
+  XLS_ASSERT_OK(source.SetDataSequence({5, 3}));
+
+  ChannelSink sink = ChannelSink("_resp_s", "_resp_s_vld", "_resp_s_rdy",
+                                 /*io_probability=*/1.0, block);
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      BlockIOResultsAsUint64 results,
+      InterpretChannelizedSequentialBlockWithUint64(
+          block, absl::MakeSpan(&source, 1), absl::MakeSpan(&sink, 1), inputs,
+          codegen_options.reset()));
+
+  EXPECT_THAT(sink.GetOutputSequenceAsUint64(),
+              IsOkAndHolds(ElementsAre(15, 3)));
+}
+
+// A peek drives no ready signal, so it must not trigger the "valid data not
+// ready" assertion while a receive in the same stage takes the data.
+TEST_P(PeekOperationTestFixture, PeekThenReceiveValidDataDoesNotAssert) {
+  auto package = CreatePackage();
+  ProcBuilder pb(NewStyleProc{}, "Peek", package.get());
+  BReceiveChannel input = pb.AddInputChannel(
+      "_req_r", package->GetBitsType(32), ChannelKind::kStreaming,
+      ChannelStrictness::kProvenMutuallyExclusive, FlowControl::kValidData);
+  input.channel_interface()->SetFlopKind(FlopKind::kNone);
+  BValue peek = pb.Peek(input, pb.AfterAll({}));
+  pb.Receive(input, pb.TupleIndex(peek, 0));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+
+  CodegenOptions codegen_options = GetCodegenOptions();
+  codegen_options.assert_on_valid_data_not_ready(true);
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Block * block,
+      ConvertToBlock(proc, codegen_options, GetSchedulingOptions()));
+
+  std::vector<absl::flat_hash_map<std::string, uint64_t>> inputs;
+  XLS_ASSERT_OK(SetSignalsOverCycles(
+      0, 5, {{"rst", 0}, {"_req_r", 5}, {"_req_r_vld", 1}}, inputs));
+  XLS_ASSERT_OK(SetSignalsOverCycles(0, 0, {{"rst", 1}}, inputs));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      BlockIOResultsAsUint64 results,
+      InterpretChannelizedSequentialBlockWithUint64(
+          block, /*channel_sources=*/{}, /*channel_sinks=*/{}, inputs,
+          codegen_options.reset()));
+  EXPECT_THAT(results.interpreter_events.GetAssertMessages(), IsEmpty());
+}
+
+INSTANTIATE_TEST_SUITE_P(PipelinedPeekOperationBlockConversionTests,
+                         PeekOperationTestFixture,
+                         /*stage_count=*/testing::Values(1, 2, 3),
+                         PeekOperationTestFixture::PrintToStringParamName);
 
 }  // namespace
 }  // namespace verilog

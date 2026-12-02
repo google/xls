@@ -1079,6 +1079,22 @@ BValue BuilderBase::Concat(absl::Span<const BValue> operands,
   return AddNode<xls::Concat>(loc, node_operands, name);
 }
 
+BValue BuilderBase::Peek(BReceiveChannelRef channel, BValue token,
+                         const SourceInfo& loc, std::string_view name) {
+  if (ErrorPending()) {
+    return BValue();
+  }
+  if (!token.GetType()->IsToken()) {
+    return SetError(
+        absl::StrFormat("Token operand of peek must be of token type; is: %s",
+                        token.GetType()->ToString()),
+        loc);
+  }
+  ReceiveChannelRef raw_channel = ResolveBReceiveChannelRef(channel);
+  return AddNode<xls::Peek>(loc, token.node(), ChannelRefName(raw_channel),
+                            ChannelRefType(raw_channel), name);
+}
+
 BValue BuilderBase::Receive(BReceiveChannelRef channel, BValue token,
                             const SourceInfo& loc, std::string_view name) {
   if (ErrorPending()) {
@@ -2052,6 +2068,14 @@ std::pair<BValue, BValue> TokenlessProcBuilder::ReceiveIfNonBlocking(
       ProcBuilder::ReceiveIfNonBlocking(channel, last_token_, pred, loc, name);
   last_token_ = TupleIndex(rcv, 0, loc);
   return {TupleIndex(rcv, 1), TupleIndex(rcv, 2)};
+}
+
+std::pair<BValue, BValue> TokenlessProcBuilder::Peek(BReceiveChannelRef channel,
+                                                     const SourceInfo& loc,
+                                                     std::string_view name) {
+  BValue peek = ProcBuilder::Peek(channel, last_token_, loc, name);
+  last_token_ = TupleIndex(peek, 0, loc);
+  return {TupleIndex(peek, 1), TupleIndex(peek, 2)};
 }
 
 BValue TokenlessProcBuilder::Send(BSendChannelRef channel, BValue data,

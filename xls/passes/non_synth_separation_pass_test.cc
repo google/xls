@@ -152,6 +152,26 @@ TEST_F(NonSynthSeparationPassTest, ProcIsClonedWithReceive) {
               testing::Contains(m::Identity(m::Type("(token, bits[12])"))));
 }
 
+TEST_F(NonSynthSeparationPassTest, ProcIsClonedWithPeek) {
+  auto p = CreatePackage();
+  ProcBuilder pb("proc1", p.get());
+  pb.Assert(pb.Literal(Value::Token()), pb.Literal(UBits(0, 1)), "");
+  XLS_ASSERT_OK_AND_ASSIGN(
+      auto channel,
+      p->CreateSingleValueChannel("channel", ChannelOps::kReceiveOnly,
+                                  p->GetBitsType(12)));
+  BValue peek = pb.Peek(channel, pb.Literal(Value::Token()));
+  pb.Identity(peek);
+  XLS_ASSERT_OK(pb.Build());
+  ScopedRecordIr sri(p.get());
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * non_synth_proc1,
+                           p->GetFunction("non_synth_proc1"));
+  EXPECT_THAT(
+      non_synth_proc1->nodes(),
+      testing::Contains(m::Identity(m::Type("(token, bits[12], bits[1])"))));
+}
+
 TEST_F(NonSynthSeparationPassTest, ProcIsClonedWithStateRead) {
   auto p = CreatePackage();
   ProcBuilder pb("proc1", p.get());

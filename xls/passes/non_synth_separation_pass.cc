@@ -160,24 +160,12 @@ class CloneProcAsFunctionVisitor : public DfsVisitorWithDefault {
     return absl::OkStatus();
   }
 
+  absl::Status HandlePeek(Peek* peek) override {
+    return HandleReceiveOrPeek(peek);
+  }
+
   absl::Status HandleReceive(Receive* receive) override {
-    // We don't need to hold the token itself.
-    Type* inp_type = receive->package()->GetTupleType(
-        receive->GetType()->AsTupleOrDie()->element_types().subspan(1));
-    std::string param_name = NodeNameFormat(
-        "%v_param",
-        NodeNameOr{receive, absl::StrFormat("recv_%d", receive->id())});
-    XLS_ASSIGN_OR_RETURN(Node * param,
-                         non_synth_function_->MakeNodeWithName<Param>(
-                             receive->loc(), inp_type, param_name));
-    // Splice in the token.
-    XLS_ASSIGN_OR_RETURN(
-        node_map_[receive],
-        InsertIntoTuple(param, node_map_[receive->token()], {0}));
-    // Make the invoke arg.
-    XLS_ASSIGN_OR_RETURN(Node * sliced_recv, SliceTuple(receive, 1));
-    args_.push_back(sliced_recv);
-    return absl::OkStatus();
+    return HandleReceiveOrPeek(receive);
   }
 
   // Slice out any token.
@@ -307,6 +295,27 @@ class CloneProcAsFunctionVisitor : public DfsVisitorWithDefault {
   std::vector<Node*> args() { return args_; }
 
  private:
+  absl::Status HandleReceiveOrPeek(ChannelNode* node) {
+    XLS_RET_CHECK(node->Is<Receive>() || node->Is<Peek>());
+    // We don't need to hold the token itself.
+    Type* inp_type = node->package()->GetTupleType(
+        node->GetType()->AsTupleOrDie()->element_types().subspan(1));
+    std::string_view prefix = node->Is<Receive>() ? "recv" : "peek";
+    std::string param_name = NodeNameFormat(
+        "%v_param",
+        NodeNameOr{node, absl::StrFormat("%s_%d", prefix, node->id())});
+    XLS_ASSIGN_OR_RETURN(Node * param,
+                         non_synth_function_->MakeNodeWithName<Param>(
+                             node->loc(), inp_type, param_name));
+    // Splice in the token.
+    XLS_ASSIGN_OR_RETURN(node_map_[node],
+                         InsertIntoTuple(param, node_map_[node->token()], {0}));
+    // Make the invoke arg.
+    XLS_ASSIGN_OR_RETURN(Node * sliced_node, SliceTuple(node, 1));
+    args_.push_back(sliced_node);
+    return absl::OkStatus();
+  }
+
   absl::StatusOr<StateElement*> GetOrAddNonSynthStateElement(
       Proc* proc, StateElement* state_element) {
     XLS_RET_CHECK(!state_element->non_synthesizable());

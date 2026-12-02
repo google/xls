@@ -392,6 +392,20 @@ TEST_F(PackageTest, ChannelRemoval) {
                        HasSubstr("cannot be removed because it is used")));
 }
 
+TEST_F(PackageTest, RemovalOfPeekedChannelFails) {
+  Package p(TestName());
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch, p.CreateStreamingChannel("ch", ChannelOps::kReceiveOnly,
+                                             p.GetBitsType(32)));
+  TokenlessProcBuilder b(TestName(), "tkn", &p);
+  b.Peek(ch);
+  XLS_ASSERT_OK(b.Build({}).status());
+
+  EXPECT_THAT(p.RemoveChannel(ch),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("cannot be removed because it is used")));
+}
+
 TEST_F(PackageTest, CloneSingleValueChannelSamePackage) {
   Package p(TestName());
 

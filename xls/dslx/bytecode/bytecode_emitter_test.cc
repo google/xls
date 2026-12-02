@@ -2068,5 +2068,64 @@ proc Foo {
                                               ParametricEnv(), members));
 }
 
+TEST(BytecodeEmitterTest, ProcWithPeek) {
+  constexpr std::string_view kProgram = R"(
+proc Foo {
+  req_r: chan<u32> in;
+  resp_s: chan<u32> out;
+  init { () }
+  config() {
+    let (_in_s, in_r) = chan<u32>("input");
+    let (out_s, _out_r) = chan<u32>("output");
+    (in_r, out_s)
+  }
+
+  next(state: ()) {
+    let tok = join();
+    let (tok, packet, valid) = peek(tok, req_r, u32:0);
+    let handle_packet = packet > u32:4;
+    let (tok, packet) = recv_if(tok, req_r, valid && handle_packet, u32:0);
+    send_if(tok, resp_s, valid, packet);
+    ()
+  }
+}
+)";
+
+  ImportData import_data(CreateImportDataForTest());
+  XLS_ASSERT_OK_AND_ASSIGN(
+      TypecheckedModule tm,
+      ParseAndTypecheck(kProgram, "test.x", "test", &import_data));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * p, tm.module->GetMemberOrError<Proc>("Foo"));
+  XLS_ASSERT_OK_AND_ASSIGN(TypeInfo * ti,
+                           tm.type_info->GetTopLevelProcTypeInfo(p));
+
+  std::vector<NameDef*> members;
+  for (const ProcMember* member : p->members()) {
+    members.push_back(member->name_def());
+  }
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<BytecodeFunction> next_func,
+      BytecodeEmitter::EmitProcNext(&import_data, ti, p->next(),
+                                    ParametricEnv(), members));
+
+  const std::vector<Bytecode>& next_bytecodes = next_func->bytecodes();
+  ASSERT_EQ(next_bytecodes.size(), 31);
+  std::vector<std::string> next_bytecode_strings;
+  absl::c_transform(next_bytecodes, std::back_inserter(next_bytecode_strings),
+                    [&import_data](const Bytecode& bc) {
+                      return bc.ToString(import_data.file_table());
+                    });
+  EXPECT_THAT(next_bytecode_strings,
+              ElementsAre(testing::MatchesRegex("literal token:0x[0-9a-f]+"),
+                          "store 3", "load 3", "load 0", "literal u32:0",
+                          "peek req_r", "expand_tuple", "store 4", "store 5",
+                          "store 6", "load 5", "literal u32:4", "gt", "store 7",
+                          "load 4", "load 0", "load 6", "load 7", "logical_and",
+                          "literal u32:0", "recv req_r", "expand_tuple",
+                          "store 8", "store 9", "load 8", "load 1", "load 9",
+                          "load 6", "send resp_s", "pop", "create_tuple 0"));
+}
+
 }  // namespace
 }  // namespace xls::dslx

@@ -173,6 +173,7 @@ class TestDelayEstimator : public DelayEstimator {
       case Op::kConcat:
       case Op::kTupleIndex:
       case Op::kReceive:
+      case Op::kPeek:
       case Op::kSend:
         return 0;
       default:
@@ -757,6 +758,99 @@ TEST_F(BlockConversionTest, ProcWithVariousNextStateNodes) {
               IsOkAndHolds(ElementsAre(0, 1, 1)));
   EXPECT_THAT(sinks.at(4).GetOutputSequenceAsUint64(),
               IsOkAndHolds(ElementsAre(10, 20, 30)));
+}
+
+TEST_F(BlockConversionTest, PeekDoesNotConsumeData) {
+  auto p = CreatePackage();
+  Type* u32 = p->GetBitsType(32);
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * in,
+      p->CreateStreamingChannel("in", ChannelOps::kReceiveOnly, u32));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * out,
+      p->CreateStreamingChannel("out", ChannelOps::kSendOnly, u32));
+
+  TokenlessProcBuilder b(TestName(), "tkn", p.get());
+  auto [data, valid] = b.Peek(in);
+  BValue handle = b.And(valid, b.UGt(data, b.Literal(UBits(4, 32))));
+  b.SendIf(out, handle, b.ReceiveIf(in, handle));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, b.Build());
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      PipelineSchedule schedule,
+      RunPipelineSchedule(proc, TestDelayEstimator(),
+                          SchedulingOptions().pipeline_stages(1)));
+  CodegenOptions options;
+  options.flop_inputs(false).flop_outputs(false).clock_name("clk");
+  XLS_ASSERT_OK_AND_ASSIGN(
+      CodegenContext context,
+      FunctionBaseToPipelinedBlock(schedule, options, proc));
+  Block* block = context.top_block();
+
+  std::vector<ChannelSource> sources{
+      ChannelSource("in", "in_vld", "in_rdy", 1.0, block)};
+  XLS_ASSERT_OK(sources.front().SetDataSequence({5, 3}));
+  std::vector<ChannelSink> sinks{
+      ChannelSink("out", "out_vld", "out_rdy", 1.0, block)};
+  std::vector<absl::flat_hash_map<std::string, uint64_t>> inputs(10);
+  XLS_ASSERT_OK(
+      InterpretChannelizedSequentialBlockWithUint64(
+          block, absl::MakeSpan(sources), absl::MakeSpan(sinks), inputs)
+          .status());
+
+  // 3 is only peeked, so it must stay in the channel.
+  EXPECT_FALSE(sources.front().AllDataSent());
+  EXPECT_THAT(sinks.front().GetOutputSequenceAsUint64(),
+              IsOkAndHolds(ElementsAre(5)));
+}
+
+TEST_F(BlockConversionTest, PeekAfterReceiveWithStalls) {
+  auto p = CreatePackage();
+  Type* u32 = p->GetBitsType(32);
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * in,
+      p->CreateStreamingChannel("in", ChannelOps::kReceiveOnly, u32));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * out,
+      p->CreateStreamingChannel("out", ChannelOps::kSendOnly, u32));
+
+  // Sends `peeked - received`, or 1 if nothing follows yet; with consecutive
+  // inputs every output is 1 unless the peek sees the wrong element.
+  TokenlessProcBuilder b(TestName(), "tkn", p.get());
+  BValue received = b.Receive(in);
+  auto [peeked, valid] = b.Peek(in);
+  BValue one = b.Literal(UBits(1, 32));
+  b.Send(out, b.Select(valid, {one, b.Subtract(peeked, received)}));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, b.Build());
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      PipelineSchedule schedule,
+      RunPipelineSchedule(proc, TestDelayEstimator(),
+                          SchedulingOptions().pipeline_stages(2)));
+  CodegenOptions options;
+  options.flop_inputs(false).flop_outputs(false).clock_name("clk");
+  options.reset("rst", false, false, false);
+  XLS_ASSERT_OK_AND_ASSIGN(
+      CodegenContext context,
+      FunctionBaseToPipelinedBlock(schedule, options, proc));
+  Block* block = context.top_block();
+
+  std::vector<ChannelSource> sources{
+      ChannelSource("in", "in_vld", "in_rdy", 0.5, block)};
+  XLS_ASSERT_OK(sources.front().SetDataSequence({1, 2, 3, 4, 5, 6, 7, 8}));
+  std::vector<ChannelSink> sinks{
+      ChannelSink("out", "out_vld", "out_rdy", 0.5, block)};
+  std::vector<absl::flat_hash_map<std::string, uint64_t>> inputs(100,
+                                                                 {{"rst", 0}});
+  inputs.front()["rst"] = 1;
+  XLS_ASSERT_OK(InterpretChannelizedSequentialBlockWithUint64(
+                    block, absl::MakeSpan(sources), absl::MakeSpan(sinks),
+                    inputs, options.reset())
+                    .status());
+
+  EXPECT_TRUE(sources.front().AllDataSent());
+  EXPECT_THAT(sinks.front().GetOutputSequenceAsUint64(),
+              IsOkAndHolds(ElementsAre(1, 1, 1, 1, 1, 1, 1, 1)));
 }
 
 TEST_F(BlockConversionTest, ProcWithNextStateNodeBeforeParam) {

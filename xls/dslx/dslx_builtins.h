@@ -27,7 +27,7 @@
 namespace xls::dslx {
 
 #define XLS_DSLX_BUILTIN_EACH(X)               \
-  /* keep-sorted start */                   \
+  /* keep-sorted start */                      \
   X("and_reduce", kAndReduce)                  \
   X("array_rev", kArrayRev)                    \
   X("array_size", kArraySize)                  \
@@ -67,11 +67,12 @@ namespace xls::dslx {
   X("widening_cast", kWideningCast)            \
   X("xor_reduce", kXorReduce)                  \
   X("zip", kZip)                               \
-  /* keep-sorted end */                     \
+  /* keep-sorted end */                        \
   X("join", kJoin)                             \
   X("token", kToken)                           \
   /* send/recv routines */                     \
-  /* keep-sorted start */                   \
+  /* keep-sorted start */                      \
+  X("peek", kPeek)                             \
   X("read", kRead)                             \
   X("recv", kRecv)                             \
   X("recv_if", kRecvIf)                        \

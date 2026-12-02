@@ -122,6 +122,13 @@ TYPED_TEST(JitChannelQueueTest, ChannelWithEmptyTuple) {
     EXPECT_TRUE(queue.ReadRaw(recv_buffer.data()));
   }
   EXPECT_TRUE(queue.IsEmpty());
+
+  // Peeking a zero-width element must not copy through null buffer pointers.
+  queue.WriteRaw(send_buffer.data());
+  EXPECT_TRUE(queue.PeekRaw(recv_buffer.data()));
+  EXPECT_THAT(queue.Peek(), testing::Optional(Value::Tuple({})));
+  EXPECT_TRUE(queue.ReadRaw(recv_buffer.data()));
+  EXPECT_TRUE(queue.IsEmpty());
 }
 
 TYPED_TEST(JitChannelQueueTest, BasicAccess) {
@@ -139,17 +146,21 @@ TYPED_TEST(JitChannelQueueTest, BasicAccess) {
 
   EXPECT_TRUE(queue.IsEmpty());
   std::vector<uint8_t> send_buffer(4);
+  std::vector<uint8_t> peek_buffer(4);
   std::vector<uint8_t> recv_buffer(4);
   // Send and receive immediately.
   for (int64_t i = 0; i < 10; i++) {
     send_buffer[0] = i;
     queue.WriteRaw(send_buffer.data());
     EXPECT_FALSE(queue.IsEmpty());
+    EXPECT_TRUE(queue.PeekRaw(peek_buffer.data()));
     EXPECT_TRUE(queue.ReadRaw(recv_buffer.data()));
+    EXPECT_THAT(recv_buffer[0], peek_buffer[0]);
     EXPECT_THAT(recv_buffer[0], i);
     EXPECT_TRUE(queue.IsEmpty());
   }
 
+  EXPECT_FALSE(queue.PeekRaw(peek_buffer.data()));
   EXPECT_FALSE(queue.ReadRaw(recv_buffer.data()));
 
   // Send then receive.
@@ -158,7 +169,9 @@ TYPED_TEST(JitChannelQueueTest, BasicAccess) {
     queue.WriteRaw(send_buffer.data());
   }
   for (int64_t i = 0; i < 10; i++) {
+    EXPECT_TRUE(queue.PeekRaw(peek_buffer.data()));
     EXPECT_TRUE(queue.ReadRaw(recv_buffer.data()));
+    EXPECT_THAT(recv_buffer[0], peek_buffer[0]);
     EXPECT_THAT(recv_buffer[0], i);
   }
   EXPECT_TRUE(queue.IsEmpty());
@@ -181,16 +194,22 @@ TYPED_TEST(JitChannelQueueTest, IotaGeneratorWithRawApi) {
   XLS_ASSERT_OK(queue.AttachGenerator(
       [&]() -> std::optional<Value> { return Value(UBits(counter++, 32)); }));
 
-  auto read_u32 = [&]() {
+  auto read_u32 = [&](bool peek = false) {
     std::vector<uint8_t> recv_buffer(4);
-    EXPECT_TRUE(queue.ReadRaw(recv_buffer.data()));
+    EXPECT_TRUE(peek ? queue.PeekRaw(recv_buffer.data())
+                     : queue.ReadRaw(recv_buffer.data()));
     uint32_t result;
     memcpy(&result, recv_buffer.data(), 4);
     return result;
   };
 
+  EXPECT_THAT(queue.Peek(), testing::Optional(Value(UBits(42, 32))));
+  EXPECT_EQ(read_u32(/*peek=*/true), 42);
+  EXPECT_EQ(read_u32(/*peek=*/true), 42);
   EXPECT_EQ(read_u32(), 42);
-  EXPECT_EQ(read_u32(), 43);
+  EXPECT_EQ(read_u32(/*peek=*/true), 43);
+  EXPECT_THAT(queue.Peek(), testing::Optional(Value(UBits(43, 32))));
+  EXPECT_THAT(queue.Read(), testing::Optional(Value(UBits(43, 32))));
   EXPECT_EQ(read_u32(), 44);
   EXPECT_EQ(read_u32(), 45);
 

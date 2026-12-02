@@ -519,18 +519,18 @@ absl::StatusOr<std::vector<Node*>> PredicateVectorFromNodes(
   return predicates;
 }
 
-// Get the token produced by the given receive node. This avoids creating a new
-// `tuple_index` node if one already exists.
-absl::StatusOr<Node*> GetTokenOfReceive(Node* receive) {
-  FunctionBase* f = receive->function_base();
-  for (Node* user : receive->users()) {
+// Returns the token produced by a receive or peek, reusing an existing
+// tuple_index when possible.
+absl::StatusOr<Node*> GetTokenOfReceiveOrPeek(Node* node) {
+  FunctionBase* f = node->function_base();
+  for (Node* user : node->users()) {
     if (user->Is<TupleIndex>()) {
       if (user->As<TupleIndex>()->index() == 0) {
         return user;
       }
     }
   }
-  return f->MakeNode<TupleIndex>(SourceInfo(), receive, 0);
+  return f->MakeNode<TupleIndex>(SourceInfo(), node, 0);
 }
 
 // Given a set of nodes, returns all nodes in the token dag that feed into this
@@ -551,8 +551,10 @@ absl::StatusOr<std::vector<Node*>> ComputeTokenInputs(
         for (Node* child : children) {
           if (!nodes_set.contains(child)) {
             Node* token = child;
-            if (child->Is<Receive>()) {
-              XLS_ASSIGN_OR_RETURN(token, GetTokenOfReceive(child));
+            // Receive and peek return tuples; only their token result can feed
+            // the merged operation's after_all.
+            if (child->Is<Receive>() || child->Is<Peek>()) {
+              XLS_ASSIGN_OR_RETURN(token, GetTokenOfReceiveOrPeek(child));
             }
             token_inputs_unsorted.insert(token);
           }
