@@ -291,5 +291,19 @@ const X = zero!<D>();
                        HasSubstr("Expected a type argument in `zero!<D>()`")));
 }
 
+TEST(TypecheckV2UseTest, UseNonexistentSingleNameModuleFails) {
+  absl::flat_hash_map<std::filesystem::path, std::string> files;
+  auto vfs = std::make_unique<FakeFilesystem>(
+      files, /*cwd=*/std::filesystem::path("/"));
+  ImportData import_data = CreateImportDataForTest(std::move(vfs));
+  EXPECT_THAT(TypecheckV2(R"(#![feature(use_syntax)]
+use missing;
+const X = missing::D;
+)",
+                          "fake", &import_data),
+              StatusIs(absl::StatusCode::kNotFound,
+                       HasSubstr("attempted: [ missing ]")));
+}
+
 }  // namespace
 }  // namespace xls::dslx
