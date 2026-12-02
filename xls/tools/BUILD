@@ -18,7 +18,8 @@ load("@protobuf//bazel:py_proto_library.bzl", "py_proto_library")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
-load("//xls/build_rules:py_oss_defs.bzl", "pytype_strict_binary", "pytype_strict_contrib_test")
+load("@rules_python//python:py_binary.bzl", "py_binary")
+load("@rules_python//python:py_test.bzl", "py_test")
 
 package(
     default_applicable_licenses = ["//:license"],
@@ -662,7 +663,7 @@ cc_binary(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "opt_main_test",
     srcs = ["opt_main_test.py"],
     data = [
@@ -681,7 +682,7 @@ pytype_strict_contrib_test(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "mul_folding_overlarge",
     srcs = ["run_opt_main.py"],
     args = ["xls/tools/testdata/mul_folding_overlarge.ir"],
@@ -697,7 +698,7 @@ pytype_strict_contrib_test(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "sub_folding_overlarge",
     srcs = ["run_opt_main.py"],
     args = ["xls/tools/testdata/sub_folding_overlarge.ir"],
@@ -713,7 +714,7 @@ pytype_strict_contrib_test(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "sub_add_folding_overlarge",
     srcs = ["run_opt_main.py"],
     args = ["xls/tools/testdata/sub_add_folding_overlarge.ir"],
@@ -729,7 +730,7 @@ pytype_strict_contrib_test(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "shll_folding_overlarge",
     srcs = ["run_opt_main.py"],
     args = ["xls/tools/testdata/shll_folding_overlarge.ir"],
@@ -745,7 +746,7 @@ pytype_strict_contrib_test(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "add_folding_overlarge",
     srcs = ["run_opt_main.py"],
     args = ["xls/tools/testdata/add_folding_overlarge.ir"],
@@ -1192,7 +1193,7 @@ cc_binary(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "simulate_module_main_test",
     srcs = ["simulate_module_main_test.py"],
     data = [
@@ -1210,7 +1211,7 @@ pytype_strict_contrib_test(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "block_to_verilog_main_test",
     srcs = ["block_to_verilog_main_test.py"],
     data = [
@@ -1226,7 +1227,7 @@ pytype_strict_contrib_test(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "codegen_main_test",
     srcs = ["codegen_main_test.py"],
     data = [
@@ -1250,7 +1251,7 @@ pytype_strict_contrib_test(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "eval_dslx_main_test",
     srcs = ["eval_dslx_main_test.py"],
     data = [":eval_dslx_main"],
@@ -1261,7 +1262,7 @@ pytype_strict_contrib_test(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "eval_ir_main_test",
     srcs = ["eval_ir_main_test.py"],
     data = [
@@ -1280,7 +1281,7 @@ pytype_strict_contrib_test(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "eval_ir_main_llvm_test",
     srcs = ["eval_ir_main_llvm_test.py"],
     data = [
@@ -1297,7 +1298,7 @@ pytype_strict_contrib_test(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "eval_proc_main_proc_scoped_test",
     srcs = ["eval_proc_main_proc_scoped_test.py"],
     data = [
@@ -1334,7 +1335,7 @@ pytype_strict_contrib_test(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "eval_proc_main_test",
     srcs = ["eval_proc_main_test.py"],
     data = [
@@ -1431,7 +1432,7 @@ cc_binary(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "print_bom_test",
     srcs = ["print_bom_test.py"],
     data = [
@@ -1556,7 +1557,7 @@ cc_binary(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "delay_info_main_test",
     srcs = ["delay_info_main_test.py"],
     data = [
@@ -1584,7 +1585,7 @@ py_proto_library(
     deps = [":design_stats_proto"],
 )
 
-pytype_strict_binary(
+py_binary(
     name = "gather_design_stats",
     srcs = ["gather_design_stats.py"],
     visibility = [
@@ -1600,7 +1601,7 @@ pytype_strict_binary(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "gather_design_stats_test",
     srcs = ["gather_design_stats_test.py"],
     data = [

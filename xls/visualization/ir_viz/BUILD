@@ -20,7 +20,7 @@ load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 load("@rules_closure//closure:defs.bzl", "closure_js_binary", "closure_js_library")
-load("//xls/build_rules:py_oss_defs.bzl", "pytype_strict_binary", "pytype_strict_contrib_test")
+load("@rules_python//python:py_binary.bzl", "py_binary")
 load("//xls/examples:list_filegroup_files.bzl", "list_filegroup_files")
 # js_binary used in this file
 
@@ -47,7 +47,7 @@ list_filegroup_files(
     out = "ir_examples_file_list.txt",
 )
 
-pytype_strict_binary(
+py_binary(
     name = "app",
     srcs = ["app.py"],
     data = [
@@ -147,7 +147,7 @@ cc_library(
     ],
 )
 
-pytype_strict_binary(
+py_binary(
     name = "ir_to_cytoscape",
     srcs = ["ir_to_cytoscape.py"],
     data = [":ir_to_proto_main"],
