@@ -15,6 +15,7 @@
 #ifndef XLS_SCHEDULING_RUN_PIPELINE_SCHEDULE_H_
 #define XLS_SCHEDULING_RUN_PIPELINE_SCHEDULE_H_
 
+#include <cstdint>
 #include <optional>
 
 #include "absl/status/statusor.h"
@@ -25,9 +26,25 @@
 #include "xls/ir/package.h"
 #include "xls/ir/proc_elaboration.h"
 #include "xls/scheduling/pipeline_schedule.h"
+#include "xls/scheduling/schedule_graph.h"
+#include "xls/scheduling/scheduler.h"
 #include "xls/scheduling/scheduling_options.h"
 
 namespace xls {
+
+namespace internal {
+
+// Returns the minimum clock period in picoseconds for which it is feasible to
+// schedule `graph` using `scheduler`. If `target_clock_period_ps` is specified,
+// does not search below that bound.
+absl::StatusOr<int64_t> FindMinimumClockPeriod(
+    const ScheduleGraph& graph, std::optional<int64_t> pipeline_stages,
+    std::optional<int64_t> worst_case_throughput,
+    const DelayEstimator& delay_estimator, Scheduler& scheduler,
+    SchedulingFailureBehavior failure_behavior,
+    std::optional<int64_t> target_clock_period_ps = std::nullopt);
+
+}  // namespace internal
 
 // Produces a pipeline schedule using the given delay model and scheduling
 // options. `elab` must be specified if scheduling a proc with proc-scoped

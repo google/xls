@@ -358,6 +358,36 @@ cc_library(
 )
 
 cc_test(
+    name = "run_pipeline_schedule_test",
+    srcs = ["run_pipeline_schedule_test.cc"],
+    deps = [
+        ":asap_scheduler",
+        ":run_pipeline_schedule",
+        ":schedule_graph",
+        ":schedule_util",
+        ":scheduler",
+        ":scheduling_options",
+        ":sdc_scheduler",
+        "//xls/common:xls_gunit_main",
+        "//xls/common/status:matchers",
+        "//xls/estimators/delay_model:delay_estimator",
+        "//xls/ir",
+        "//xls/ir:bits",
+        "//xls/ir:function_builder",
+        "//xls/ir:ir_test_base",
+        "//xls/ir:op",
+        "//xls/ir:proc_elaboration",
+        "@abseil-cpp//absl/container:flat_hash_map",
+        "@abseil-cpp//absl/container:flat_hash_set",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@abseil-cpp//absl/status:statusor",
+        "@abseil-cpp//absl/types:span",
+        "@googletest//:gtest",
+    ],
+)
+
+cc_test(
     name = "pipeline_schedule_test",
     srcs = ["pipeline_schedule_test.cc"],
     shard_count = 5,
