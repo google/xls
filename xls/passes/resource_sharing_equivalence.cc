@@ -15,6 +15,7 @@
 #include "xls/passes/resource_sharing_equivalence.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -124,6 +125,16 @@ absl::StatusOr<Node*> FindOrMakeUnaryOp(FunctionBase* f, Node* operand, Op op) {
     }
   }
   return f->MakeNode<UnOp>(operand->loc(), operand, op);
+}
+
+// Applies self-inverse unary op `op` (`Op::kNeg` or `Op::kNot`) to `operand`,
+// unwrapping `operand->operand(0)` if `operand` already has opcode `op`.
+absl::StatusOr<Node*> ApplyOrUnwrapUnary(FunctionBase* f, Node* operand,
+                                         Op op) {
+  if (operand->op() == op) {
+    return operand->operand(0);
+  }
+  return FindOrMakeUnaryOp(f, operand, op);
 }
 
 // `BitwidthExtendingEquivalenceMapping` handles nodes with identical ops where
@@ -259,11 +270,7 @@ class AddSubEquivalenceMapping : public EquivalenceMapping {
     XLS_RET_CHECK(dst_rhs->GetType()->IsBits());
 
     if (src_->op() != dst_->op()) {
-      if (op1->op() == Op::kNeg) {
-        op1 = op1->operand(0);
-      } else {
-        XLS_ASSIGN_OR_RETURN(op1, FindOrMakeUnaryOp(f, op1, Op::kNeg));
-      }
+      XLS_ASSIGN_OR_RETURN(op1, ApplyOrUnwrapUnary(f, op1, Op::kNeg));
     }
 
     XLS_ASSIGN_OR_RETURN(
@@ -540,11 +547,13 @@ absl::StatusOr<PackageAndNode> CreateModifiedDstAndPackage(BuilderFn builder) {
   return PackageAndNode{std::move(tmp_package), modified_dst.node()};
 }
 
-absl::StatusOr<PackageAndNode> CreatePaddedSubPackage(int64_t target_width) {
+absl::StatusOr<PackageAndNode> CreatePaddedAddOrSubPackage(
+    Op op, int64_t target_width) {
   return CreateModifiedDstAndPackage(
-      [target_width](Package* p, FunctionBuilder& fb) -> BValue {
+      [op, target_width](Package* p, FunctionBuilder& fb) -> BValue {
         Type* bits_type = p->GetBitsType(target_width);
-        return fb.Subtract(fb.Param("a", bits_type), fb.Param("b", bits_type));
+        return fb.AddBinOp(op, fb.Param("a", bits_type),
+                           fb.Param("b", bits_type));
       });
 }
 
@@ -772,56 +781,76 @@ class MulEquivalenceMapping : public EquivalenceMapping {
 };
 
 // `CompareToArithEquivalenceMapping` handles folding comparison operations
-// into subtraction nodes then taking the msb.
+// (`ult`..`sge`, `eq`, `ne`) and mixed arithmetic/comparison groups (`add`,
+// `sub`, and comparisons) into `sub` or `add` destinations.
 //
-// When `src` and `dst` have the same bitwidth, overflow is still avoided
-// because either the msb differ and you can use that as the result, or the msb
-// is the same in which case overflow is not possible.
+// Let `w` be the source comparison's operand bitwidth and `W` be the
+// destination `add`/`sub` bitwidth (`w <= W`):
+// - Into `sub`: ordering comparisons normalize to `ult(p, q)` / `slt(p, q)` and
+//   take the MSB of `p - q` (selecting on `msb(p) ^ msb(q)` when `w == W` to
+//   avoid overflow); `eq`/`ne` zero-extend and reduce the low `w` bits via
+//   `or_reduce` (`p - q != 0` iff `p != q`).
+// - Into `add`: uses the two's-complement duality
+//   `q + ~p == q - p - 1 == ~(p - q)` so input adaptation uses bitwise `not`
+//   instead of a second carry-chain `neg`:
+//   * Unsigned `w < W`: `zero_ext(q, W) + zero_ext(~p, W)` places carry-out
+//     `ult(p, q)` directly at bit `w`.
+//   * Signed `w < W`: `msb(sign_ext(q, W) + sign_ext(~p, W)) == !slt(p, q)`.
+//   * Same-width `w == W`: `~msb(q + ~p)`, combined with the `msb(p) ^ msb(q)`
+//     overflow-avoidance mux.
+//   * `eq`/`ne`: `and_reduce` over the low `w` bits of `~(p - q)` yields `1`
+//     iff `p == q`.
+// - Arithmetic sources (`add`, `sub`) in mixed N-ary groups delegate to
+//   `BitwidthExtendingEquivalenceMapping` (same op) or
+//   `AddSubEquivalenceMapping` (cross op).
 class CompareToArithEquivalenceMapping : public EquivalenceMapping {
  public:
   static absl::StatusOr<std::optional<NodeToMappings>> TryCreate(
       absl::Span<Node* const> sources, Node* dst) {
-    if (dst->op() != Op::kSub || dst->operand_count() != 2) {
-      return std::nullopt;
-    }
-    Node* dst_lhs = dst->operand(0);
-    Node* dst_rhs = dst->operand(1);
-    if (!dst->GetType()->IsBits() || !BothBitsTyped(dst_lhs, dst_rhs)) {
+    auto is_valid_add_or_sub = [](Node* node) {
+      return node->OpIn({Op::kAdd, Op::kSub}) && node->operand_count() == 2 &&
+             node->GetType()->IsBits() &&
+             BothBitsTyped(node->operand(0), node->operand(1)) &&
+             node->operand(0)->BitCountOrDie() == node->BitCountOrDie() &&
+             node->operand(1)->BitCountOrDie() == node->BitCountOrDie();
+    };
+    auto is_valid_compare = [](Node* node) {
+      return OpIsCompare(node->op()) && node->operand_count() == 2 &&
+             node->GetType()->IsBits() &&
+             BothBitsTyped(node->operand(0), node->operand(1)) &&
+             node->BitCountOrDie() > 0 &&
+             node->operand(0)->BitCountOrDie() > 0 &&
+             node->operand(0)->BitCountOrDie() ==
+                 node->operand(1)->BitCountOrDie();
+    };
+    if (!is_valid_add_or_sub(dst)) {
       return std::nullopt;
     }
     int64_t target_width = dst->BitCountOrDie();
-    bool needs_dst_widening = false;
     for (Node* src : sources) {
-      if (!OpIsCompare(src->op()) || src->operand_count() != 2 ||
-          src->OpIn({Op::kEq, Op::kNe})) {
+      if (is_valid_add_or_sub(src)) {
+        if (!LessThanOrEqualBitwidth(src, dst)) {
+          return std::nullopt;
+        }
+        continue;
+      }
+      if (!is_valid_compare(src)) {
         return std::nullopt;
       }
-      Node* src_lhs = src->operand(0);
-      Node* src_rhs = src->operand(1);
-      if (!BothBitsTyped(src_lhs, src_rhs)) {
-        return std::nullopt;
-      }
-      int64_t required_width =
-          std::max(src_lhs->BitCountOrDie(), src_rhs->BitCountOrDie());
-      needs_dst_widening |= required_width > dst->BitCountOrDie();
-      target_width = std::max(target_width, required_width);
+      target_width = std::max(target_width, src->operand(0)->BitCountOrDie());
     }
 
-    if (!needs_dst_widening) {
-      return ComputeMappingsSourcesToDest<CompareToArithEquivalenceMapping>(
-          sources, dst);
+    if (target_width == dst->BitCountOrDie()) {
+      return MapSourcesToDest(sources, dst, /*tmp_package=*/nullptr,
+                              /*orig_dst=*/dst);
     }
 
-    XLS_ASSIGN_OR_RETURN((PackageAndNode p_and_sub),
-                         CreatePaddedSubPackage(target_width));
-    NodeToMappings mappings;
-    mappings.reserve(sources.size() + 1);
-    for (Node* src : sources) {
-      mappings[src] = std::make_unique<CompareToArithEquivalenceMapping>(
-          src, p_and_sub.node, p_and_sub.package, dst);
-    }
+    XLS_ASSIGN_OR_RETURN(PackageAndNode p_and_dst,
+                         CreatePaddedAddOrSubPackage(dst->op(), target_width));
+    NodeToMappings mappings = MapSourcesToDest(
+        sources, p_and_dst.node, p_and_dst.package, /*orig_dst=*/dst);
     mappings[dst] = std::make_unique<BitwidthExtendingEquivalenceMapping>(
-        dst, p_and_sub.node, p_and_sub.package);
+        dst, p_and_dst.node, p_and_dst.package);
     return mappings;
   }
 
@@ -842,20 +871,22 @@ class CompareToArithEquivalenceMapping : public EquivalenceMapping {
         new_src, new_dst, tmp_package_, new_orig_dst);
   }
 
-  bool RequiresMsbSelect() const {
-    return src_->operand(0)->BitCountOrDie() == dst_->BitCountOrDie();
-  }
-
   absl::StatusOr<bool> RequiresOperandTransformation() const override {
-    for (int i = 0; i < src_->operand_count(); ++i) {
+    if (dst_->op() == Op::kAdd) {
+      return true;
+    }
+    for (int64_t i = 0; i < src_->operand_count(); ++i) {
       if (src_->operand(i)->BitCountOrDie() <
           dst_->operand(i)->BitCountOrDie()) {
         return true;
       }
     }
-    XLS_ASSIGN_OR_RETURN(bool requires_swap, RequiresOperandSwap(src_->op()));
-    return requires_swap;
+    if (IsEqualityCompare()) {
+      return false;
+    }
+    return RequiresOperandSwap(src_->op());
   }
+
   absl::StatusOr<bool> RequiresOutputTransformation() const override {
     return true;
   }
@@ -865,12 +896,30 @@ class CompareToArithEquivalenceMapping : public EquivalenceMapping {
     XLS_RET_CHECK_EQ(src_operands.size(), 2);
     Node* op0 = src_operands[0];
     Node* op1 = src_operands[1];
-    XLS_RET_CHECK(op0->GetType()->IsBits());
-    XLS_RET_CHECK(op1->GetType()->IsBits());
+    XLS_RET_CHECK(BothBitsTyped(op0, op1));
     Node* dst_lhs = dst_->operand(0);
     Node* dst_rhs = dst_->operand(1);
-    XLS_RET_CHECK(dst_lhs->GetType()->IsBits());
-    XLS_RET_CHECK(dst_rhs->GetType()->IsBits());
+    XLS_RET_CHECK(BothBitsTyped(dst_lhs, dst_rhs));
+
+    if (IsEqualityCompare()) {
+      // For `sub`, feed `(op0, op1)` directly (`op0 - op1 == 0` iff
+      // `op0 == op1`). For `add`, inverting either operand (`op0 + ~op1` or
+      // `~op0 + op1`) yields all-ones iff `op0 == op1`; if either operand is
+      // already `not`, invert that one to unwrap its existing `not` instead of
+      // adding a new inverter.
+      if (dst_->op() == Op::kAdd) {
+        if (op0->op() == Op::kNot && op1->op() != Op::kNot) {
+          op0 = op0->operand(0);
+        } else {
+          XLS_ASSIGN_OR_RETURN(op1, ApplyOrUnwrapUnary(f, op1, Op::kNot));
+        }
+      }
+      XLS_ASSIGN_OR_RETURN(
+          op0, ExtendIf(f, op0, dst_lhs->BitCountOrDie(), Op::kZeroExt));
+      XLS_ASSIGN_OR_RETURN(
+          op1, ExtendIf(f, op1, dst_rhs->BitCountOrDie(), Op::kZeroExt));
+      return std::vector<Node*>{op0, op1};
+    }
 
     // Normalizing to ult/slt, e.g. for ule -> ult, we swap operands here, and
     // in ApplyToOutput, we will invert the result.
@@ -879,12 +928,21 @@ class CompareToArithEquivalenceMapping : public EquivalenceMapping {
       std::swap(op0, op1);
     }
 
-    Op ext_op = IsSignedCompare(src_) ? Op::kSignExt : Op::kZeroExt;
+    Op ext_op = IsSignedCompareOp(src_->op()) ? Op::kSignExt : Op::kZeroExt;
+    if (dst_->op() == Op::kAdd) {
+      // Feed (q, ~p) so q + ~p == ~(p - q).
+      XLS_ASSIGN_OR_RETURN(Node * not_p, ApplyOrUnwrapUnary(f, op0, Op::kNot));
+      XLS_ASSIGN_OR_RETURN(Node * lhs,
+                           ExtendIf(f, op1, dst_lhs->BitCountOrDie(), ext_op));
+      XLS_ASSIGN_OR_RETURN(
+          Node * rhs, ExtendIf(f, not_p, dst_rhs->BitCountOrDie(), ext_op));
+      return std::vector<Node*>{lhs, rhs};
+    }
+
     XLS_ASSIGN_OR_RETURN(op0,
                          ExtendIf(f, op0, dst_lhs->BitCountOrDie(), ext_op));
     XLS_ASSIGN_OR_RETURN(op1,
                          ExtendIf(f, op1, dst_rhs->BitCountOrDie(), ext_op));
-
     return std::vector<Node*>{op0, op1};
   }
 
@@ -892,43 +950,27 @@ class CompareToArithEquivalenceMapping : public EquivalenceMapping {
                                       Node* dst_output) const override {
     XLS_RET_CHECK(src_->GetType()->IsBits());
     XLS_RET_CHECK(dst_->GetType()->IsBits());
+    XLS_RET_CHECK(dst_output->GetType()->IsBits());
+    const int64_t dst_width = dst_output->BitCountOrDie();
+    XLS_RET_CHECK_EQ(dst_width, dst_->BitCountOrDie());
+
+    if (IsEqualityCompare()) {
+      return ApplyEqualityOutput(f, dst_output);
+    }
+
+    XLS_ASSIGN_OR_RETURN(bool requires_inversion,
+                         RequiresOutputInversion(src_->op()));
+    if (dst_->op() == Op::kAdd && !RequiresMsbSelect()) {
+      return ApplyNarrowAddOrderingOutput(f, dst_output, requires_inversion);
+    }
+
     XLS_ASSIGN_OR_RETURN(
         Node * result,
         f->MakeNode<BitSlice>(dst_output->loc(), dst_output,
-                              /*start=*/dst_output->BitCountOrDie() - 1,
-                              /*width=*/1));
+                              /*start=*/dst_width - 1, /*width=*/1));
     if (RequiresMsbSelect()) {
-      Node* op0 = src_->operand(0);
-      Node* op1 = src_->operand(1);
-      // Normalize to ult/slt, e.g. we swap operands for ugt -> ult, or we swap
-      // operands AND invert result for sge -> slt
-      XLS_ASSIGN_OR_RETURN(bool requires_swap, RequiresOperandSwap(src_->op()));
-      if (requires_swap) {
-        std::swap(op0, op1);
-      }
-      int64_t width = op0->BitCountOrDie();
-      XLS_ASSIGN_OR_RETURN(
-          Node * msb0,
-          FindOrMakeBitSlice(op0, /*start=*/width - 1, /*width=*/1));
-      XLS_ASSIGN_OR_RETURN(
-          Node * msb1,
-          FindOrMakeBitSlice(op1, /*start=*/width - 1, /*width=*/1));
-      XLS_ASSIGN_OR_RETURN(
-          Node * msb_diff,
-          f->MakeNode<NaryOp>(dst_output->loc(), std::vector<Node*>{msb0, msb1},
-                              Op::kXor));
-      // Note we "normalize" to ult/slt. Given that, and if the msb differ,
-      // msb(b) == a ult b, and msb(a) == a slt b.
-      Node* msb_when_diff = IsSignedCompare(src_) ? msb0 : msb1;
-      XLS_ASSIGN_OR_RETURN(
-          result, f->MakeNode<Select>(dst_output->loc(), msb_diff,
-                                      std::vector<Node*>{result, msb_when_diff},
-                                      /*default_value=*/std::nullopt));
+      return ApplySameWidthMsbSelect(f, dst_output, result, requires_inversion);
     }
-    // Normalizing to ult/slt, e.g. for ule -> ult, we have already swapped
-    // operands and now we invert the result.
-    XLS_ASSIGN_OR_RETURN(bool requires_inversion,
-                         RequiresOutputInversion(src_->op()));
     if (requires_inversion) {
       return f->MakeNode<UnOp>(dst_output->loc(), result, Op::kNot);
     }
@@ -938,16 +980,213 @@ class CompareToArithEquivalenceMapping : public EquivalenceMapping {
   absl::StatusOr<double> EstimateAreaOverhead(
       const AreaEstimator& area_estimator, absl::Span<Node* const> operands,
       Node* output) const override {
-    double area = 0.0;
-    if (dst_ != orig_dst_) {
+    absl::Span<Node* const> src_ops =
+        operands.empty() ? src_->operands() : operands;
+    XLS_RET_CHECK_EQ(src_ops.size(), 2);
+    XLS_RET_CHECK(BothBitsTyped(src_ops[0], src_ops[1]));
+    const int64_t src_width = src_ops[0]->BitCountOrDie();
+
+    XLS_ASSIGN_OR_RETURN(double area,
+                         EstimateDstWideningOverhead(area_estimator));
+    if (dst_->op() == Op::kAdd) {
       XLS_ASSIGN_OR_RETURN(
-          double dst_area,
-          area_estimator.GetOperationAreaInSquareMicrons(dst_));
-      XLS_ASSIGN_OR_RETURN(
-          double orig_dst_area,
-          area_estimator.GetOperationAreaInSquareMicrons(orig_dst_));
-      area += dst_area - orig_dst_area;
+          double input_inv_area,
+          EstimateAddInputInversionOverhead(area_estimator, src_ops));
+      area += input_inv_area;
     }
+    if (IsEqualityCompare()) {
+      XLS_ASSIGN_OR_RETURN(double eq_out_area, EstimateEqualityOutputOverhead(
+                                                   area_estimator, src_width));
+      return area + eq_out_area;
+    }
+    XLS_ASSIGN_OR_RETURN(double ord_out_area,
+                         EstimateOrderingOutputOverhead(area_estimator));
+    return area + ord_out_area;
+  }
+
+ private:
+  absl::StatusOr<Node*> ApplyEqualityOutput(FunctionBase* f,
+                                            Node* dst_output) const {
+    const int64_t src_width = src_->operand(0)->BitCountOrDie();
+    const int64_t dst_width = dst_output->BitCountOrDie();
+    Node* low_bits = dst_output;
+    if (src_width < dst_width) {
+      XLS_ASSIGN_OR_RETURN(
+          low_bits, f->MakeNode<BitSlice>(dst_output->loc(), dst_output,
+                                          /*start=*/0, /*width=*/src_width));
+    }
+    if (dst_->op() == Op::kAdd) {
+      // `low_bits` is `~(q - p)`, which is all-ones iff `p == q`.
+      XLS_ASSIGN_OR_RETURN(Node * is_eq,
+                           f->MakeNode<BitwiseReductionOp>(
+                               dst_output->loc(), low_bits, Op::kAndReduce));
+      if (src_->op() == Op::kNe) {
+        return f->MakeNode<UnOp>(dst_output->loc(), is_eq, Op::kNot);
+      }
+      return is_eq;
+    }
+    // `low_bits` is `p - q`, which is non-zero iff `p != q`.
+    XLS_ASSIGN_OR_RETURN(
+        Node * is_ne, f->MakeNode<BitwiseReductionOp>(dst_output->loc(),
+                                                      low_bits, Op::kOrReduce));
+    if (src_->op() == Op::kEq) {
+      return f->MakeNode<UnOp>(dst_output->loc(), is_ne, Op::kNot);
+    }
+    return is_ne;
+  }
+
+  absl::StatusOr<Node*> ApplyNarrowAddOrderingOutput(
+      FunctionBase* f, Node* dst_output, bool requires_inversion) const {
+    const int64_t src_width = src_->operand(0)->BitCountOrDie();
+    const int64_t dst_width = dst_output->BitCountOrDie();
+    if (!IsSignedCompareOp(src_->op())) {
+      // Unsigned `w < W`: `zero_ext(q, W) + zero_ext(~p, W)` places carry-out
+      // `ult(p, q)` at bit `w`.
+      XLS_ASSIGN_OR_RETURN(Node * result,
+                           f->MakeNode<BitSlice>(dst_output->loc(), dst_output,
+                                                 /*start=*/src_width,
+                                                 /*width=*/1));
+      if (requires_inversion) {
+        return f->MakeNode<UnOp>(dst_output->loc(), result, Op::kNot);
+      }
+      return result;
+    }
+    // Signed `w < W`: `msb(sign_ext(q, W) + sign_ext(~p, W)) == !slt(p, q)`, so
+    // output inversion cancels with `!slt(p, q)` for `sle`/`sge`.
+    XLS_ASSIGN_OR_RETURN(Node * result,
+                         f->MakeNode<BitSlice>(dst_output->loc(), dst_output,
+                                               /*start=*/dst_width - 1,
+                                               /*width=*/1));
+    if (!requires_inversion) {
+      return f->MakeNode<UnOp>(dst_output->loc(), result, Op::kNot);
+    }
+    return result;
+  }
+
+  absl::StatusOr<Node*> ApplySameWidthMsbSelect(FunctionBase* f,
+                                                Node* dst_output,
+                                                Node* msb_result,
+                                                bool requires_inversion) const {
+    XLS_RET_CHECK_EQ(src_->function_base(), f);
+    const int64_t src_width = src_->operand(0)->BitCountOrDie();
+    Node* op0 = src_->operand(0);
+    Node* op1 = src_->operand(1);
+    XLS_ASSIGN_OR_RETURN(bool requires_swap, RequiresOperandSwap(src_->op()));
+    if (requires_swap) {
+      std::swap(op0, op1);
+    }
+    XLS_ASSIGN_OR_RETURN(
+        Node * msb0,
+        FindOrMakeBitSlice(op0, /*start=*/src_width - 1, /*width=*/1));
+    XLS_ASSIGN_OR_RETURN(
+        Node * msb1,
+        FindOrMakeBitSlice(op1, /*start=*/src_width - 1, /*width=*/1));
+    XLS_ASSIGN_OR_RETURN(
+        Node * msb_diff,
+        f->MakeNode<NaryOp>(dst_output->loc(), std::vector<Node*>{msb0, msb1},
+                            Op::kXor));
+    // Given normalization to `ult`/`slt`, when MSBs differ, `msb(q) == p ult q`
+    // and `msb(p) == p slt q`.
+    Node* msb_when_diff = IsSignedCompareOp(src_->op()) ? msb0 : msb1;
+    if (dst_->op() == Op::kAdd) {
+      // Push any outer `~` into `Select` (`~Select(diff, {~msb_s, m}) ==
+      // Select(diff, {msb_s, ~m})`) to keep the post-adder path inverter-free.
+      if (requires_inversion) {
+        XLS_ASSIGN_OR_RETURN(msb_when_diff,
+                             FindOrMakeUnaryOp(f, msb_when_diff, Op::kNot));
+      } else {
+        XLS_ASSIGN_OR_RETURN(
+            msb_result,
+            f->MakeNode<UnOp>(dst_output->loc(), msb_result, Op::kNot));
+      }
+      return f->MakeNode<Select>(dst_output->loc(), msb_diff,
+                                 std::vector<Node*>{msb_result, msb_when_diff},
+                                 /*default_value=*/std::nullopt);
+    }
+    XLS_ASSIGN_OR_RETURN(
+        Node * selected,
+        f->MakeNode<Select>(dst_output->loc(), msb_diff,
+                            std::vector<Node*>{msb_result, msb_when_diff},
+                            /*default_value=*/std::nullopt));
+    if (requires_inversion) {
+      return f->MakeNode<UnOp>(dst_output->loc(), selected, Op::kNot);
+    }
+    return selected;
+  }
+
+  absl::StatusOr<double> EstimateDstWideningOverhead(
+      const AreaEstimator& area_estimator) const {
+    if (dst_ == orig_dst_) {
+      return 0.0;
+    }
+    XLS_ASSIGN_OR_RETURN(double dst_area,
+                         area_estimator.GetOperationAreaInSquareMicrons(dst_));
+    XLS_ASSIGN_OR_RETURN(
+        double orig_dst_area,
+        area_estimator.GetOperationAreaInSquareMicrons(orig_dst_));
+    return std::max(0.0, dst_area - orig_dst_area);
+  }
+
+  absl::StatusOr<double> EstimateAddInputInversionOverhead(
+      const AreaEstimator& area_estimator,
+      absl::Span<Node* const> src_ops) const {
+    bool needs_input_not = true;
+    if (IsEqualityCompare()) {
+      needs_input_not =
+          src_ops[0]->op() != Op::kNot && src_ops[1]->op() != Op::kNot;
+    } else {
+      XLS_ASSIGN_OR_RETURN(bool requires_swap, RequiresOperandSwap(src_->op()));
+      Node* op_to_invert = requires_swap ? src_ops[1] : src_ops[0];
+      needs_input_not = op_to_invert->op() != Op::kNot;
+    }
+    if (!needs_input_not) {
+      return 0.0;
+    }
+    const int64_t src_width = src_ops[0]->BitCountOrDie();
+    return EstimateAreaForNodes(
+        area_estimator,
+        [src_width](Package* p, FunctionBuilder* fb) -> absl::Status {
+          fb->Not(fb->Param("v", p->GetBitsType(src_width)));
+          return absl::OkStatus();
+        });
+  }
+
+  absl::StatusOr<double> EstimateEqualityOutputOverhead(
+      const AreaEstimator& area_estimator, int64_t src_width) const {
+    Op reduce_op = dst_->op() == Op::kAdd ? Op::kAndReduce : Op::kOrReduce;
+    XLS_ASSIGN_OR_RETURN(
+        double area, EstimateAreaForNodes(
+                         area_estimator,
+                         [src_width, reduce_op](
+                             Package* p, FunctionBuilder* fb) -> absl::Status {
+                           fb->AddBitwiseReductionOp(
+                               reduce_op,
+                               fb->Param("v", p->GetBitsType(src_width)));
+                           return absl::OkStatus();
+                         }));
+    bool needs_out_inv = (dst_->op() == Op::kSub && src_->op() == Op::kEq) ||
+                         (dst_->op() == Op::kAdd && src_->op() == Op::kNe);
+    if (needs_out_inv) {
+      XLS_ASSIGN_OR_RETURN(double inv_area,
+                           EstimateAreaForSingleBitInversion(area_estimator));
+      area += inv_area;
+    }
+    return area;
+  }
+
+  absl::StatusOr<double> EstimateOrderingOutputOverhead(
+      const AreaEstimator& area_estimator) const {
+    XLS_ASSIGN_OR_RETURN(bool requires_inversion,
+                         RequiresOutputInversion(src_->op()));
+    if (dst_->op() == Op::kAdd && !RequiresMsbSelect()) {
+      bool needs_out_inv = IsSignedCompareOp(src_->op()) ? !requires_inversion
+                                                         : requires_inversion;
+      if (!needs_out_inv) {
+        return 0.0;
+      }
+      return EstimateAreaForSingleBitInversion(area_estimator);
+    }
+    double area = 0.0;
     if (RequiresMsbSelect()) {
       XLS_ASSIGN_OR_RETURN(
           double msb_select_area,
@@ -960,15 +1199,26 @@ class CompareToArithEquivalenceMapping : public EquivalenceMapping {
                 return absl::OkStatus();
               }));
       area += msb_select_area;
+      if (dst_->op() == Op::kAdd) {
+        // Both inverted and non-inverted same-width comparisons into `add` use
+        // one 1-bit `Not` (`~msb(S)` or `~msb_when_diff`).
+        XLS_ASSIGN_OR_RETURN(double inv_area,
+                             EstimateAreaForSingleBitInversion(area_estimator));
+        return area + inv_area;
+      }
     }
-    XLS_ASSIGN_OR_RETURN(bool requires_inversion,
-                         RequiresOutputInversion(src_->op()));
     if (requires_inversion) {
       XLS_ASSIGN_OR_RETURN(double inv_area,
                            EstimateAreaForSingleBitInversion(area_estimator));
       area += inv_area;
     }
     return area;
+  }
+  bool IsEqualityCompare() const { return src_->OpIn({Op::kEq, Op::kNe}); }
+
+  bool RequiresMsbSelect() const {
+    return !IsEqualityCompare() &&
+           src_->operand(0)->BitCountOrDie() == dst_->BitCountOrDie();
   }
 
   static bool IsSignedCompareOp(Op src_op) {
@@ -987,8 +1237,29 @@ class CompareToArithEquivalenceMapping : public EquivalenceMapping {
     return ComparatorEquivalenceMapping::RequiresOperandSwap(src_op, base_lt);
   }
 
- private:
-  // Used to estimate area overhead if the subtraction has to be widened.
+  static NodeToMappings MapSourcesToDest(
+      absl::Span<Node* const> sources, Node* dst,
+      const std::shared_ptr<Package>& tmp_package, Node* orig_dst) {
+    NodeToMappings mappings;
+    mappings.reserve(sources.size() + (tmp_package != nullptr ? 1 : 0));
+    for (Node* src : sources) {
+      if (src->OpIn({Op::kAdd, Op::kSub})) {
+        if (src->op() == dst->op()) {
+          mappings[src] = std::make_unique<BitwidthExtendingEquivalenceMapping>(
+              src, dst, tmp_package);
+        } else {
+          mappings[src] =
+              std::make_unique<AddSubEquivalenceMapping>(src, dst, tmp_package);
+        }
+      } else {
+        mappings[src] = std::make_unique<CompareToArithEquivalenceMapping>(
+            src, dst, tmp_package, orig_dst);
+      }
+    }
+    return mappings;
+  }
+
+  // Used to estimate area overhead if the destination add/sub is widened.
   Node* orig_dst_;
 };
 

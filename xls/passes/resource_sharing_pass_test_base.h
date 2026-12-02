@@ -1795,6 +1795,79 @@ TYPED_TEST_P(ResourceSharingPassTestBase, MergeComparisonAndSubtract) {
               m::Select(cond.node(), /*cases=*/{sub_folded, msb}));
 }
 
+TYPED_TEST_P(ResourceSharingPassTestBase, MergeMultiArithAndCompareIntoSub) {
+  auto p = this->CreatePackage();
+  FunctionBuilder fb(this->TestName(), p.get());
+  Type* u33 = p->GetBitsType(33);
+  BValue cond = fb.Param("cond", p->GetBitsType(3));
+  BValue a = fb.Param("a", u33);
+  BValue b = fb.Param("b", u33);
+
+  BValue sub0 = fb.Subtract(a, b);
+  BValue add0 = fb.Add(a, b);
+  BValue sub1 = fb.Subtract(b, a);
+  BValue ult0 = fb.ULt(a, b);
+  BValue sel =
+      fb.PrioritySelect(cond, {add0, sub1, fb.ZeroExtend(ult0, 33)}, sub0);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(sel));
+  EXPECT_EQ(NumberOfAdders(f), 3);
+  EXPECT_EQ(NumberOfNodes(f, {Op::kULt}), 1);
+
+  ScopedVerifyEquivalence check_equivalent(f, absl::Seconds(100));
+  EXPECT_THAT(this->Run(f), IsOkAndHolds(true));
+  EXPECT_EQ(NumberOfAdders(f), 1);
+  EXPECT_EQ(NumberOfNodes(f, {Op::kULt}), 0);
+}
+
+TYPED_TEST_P(ResourceSharingPassTestBase, MergeMultiArithAndCompareIntoAdd) {
+  auto p = this->CreatePackage();
+  FunctionBuilder fb(this->TestName(), p.get());
+  Type* u12 = p->GetBitsType(12);
+  BValue cond = fb.Param("cond", p->GetBitsType(6));
+  BValue a12 = fb.Param("a", u12);
+  BValue b12 = fb.Param("b", u12);
+  BValue a8 = fb.BitSlice(a12, /*start=*/0, /*width=*/8);
+  BValue b8 = fb.BitSlice(b12, /*start=*/0, /*width=*/8);
+
+  BValue add0 = fb.Add(a8, b8);
+  BValue eq8 = fb.Eq(b8, a8);
+  BValue sub0 = fb.Subtract(a8, b8);
+  BValue slt12 = fb.SLt(a12, b12);
+  BValue ult8 = fb.ULt(a8, b8);
+  BValue sge8 = fb.SGe(a8, b8);
+  BValue ne8 = fb.Ne(a8, b8);
+  BValue eq8_ext = fb.ZeroExtend(eq8, 8);
+  BValue sel = fb.PrioritySelect(
+      cond,
+      {eq8_ext, sub0, fb.ZeroExtend(slt12, 8), fb.ZeroExtend(ult8, 8),
+       fb.ZeroExtend(sge8, 8), fb.ZeroExtend(ne8, 8)},
+      add0);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(sel));
+  EXPECT_EQ(NumberOfAdders(f), 2);
+  EXPECT_EQ(NumberOfNodes(f, {Op::kEq, Op::kSLt, Op::kULt, Op::kSGe, Op::kNe}),
+            5);
+
+  XLS_ASSERT_OK_AND_ASSIGN(ResourceSharingPass::VisibilityAnalyses visibilities,
+                           ResourceSharingPass::VisibilityAnalyses::Create(
+                               f, ResourceSharingPass::kDefaultConfig));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      std::vector<std::unique_ptr<BinaryFoldingAction>> foldable_actions,
+      GetBinaryFoldings(f, visibilities));
+  std::vector<BinaryFoldingAction*> selected_folds;
+  for (const auto& action : foldable_actions) {
+    if (action->GetTo() == add0.node()) {
+      selected_folds.push_back(action.get());
+    }
+  }
+  ASSERT_EQ(selected_folds.size(), 6);
+
+  ScopedVerifyEquivalence check_equivalent(f, absl::Seconds(10));
+  XLS_ASSERT_OK(ApplyBinaryFoldings(selected_folds, f, visibilities).status());
+  EXPECT_EQ(NumberOfAdders(f), 1);
+  EXPECT_EQ(NumberOfNodes(f, {Op::kSLt, Op::kULt, Op::kSGe, Op::kNe}), 0);
+  EXPECT_NE(eq8_ext.node()->operand(0)->op(), Op::kEq);
+}
+
 TYPED_TEST_P(ResourceSharingPassTestBase, MergeCrossSignMultiplications) {
   // Full-precision cross-sign 16x16->32 umul + smul folds into a synthesized
   // 17x17->32 smul.
@@ -1899,7 +1972,8 @@ REGISTER_TYPED_TEST_SUITE_P(
     MergeSubsWithDifferentBitwidths, MergeAddsAndSubs, MergeShift,
     MergeShiftLeftAndRight, MergeShiftLogicalAndArithmetic,
     MergeAllShiftsTogether, MergeMixedSameAndCrossOpShiftsWithWiderShiftAmounts,
-    MergeComparisonAndSubtract, MergeCrossSignMultiplications,
+    MergeComparisonAndSubtract, MergeMultiArithAndCompareIntoSub,
+    MergeMultiArithAndCompareIntoAdd, MergeCrossSignMultiplications,
     MergeSwappedOperandMultiplications, MergeCrossSignAndSwappedMultiplications,
     MergeMultipliesAndAddsUsedByTwoSelects, PreventCyclesInFoldingChains,
     PreventCyclesInFoldingChainsNary, PreventCyclesInFoldingChainsIndirect);
