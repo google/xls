@@ -50,6 +50,7 @@ ALLOWED_INCLUDE_STARTS = frozenset([
     'libs/json11/',
     'proto/profile.pb.h',  # the pprof format header.
     '%s',  # For format strings embedded in files.
+    '__TEST_HEADER__/',  # Synthetic headers embedded in tests.
 ])
 
 

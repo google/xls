@@ -74,7 +74,7 @@ void CodegenPassRegistry::InitBeforeAccessLocked() const {
           std::make_unique<OptPassWrapperGenerator>(*this, *opt_gen)));
       AddRegistrationInfoLocked(
           codegen_name, absl::StrFormat("opt_pass<%s>", info.class_name),
-          info.header_file);
+          info.header_files);
     }
   }
 }
