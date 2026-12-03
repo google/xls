@@ -15,6 +15,8 @@
 #include "xls/data_structures/binary_search.h"
 
 #include <cstdint>
+#include <numeric>
+#include <optional>
 
 #include "absl/functional/function_ref.h"
 #include "absl/status/status.h"
@@ -23,6 +25,106 @@
 #include "xls/common/status/status_macros.h"
 
 namespace xls {
+namespace internal {
+
+absl::StatusOr<int64_t> BinarySearchMaxTrueWithSnapAndStatus(
+    int64_t start, int64_t end,
+    absl::FunctionRef<absl::StatusOr<std::optional<int64_t>>(int64_t i)> f,
+    BinarySearchAssumptions assumptions) {
+  XLS_RET_CHECK_LE(start, end);
+  if (assumptions == BinarySearchAssumptions::kEndKnownTrue ||
+      (start == end &&
+       assumptions == BinarySearchAssumptions::kStartKnownTrue)) {
+    // We're already done.
+    return end;
+  }
+  int64_t highest_true = start;
+  if (assumptions != BinarySearchAssumptions::kStartKnownTrue) {
+    XLS_ASSIGN_OR_RETURN(std::optional<int64_t> f_start, f(start));
+    if (!f_start.has_value()) {
+      return absl::InvalidArgumentError(
+          "Lowest value in range fails condition of binary search.");
+    }
+    XLS_RET_CHECK_GE(*f_start, start)
+        << "BinarySearchMaxTrue callback snapped below probed value.";
+    if (*f_start >= end) {
+      return end;
+    }
+    highest_true = *f_start;
+  }
+  XLS_ASSIGN_OR_RETURN(std::optional<int64_t> f_end, f(end));
+  if (f_end.has_value()) {
+    XLS_RET_CHECK_GE(*f_end, end)
+        << "BinarySearchMaxTrue callback snapped below probed value.";
+    return end;
+  }
+  int64_t lowest_false = end;
+  while (highest_true < lowest_false - 1) {
+    int64_t middle = std::midpoint(highest_true, lowest_false);
+    XLS_ASSIGN_OR_RETURN(std::optional<int64_t> f_middle, f(middle));
+    if (f_middle.has_value()) {
+      XLS_RET_CHECK_GE(*f_middle, middle)
+          << "BinarySearchMaxTrue callback snapped below probed value.";
+      XLS_RET_CHECK_LT(*f_middle, lowest_false)
+          << "BinarySearchMaxTrue callback snapped to or past a known-false "
+             "value.";
+      highest_true = *f_middle;
+    } else {
+      lowest_false = middle;
+    }
+  }
+  return highest_true;
+}
+
+absl::StatusOr<int64_t> BinarySearchMinTrueWithSnapAndStatus(
+    int64_t start, int64_t end,
+    absl::FunctionRef<absl::StatusOr<std::optional<int64_t>>(int64_t i)> f,
+    BinarySearchAssumptions assumptions) {
+  XLS_RET_CHECK_LE(start, end);
+  if (assumptions == BinarySearchAssumptions::kStartKnownTrue ||
+      (start == end && assumptions == BinarySearchAssumptions::kEndKnownTrue)) {
+    // We're already done.
+    return start;
+  }
+  int64_t lowest_true = end;
+  if (assumptions != BinarySearchAssumptions::kEndKnownTrue) {
+    XLS_ASSIGN_OR_RETURN(std::optional<int64_t> f_end, f(end));
+    if (!f_end.has_value()) {
+      return absl::InvalidArgumentError(
+          "Highest value in range fails condition of binary search.");
+    }
+    XLS_RET_CHECK_LE(*f_end, end)
+        << "BinarySearchMinTrue callback snapped above probed value.";
+    if (*f_end <= start) {
+      return start;
+    }
+    lowest_true = *f_end;
+  }
+  XLS_ASSIGN_OR_RETURN(std::optional<int64_t> f_start, f(start));
+  if (f_start.has_value()) {
+    XLS_RET_CHECK_LE(*f_start, start)
+        << "BinarySearchMinTrue callback snapped above probed value.";
+    return start;
+  }
+  int64_t highest_false = start;
+  while (highest_false < lowest_true - 1) {
+    int64_t middle = std::midpoint(highest_false, lowest_true);
+    XLS_ASSIGN_OR_RETURN(std::optional<int64_t> f_middle, f(middle));
+    if (f_middle.has_value()) {
+      XLS_RET_CHECK_LE(*f_middle, middle)
+          << "BinarySearchMinTrue callback snapped above probed value.";
+      XLS_RET_CHECK_GT(*f_middle, highest_false)
+          << "BinarySearchMinTrue callback snapped to or past a known-false "
+             "value.";
+      lowest_true = *f_middle;
+    } else {
+      highest_false = middle;
+    }
+  }
+  return lowest_true;
+}
+
+}  // namespace internal
 
 int64_t BinarySearchMaxTrue(int64_t start, int64_t end,
                             absl::FunctionRef<bool(int64_t i)> f,
@@ -48,71 +150,26 @@ absl::StatusOr<int64_t> BinarySearchMaxTrueWithStatus(
     int64_t start, int64_t end,
     absl::FunctionRef<absl::StatusOr<bool>(int64_t i)> f,
     BinarySearchAssumptions assumptions) {
-  XLS_RET_CHECK_LE(start, end);
-  if (assumptions == BinarySearchAssumptions::kEndKnownTrue ||
-      (start == end &&
-       assumptions == BinarySearchAssumptions::kStartKnownTrue)) {
-    // We're already done.
-    return end;
-  }
-  if (assumptions != BinarySearchAssumptions::kStartKnownTrue) {
-    XLS_ASSIGN_OR_RETURN(bool f_start, f(start));
-    if (!f_start) {
-      return absl::InvalidArgumentError(
-          "Lowest value in range fails condition of binary search.");
-    }
-  }
-  XLS_ASSIGN_OR_RETURN(bool f_end, f(end));
-  if (f_end) {
-    return end;
-  }
-  int64_t highest_true = start;
-  int64_t lowest_false = end;
-  while (highest_true < lowest_false - 1) {
-    int64_t middle = highest_true + (lowest_false - highest_true) / 2;
-    XLS_ASSIGN_OR_RETURN(bool f_middle, f(middle));
-    if (f_middle) {
-      highest_true = middle;
-    } else {
-      lowest_false = middle;
-    }
-  }
-  return highest_true;
+  return internal::BinarySearchMaxTrueWithSnapAndStatus(
+      start, end,
+      [&](int64_t i) -> absl::StatusOr<std::optional<int64_t>> {
+        XLS_ASSIGN_OR_RETURN(bool result, f(i));
+        return result ? std::make_optional(i) : std::nullopt;
+      },
+      assumptions);
 }
 
 absl::StatusOr<int64_t> BinarySearchMinTrueWithStatus(
     int64_t start, int64_t end,
     absl::FunctionRef<absl::StatusOr<bool>(int64_t i)> f,
     BinarySearchAssumptions assumptions) {
-  XLS_RET_CHECK_LE(start, end);
-  if (assumptions == BinarySearchAssumptions::kStartKnownTrue ||
-      (start == end && assumptions == BinarySearchAssumptions::kEndKnownTrue)) {
-    // We're already done.
-    return start;
-  }
-  if (assumptions != BinarySearchAssumptions::kEndKnownTrue) {
-    XLS_ASSIGN_OR_RETURN(bool f_end, f(end));
-    if (!f_end) {
-      return absl::InvalidArgumentError(
-          "Highest value in range fails condition of binary search.");
-    }
-  }
-  XLS_ASSIGN_OR_RETURN(bool f_start, f(start));
-  if (f_start) {
-    return start;
-  }
-  int64_t highest_false = start;
-  int64_t lowest_true = end;
-  while (highest_false < lowest_true - 1) {
-    int64_t middle = highest_false + (lowest_true - highest_false) / 2;
-    XLS_ASSIGN_OR_RETURN(bool f_middle, f(middle));
-    if (f_middle) {
-      lowest_true = middle;
-    } else {
-      highest_false = middle;
-    }
-  }
-  return lowest_true;
+  return internal::BinarySearchMinTrueWithSnapAndStatus(
+      start, end,
+      [&](int64_t i) -> absl::StatusOr<std::optional<int64_t>> {
+        XLS_ASSIGN_OR_RETURN(bool result, f(i));
+        return result ? std::make_optional(i) : std::nullopt;
+      },
+      assumptions);
 }
 
 }  // namespace xls

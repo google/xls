@@ -315,6 +315,7 @@ cc_test(
     deps = [
         ":binary_search",
         "//xls/common:xls_gunit_main",
+        "@abseil-cpp//absl/functional:function_ref",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:status_matchers",
         "@abseil-cpp//absl/status:statusor",
