@@ -510,5 +510,62 @@ TEST_F(EquivalenceTest, ExtraAssertThatIsTautologyPasses) {
               IsOkAndHolds(IsProvenTrue()));
 }
 
+TEST_F(EquivalenceTest, IgnoredAssertWithConditionConeBothSolvers) {
+  std::unique_ptr<Package> p1 = CreatePackage();
+  FunctionBuilder fb1(TestName(), p1.get());
+  BValue x1 = fb1.Param("x", p1->GetBitsType(8));
+  BValue y1 = fb1.Param("y", p1->GetBitsType(8));
+  BValue cond = fb1.UGt(fb1.Add(x1, y1), fb1.Literal(UBits(10, 8)));
+  fb1.Assert(fb1.Literal(Value::Token()), cond, "ignored assert", "lbl");
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f1,
+                           fb1.BuildWithReturnValue(fb1.Add(x1, y1)));
+
+  std::unique_ptr<Package> p2 = CreatePackage();
+  FunctionBuilder fb2(TestName(), p2.get());
+  BValue x2 = fb2.Param("x", p2->GetBitsType(8));
+  BValue y2 = fb2.Param("y", p2->GetBitsType(8));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f2,
+                           fb2.BuildWithReturnValue(fb2.Add(y2, x2)));
+
+  EXPECT_THAT(
+      TryProveEquivalence(f1, f2, /*ignore_asserts=*/true, SolverKind::kZ3),
+      IsOkAndHolds(IsProvenTrue()));
+  EXPECT_THAT(TryProveEquivalence(f1, f2, /*ignore_asserts=*/true,
+                                  SolverKind::kBitwuzla),
+              IsOkAndHolds(IsProvenTrue()));
+}
+
+TEST_F(EquivalenceTest, CounterexampleIsValidPointersBitwuzla) {
+  std::unique_ptr<Package> p = CreatePackage();
+  FunctionBuilder fb1(absl::StrCat(TestName(), "_1"), p.get());
+  BValue f1_x = fb1.Param("x", p->GetBitsType(1));
+  BValue f1_y = fb1.Param("y", p->GetBitsType(1));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f1,
+                           fb1.BuildWithReturnValue(fb1.Concat({f1_x, f1_y})));
+
+  FunctionBuilder fb2(absl::StrCat(TestName(), "_2"), p.get());
+  BValue f2_x = fb2.Param("x", p->GetBitsType(1));
+  BValue f2_y = fb2.Param("y", p->GetBitsType(1));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Function * f2,
+      fb2.BuildWithReturnValue(fb2.Concat({fb2.Literal(UBits(0, 1)), f2_y})));
+
+  XLS_ASSERT_OK_AND_ASSIGN(ProverResult result,
+                           TryProveEquivalence(f1, f2, SolverKind::kBitwuzla));
+  ASSERT_THAT(result, IsProvenFalse());
+  const ProvenFalse& fail = std::get<ProvenFalse>(result);
+  EXPECT_THAT(
+      fail.counterexample,
+      IsOkAndHolds(
+          AnyOf(UnorderedElementsAre(Pair(f1_x.node(), Value(UBits(1, 1))),
+                                     Pair(f2_x.node(), Value(UBits(1, 1))),
+                                     Pair(f1_y.node(), Value(UBits(0, 1))),
+                                     Pair(f2_y.node(), Value(UBits(0, 1)))),
+                UnorderedElementsAre(Pair(f1_x.node(), Value(UBits(1, 1))),
+                                     Pair(f2_x.node(), Value(UBits(1, 1))),
+                                     Pair(f1_y.node(), Value(UBits(1, 1))),
+                                     Pair(f2_y.node(), Value(UBits(1, 1)))))));
+}
+
 }  // namespace
 }  // namespace xls::solvers

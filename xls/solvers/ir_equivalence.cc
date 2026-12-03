@@ -42,6 +42,7 @@
 #include "xls/ir/source_location.h"
 #include "xls/ir/topo_sort.h"
 #include "xls/ir/value.h"
+#include "xls/passes/dce_pass.h"
 #include "xls/passes/optimization_pass.h"
 #include "xls/passes/pass_base.h"
 #include "xls/solvers/solver.h"
@@ -175,6 +176,7 @@ absl::StatusOr<ProverResult> TryProveEquivalence(Function* a, Function* b,
   XLS_ASSIGN_OR_RETURN(
       Function * to_test_func,
       a->Clone(absl::StrFormat("%s_test", a->name()), to_test.get()));
+  XLS_RETURN_IF_ERROR(to_test->SetTop(to_test_func));
 
   if (!a->return_value()->GetType()->IsEqualTo(b->return_value()->GetType())) {
     return absl::InvalidArgumentError(
@@ -241,44 +243,40 @@ absl::StatusOr<ProverResult> TryProveEquivalence(Function* a, Function* b,
   XLS_RETURN_IF_ERROR(to_test_func->set_return_value(new_ret));
   // Remove asserts prior to translation (the solver does not understand
   // them yet). If assert semantics are being checked, those checks have been
-  // encoded into the return value already.
+  // encoded into the return value already. Run DCE afterward so dead assert
+  // condition cones are not translated into the solver.
+  OptimizationCompoundPass cleanup("miter_cleanup",
+                                   "Remove asserts and dead code from miter");
+  cleanup.Add<RemoveAssertsPass>();
+  cleanup.Add<DeadCodeEliminationPass>();
   OptimizationContext ctx;
   PassResults res;
-  RemoveAssertsPass rap;
-  XLS_RETURN_IF_ERROR(rap.Run(to_test.get(), {}, &res, ctx).status())
-      << "Unable to remove asserts from function!";
-  // Run prover
+  XLS_RETURN_IF_ERROR(cleanup.Run(to_test.get(), {}, &res, ctx).status())
+      << "Unable to remove asserts and dead code from the miter!";
+  // Run prover on the current return value (rather than a pre-pass Node*).
   XLS_ASSIGN_OR_RETURN(std::unique_ptr<Solver> solver, CreateSolver(kind));
-  XLS_ASSIGN_OR_RETURN(ProverResult base_result,
-                       solver->TryProve(to_test_func, new_ret,
-                                        Predicate::NotEqualToZero(), limit));
-  // remap parameters back to the originals.
+  XLS_ASSIGN_OR_RETURN(
+      ProverResult base_result,
+      solver->TryProve(to_test_func, to_test_func->return_value(),
+                       Predicate::NotEqualToZero(), limit));
+  // Remap miter parameters back to the original functions' parameters.
   return std::visit(
       Visitor{
           [](ProvenTrue t) -> absl::StatusOr<ProverResult> { return t; },
           [&](ProvenFalse f) -> absl::StatusOr<ProverResult> {
             if (f.counterexample.ok()) {
               absl::flat_hash_map<Node*, Value> mapped_counterexample;
+              mapped_counterexample.reserve(a->params().size() * 2);
               for (const auto& [param, value] : *f.counterexample) {
                 if (!param->Is<Param>()) {
                   continue;
                 }
-
-                if (node_map.contains(param)) {
-                  // from 'b'
-                  mapped_counterexample[node_map[param]] = value;
-                  XLS_ASSIGN_OR_RETURN(int64_t idx,
-                                       b->GetParamIndex(param->As<Param>()));
-                  mapped_counterexample[a->param(idx)] = value;
-                } else {
-                  // from 'a'
-                  XLS_ASSIGN_OR_RETURN(int64_t idx, to_test_func->GetParamIndex(
-                                                        param->As<Param>()));
-                  mapped_counterexample[a->param(idx)] = value;
-                  mapped_counterexample[b->param(idx)] = value;
-                }
+                XLS_ASSIGN_OR_RETURN(int64_t idx, to_test_func->GetParamIndex(
+                                                      param->As<Param>()));
+                mapped_counterexample[a->param(idx)] = value;
+                mapped_counterexample[b->param(idx)] = value;
               }
-              f.counterexample = mapped_counterexample;
+              f.counterexample = std::move(mapped_counterexample);
             }
             return f;
           },

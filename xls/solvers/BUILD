@@ -101,6 +101,7 @@ cc_library(
         "//xls/ir:op",
         "//xls/ir:source_location",
         "//xls/ir:value",
+        "//xls/passes:dce_pass",
         "//xls/passes:optimization_pass",
         "//xls/passes:pass_base",
         "@abseil-cpp//absl/container:flat_hash_map",
