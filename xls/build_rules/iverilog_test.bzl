@@ -54,8 +54,8 @@ def iverilog_test(name, top, main, srcs, execute = True, tick_defines = None):
         ["-D{}={}".format(k, v) for (k, v) in sorted(tick_defines.items())],
     )
 
-    iverilog_tool = Label("@com_icarus_iverilog//:iverilog")
-    vvp_tool = Label("@com_icarus_iverilog//:vvp")
+    iverilog_tool = Label("//dependency_support/iverilog")
+    vvp_tool = Label("//dependency_support/iverilog:vvp")
     generate_vvp_runner = Label("//xls/dev_tools:generate_vvp_runner")
 
     native.genrule(
