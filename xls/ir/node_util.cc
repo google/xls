@@ -87,6 +87,71 @@ std::vector<Node*> RemoveRedundantNodes(
 
 }  // namespace
 
+bool AreSameNodeOrLiteral(const Node* x, const Node* y) {
+  if (x == y) {
+    return true;
+  }
+  if (x->Is<Literal>() && y->Is<Literal>()) {
+    return x->As<Literal>()->value() == y->As<Literal>()->value();
+  }
+  return false;
+}
+
+bool AreComplementaryPredicates(const Node* a, const Node* b) {
+  if ((a->op() == Op::kNot && AreSameNodeOrLiteral(a->operand(0), b)) ||
+      (b->op() == Op::kNot && AreSameNodeOrLiteral(b->operand(0), a))) {
+    return true;
+  }
+  if ((a->op() == Op::kEq && b->op() == Op::kNe) ||
+      (a->op() == Op::kNe && b->op() == Op::kEq)) {
+    return (AreSameNodeOrLiteral(a->operand(0), b->operand(0)) &&
+            AreSameNodeOrLiteral(a->operand(1), b->operand(1))) ||
+           (AreSameNodeOrLiteral(a->operand(0), b->operand(1)) &&
+            AreSameNodeOrLiteral(a->operand(1), b->operand(0)));
+  }
+  return false;
+}
+
+bool HasComplementaryPredicates(absl::Span<Node* const> predicates) {
+  using NodeOrLiteralKey = std::variant<const Node*, Value>;
+  auto make_key = [](const Node* node) -> NodeOrLiteralKey {
+    if (node->Is<Literal>()) {
+      return node->As<Literal>()->value();
+    }
+    return node;
+  };
+
+  absl::flat_hash_set<NodeOrLiteralKey> pos_keys;
+  absl::flat_hash_set<NodeOrLiteralKey> not_operand_keys;
+  absl::flat_hash_set<std::pair<NodeOrLiteralKey, NodeOrLiteralKey>> eq_pairs;
+  absl::flat_hash_set<std::pair<NodeOrLiteralKey, NodeOrLiteralKey>> ne_pairs;
+
+  for (const Node* pred : predicates) {
+    NodeOrLiteralKey key = make_key(pred);
+    if (not_operand_keys.contains(key)) {
+      return true;
+    }
+    pos_keys.insert(std::move(key));
+    if (pred->op() == Op::kNot) {
+      NodeOrLiteralKey op_key = make_key(pred->operand(0));
+      if (pos_keys.contains(op_key)) {
+        return true;
+      }
+      not_operand_keys.insert(std::move(op_key));
+    } else if (pred->op() == Op::kEq || pred->op() == Op::kNe) {
+      NodeOrLiteralKey k0 = make_key(pred->operand(0));
+      NodeOrLiteralKey k1 = make_key(pred->operand(1));
+      const auto& opposite = (pred->op() == Op::kEq) ? ne_pairs : eq_pairs;
+      if (opposite.contains({k0, k1}) || opposite.contains({k1, k0})) {
+        return true;
+      }
+      auto& same = (pred->op() == Op::kEq) ? eq_pairs : ne_pairs;
+      same.insert({std::move(k0), std::move(k1)});
+    }
+  }
+  return false;
+}
+
 SourceInfo MergeLocs(absl::Span<Node* const> operands) {
   SourceInfo loc;
   for (Node* operand : operands) {

@@ -43,6 +43,7 @@
 #include "xls/ir/bits_ops.h"
 #include "xls/ir/channel.h"
 #include "xls/ir/channel_ops.h"
+#include "xls/ir/fileno.h"
 #include "xls/ir/function.h"
 #include "xls/ir/function_builder.h"
 #include "xls/ir/fuzz_type_domain.h"
@@ -1610,6 +1611,87 @@ TEST_F(NodeUtilTest, PrioritySelectOfConcatIfNeeded) {
   EXPECT_THAT(solver_result, solvers::IsProvenTrue())
       << f->DumpIr(solvers::CounterExampleAnnotator(
              std::get<solvers::ProvenFalse>(solver_result)));
+}
+
+TEST_F(NodeUtilTest, AreSameNodeOrLiteral) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(8));
+  BValue y = fb.Param("y", p->GetBitsType(8));
+  BValue lit5_a = fb.Literal(UBits(5, 8));
+  BValue lit5_b = fb.Literal(UBits(5, 8));
+  BValue lit6 = fb.Literal(UBits(6, 8));
+  XLS_ASSERT_OK(fb.Build().status());
+
+  EXPECT_TRUE(AreSameNodeOrLiteral(x.node(), x.node()));
+  EXPECT_FALSE(AreSameNodeOrLiteral(x.node(), y.node()));
+  EXPECT_TRUE(AreSameNodeOrLiteral(lit5_a.node(), lit5_b.node()));
+  EXPECT_FALSE(AreSameNodeOrLiteral(lit5_a.node(), lit6.node()));
+}
+
+TEST_F(NodeUtilTest, AreComplementaryPredicates) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue a = fb.Param("a", p->GetBitsType(1));
+  BValue b = fb.Param("b", p->GetBitsType(1));
+  BValue x = fb.Param("x", p->GetBitsType(8));
+  BValue y = fb.Param("y", p->GetBitsType(8));
+  BValue lit5_a = fb.Literal(UBits(5, 8));
+  BValue lit5_b = fb.Literal(UBits(5, 8));
+  BValue lit6 = fb.Literal(UBits(6, 8));
+  BValue not_a = fb.Not(a);
+  BValue eq_xy = fb.Eq(x, y);
+  BValue ne_xy = fb.Ne(x, y);
+  BValue ne_yx = fb.Ne(y, x);
+  BValue eq_x5 = fb.Eq(x, lit5_a);
+  BValue ne_5x = fb.Ne(lit5_b, x);
+  BValue ne_x6 = fb.Ne(x, lit6);
+  XLS_ASSERT_OK(fb.Build().status());
+
+  EXPECT_TRUE(AreComplementaryPredicates(a.node(), not_a.node()));
+  EXPECT_TRUE(AreComplementaryPredicates(not_a.node(), a.node()));
+  EXPECT_FALSE(AreComplementaryPredicates(b.node(), not_a.node()));
+  EXPECT_TRUE(AreComplementaryPredicates(eq_xy.node(), ne_xy.node()));
+  EXPECT_TRUE(AreComplementaryPredicates(ne_yx.node(), eq_xy.node()));
+  EXPECT_TRUE(AreComplementaryPredicates(eq_x5.node(), ne_5x.node()));
+  EXPECT_FALSE(AreComplementaryPredicates(eq_x5.node(), ne_x6.node()));
+}
+
+TEST_F(NodeUtilTest, HasComplementaryPredicates) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue a = fb.Param("a", p->GetBitsType(1));
+  BValue b = fb.Param("b", p->GetBitsType(1));
+  BValue x = fb.Param("x", p->GetBitsType(8));
+  BValue not_a = fb.Not(a);
+  BValue eq_x5 = fb.Eq(x, fb.Literal(UBits(5, 8)));
+  BValue ne_5x = fb.Ne(fb.Literal(UBits(5, 8)), x);
+  BValue ne_x6 = fb.Ne(x, fb.Literal(UBits(6, 8)));
+  XLS_ASSERT_OK(fb.Build().status());
+
+  EXPECT_TRUE(HasComplementaryPredicates({b.node(), a.node(), not_a.node()}));
+  EXPECT_TRUE(HasComplementaryPredicates({not_a.node(), b.node(), a.node()}));
+  EXPECT_TRUE(
+      HasComplementaryPredicates({eq_x5.node(), b.node(), ne_5x.node()}));
+  EXPECT_TRUE(
+      HasComplementaryPredicates({ne_5x.node(), b.node(), eq_x5.node()}));
+  EXPECT_FALSE(HasComplementaryPredicates(
+      {a.node(), b.node(), eq_x5.node(), ne_x6.node()}));
+}
+
+TEST_F(NodeUtilTest, IsNoOpNext) {
+  auto p = CreatePackage();
+  ProcBuilder pb(TestName(), p.get());
+  BValue st_a = pb.ReadStateElement("st_a", Value(UBits(0, 8)));
+  BValue st_b = pb.ReadStateElement("st_b", Value(UBits(0, 8)));
+  BValue noop_next = pb.Next(st_a, st_a);
+  BValue cross_next = pb.Next(st_a, st_b);
+  BValue lit_next = pb.Next(st_b, pb.Literal(UBits(1, 8)));
+  XLS_ASSERT_OK(pb.Build().status());
+
+  EXPECT_TRUE(IsNoOpNext(noop_next.node()->As<Next>()));
+  EXPECT_FALSE(IsNoOpNext(cross_next.node()->As<Next>()));
+  EXPECT_FALSE(IsNoOpNext(lit_next.node()->As<Next>()));
 }
 
 }  // namespace

@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <compare>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <tuple>
@@ -33,8 +34,10 @@
 #include "xls/codegen_v_1_5/block_conversion_pass.h"
 #include "xls/common/status/status_macros.h"
 #include "xls/ir/block.h"
+#include "xls/ir/function_base.h"
 #include "xls/ir/node.h"
 #include "xls/ir/nodes.h"
+#include "xls/ir/op.h"
 #include "xls/ir/package.h"
 #include "xls/ir/register.h"
 #include "xls/ir/type.h"
@@ -144,6 +147,36 @@ absl::StatusOr<RegisterSignature> GetRegisterSignature(Register* reg,
   };
 }
 
+// Detaches `node` from stage-owned control signal pointers
+// (`active_inputs_valid`, `active_outputs_ready`, `outputs_valid`) in `block`
+// by redirecting each matching signal to a stage-local `Op::kIdentity` of
+// `replacement`.
+absl::Status DetachStageControlUses(Block* block, Node* node,
+                                    Node* replacement) {
+  for (int64_t s = 0; s < block->stages().size(); ++s) {
+    Stage& stage = block->stages()[s];
+    if (stage.active_inputs_valid() == node) {
+      XLS_ASSIGN_OR_RETURN(Node * ident,
+                           block->MakeNodeInStage<UnOp>(
+                               s, node->loc(), replacement, Op::kIdentity));
+      stage.set_active_inputs_valid(ident);
+    }
+    if (stage.active_outputs_ready() == node) {
+      XLS_ASSIGN_OR_RETURN(Node * ident,
+                           block->MakeNodeInStage<UnOp>(
+                               s, node->loc(), replacement, Op::kIdentity));
+      stage.set_active_outputs_ready(ident);
+    }
+    if (stage.outputs_valid() == node) {
+      XLS_ASSIGN_OR_RETURN(Node * ident,
+                           block->MakeNodeInStage<UnOp>(
+                               s, node->loc(), replacement, Op::kIdentity));
+      stage.set_outputs_valid(ident);
+    }
+  }
+  return absl::OkStatus();
+}
+
 absl::Status MergeRegisters(Register* authoritative_reg, Register* dupe_reg,
                             Block* block) {
   auto dupe_read_status = block->GetRegisterRead(dupe_reg);
@@ -153,11 +186,42 @@ absl::Status MergeRegisters(Register* authoritative_reg, Register* dupe_reg,
     RegisterRead* auth_read = nullptr;
     if (auth_read_status.ok()) {
       auth_read = *auth_read_status;
+      if (block->IsScheduled()) {
+        if (!block->IsStaged(dupe_read) && block->IsStaged(auth_read)) {
+          XLS_RETURN_IF_ERROR(
+              DetachStageControlUses(block, auth_read, auth_read));
+          XLS_RETURN_IF_ERROR(block->RemoveNodeFromStage(auth_read).status());
+        } else if (block->IsStaged(dupe_read) && block->IsStaged(auth_read)) {
+          XLS_ASSIGN_OR_RETURN(int64_t dupe_stage,
+                               block->GetStageIndex(dupe_read));
+          XLS_ASSIGN_OR_RETURN(int64_t auth_stage,
+                               block->GetStageIndex(auth_read));
+          if (dupe_stage < auth_stage) {
+            XLS_RETURN_IF_ERROR(
+                DetachStageControlUses(block, auth_read, auth_read));
+            XLS_RETURN_IF_ERROR(block->RemoveNodeFromStage(auth_read).status());
+            XLS_RETURN_IF_ERROR(
+                block->AddNodeToStage(dupe_stage, auth_read).status());
+          }
+        }
+      }
+    } else if (block->IsScheduled() && block->IsStaged(dupe_read)) {
+      XLS_ASSIGN_OR_RETURN(int64_t dupe_stage, block->GetStageIndex(dupe_read));
+      XLS_ASSIGN_OR_RETURN(
+          auth_read, block->MakeNodeWithNameInStage<RegisterRead>(
+                         dupe_stage, dupe_read->loc(), authoritative_reg,
+                         absl::StrCat(authoritative_reg->name(), "_read")));
     } else {
       XLS_ASSIGN_OR_RETURN(
           auth_read, block->MakeNodeWithName<RegisterRead>(
                          dupe_read->loc(), authoritative_reg,
                          absl::StrCat(authoritative_reg->name(), "_read")));
+    }
+    if (block->IsScheduled()) {
+      // Detach stage-owned control uses of `dupe_read` before `ReplaceUsesWith`
+      // so `ReplaceImplicitUsesWith` neither fails a cross-stage check nor
+      // implicitly pulls an unstaged `auth_read` into `dupe_read`'s stage.
+      XLS_RETURN_IF_ERROR(DetachStageControlUses(block, dupe_read, auth_read));
     }
     XLS_RETURN_IF_ERROR(dupe_read->ReplaceUsesWith(auth_read));
     XLS_RETURN_IF_ERROR(block->RemoveNode(dupe_read));
