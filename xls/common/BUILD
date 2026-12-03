@@ -21,7 +21,8 @@ load("@protobuf//bazel:proto_library.bzl", "proto_library")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
-load("//xls/build_rules:py_oss_defs.bzl", "pytype_strict_contrib_test", "pytype_strict_library")
+load("@rules_python//python:py_library.bzl", "py_library")
+load("@rules_python//python:py_test.bzl", "py_test")
 load("//xls/build_rules:xls_cc_embed_data_rules.bzl", "xls_cc_embed_data")
 
 package(
@@ -155,7 +156,7 @@ cc_test(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "xls_gunit_sample_test",
     srcs = ["xls_gunit_sample_test.py"],
     data = [":xls_gunit_sample"],
@@ -629,12 +630,12 @@ cc_test(
     ],
 )
 
-pytype_strict_library(
+py_library(
     name = "xls_error",
     srcs = ["xls_error.py"],
 )
 
-pytype_strict_library(
+py_library(
     name = "memoize",
     srcs = ["memoize.py"],
 )
@@ -644,7 +645,7 @@ cc_library(
     hdrs = ["iterator_range.h"],
 )
 
-pytype_strict_library(
+py_library(
     name = "runfiles",
     srcs = ["runfiles.py"],
     deps = [
@@ -652,7 +653,7 @@ pytype_strict_library(
     ],
 )
 
-pytype_strict_library(
+py_library(
     name = "golden_files_py",
     testonly = True,
     srcs = ["golden_files.py"],
@@ -663,13 +664,13 @@ pytype_strict_library(
     ],
 )
 
-pytype_strict_library(
+py_library(
     name = "multiprocess",
     srcs = ["multiprocess.py"],
     deps = ["@abseil-py//absl:app"],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "runfiles_test",
     srcs = ["runfiles_test.py"],
     data = [
@@ -682,7 +683,7 @@ pytype_strict_contrib_test(
     ],
 )
 
-pytype_strict_library(
+py_library(
     name = "test_base",
     srcs = ["test_base.py"],
     deps = ["@abseil-py//absl/testing:absltest"],
@@ -695,7 +696,7 @@ cc_library(
     deps = ["@abseil-cpp//absl/flags:flag"],
 )
 
-pytype_strict_library(
+py_library(
     name = "gfile",
     srcs = ["gfile.py"],
 )

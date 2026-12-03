@@ -17,7 +17,9 @@ load("@protobuf//bazel:cc_proto_library.bzl", "cc_proto_library")
 load("@protobuf//bazel:proto_library.bzl", "proto_library")
 load("@protobuf//bazel:py_proto_library.bzl", "py_proto_library")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
-load("//xls/build_rules:py_oss_defs.bzl", "pytype_strict_binary", "pytype_strict_contrib_test", "pytype_strict_library")
+load("@rules_python//python:py_binary.bzl", "py_binary")
+load("@rules_python//python:py_library.bzl", "py_library")
+load("@rules_python//python:py_test.bzl", "py_test")
 
 package(
     default_applicable_licenses = ["//:license"],
@@ -73,7 +75,7 @@ py_proto_library(
     deps = [":estimator_model_proto"],
 )
 
-pytype_strict_binary(
+py_binary(
     name = "generate_compiled_estimator_model",
     srcs = ["generate_compiled_estimator_model.py"],
     deps = [
@@ -86,7 +88,7 @@ pytype_strict_binary(
     ],
 )
 
-pytype_strict_library(
+py_library(
     name = "estimator_model",
     srcs = ["estimator_model.py"],
     deps = [
@@ -96,7 +98,7 @@ pytype_strict_library(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "estimator_model_test",
     srcs = ["estimator_model_test.py"],
     tags = ["nomsan"],  # scipy seems not to be msan-clean.
@@ -108,7 +110,7 @@ pytype_strict_contrib_test(
     ],
 )
 
-pytype_strict_library(
+py_library(
     name = "op_module_generator",
     srcs = ["op_module_generator.py"],
     data = [
@@ -122,7 +124,7 @@ pytype_strict_library(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "op_module_generator_test",
     srcs = ["op_module_generator_test.py"],
     data = glob(["testdata/*"]),
@@ -133,7 +135,7 @@ pytype_strict_contrib_test(
     ],
 )
 
-pytype_strict_binary(
+py_binary(
     name = "estimator_model_join",
     srcs = ["estimator_model_join.py"],
     deps = [
@@ -147,7 +149,7 @@ pytype_strict_binary(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "estimator_model_join_test",
     srcs = ["estimator_model_join_test.py"],
     data = [
@@ -160,13 +162,13 @@ pytype_strict_contrib_test(
     ],
 )
 
-pytype_strict_library(
+py_library(
     name = "estimator_model_utils",
     srcs = ["estimator_model_utils.py"],
     deps = [":estimator_model_py_pb2"],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "estimator_model_utils_test",
     srcs = ["estimator_model_utils_test.py"],
     deps = [
@@ -178,7 +180,7 @@ pytype_strict_contrib_test(
     ],
 )
 
-pytype_strict_binary(
+py_binary(
     name = "extract_sample_points_from_estimator_model",
     srcs = ["extract_sample_points_from_estimator_model.py"],
     deps = [
@@ -190,7 +192,7 @@ pytype_strict_binary(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "extract_sample_points_from_estimator_model_test",
     srcs = ["extract_sample_points_from_estimator_model_test.py"],
     data = [
@@ -203,7 +205,7 @@ pytype_strict_contrib_test(
     ],
 )
 
-pytype_strict_binary(
+py_binary(
     name = "estimator_model_stats",
     srcs = ["estimator_model_stats.py"],
     deps = [
@@ -217,7 +219,7 @@ pytype_strict_binary(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "estimator_model_stats_test",
     srcs = ["estimator_model_stats_test.py"],
     data = [
@@ -240,7 +242,7 @@ pytype_strict_contrib_test(
     ],
 )
 
-pytype_strict_binary(
+py_binary(
     name = "run_op_characterization",
     srcs = ["run_op_characterization.py"],
     deps = [

@@ -15,7 +15,8 @@
 # Compiler data structures for converting high level algorithms into Hardware
 # Description Language.
 
-load("//xls/build_rules:py_oss_defs.bzl", "pytype_strict_binary", "pytype_strict_library")
+load("@rules_python//python:py_binary.bzl", "py_binary")
+load("@rules_python//python:py_library.bzl", "py_library")
 
 package(
     default_applicable_licenses = ["//:license"],
@@ -26,14 +27,14 @@ package(
     licenses = ["notice"],  # Apache 2.0
 )
 
-pytype_strict_library(
+py_library(
     name = "flags_checks",
     srcs = [
         "flags_checks.py",
     ],
 )
 
-pytype_strict_binary(
+py_binary(
     name = "n_bit_add_generator",
     srcs = [
         "n_bit_add_generator.py",
@@ -46,7 +47,7 @@ pytype_strict_binary(
     ],
 )
 
-pytype_strict_binary(
+py_binary(
     name = "n_bit_mul_generator",
     srcs = [
         "n_bit_mul_generator.py",
@@ -59,7 +60,7 @@ pytype_strict_binary(
     ],
 )
 
-pytype_strict_library(
+py_library(
     name = "n_bit_nested_add_generator",
     srcs = [
         "n_bit_nested_add_generator.py",
@@ -67,7 +68,7 @@ pytype_strict_library(
     deps = ["//xls/common:gfile"],
 )
 
-pytype_strict_library(
+py_library(
     name = "n_bit_nested_mul_generator",
     srcs = [
         "n_bit_nested_mul_generator.py",
@@ -75,7 +76,7 @@ pytype_strict_library(
     deps = ["//xls/common:gfile"],
 )
 
-pytype_strict_library(
+py_library(
     name = "n_bit_nested_shift_generator",
     srcs = [
         "n_bit_nested_shift_generator.py",
@@ -85,14 +86,14 @@ pytype_strict_library(
     ],
 )
 
-pytype_strict_library(
+py_library(
     name = "solvers_op_comparison_functions",
     srcs = [
         "solvers_op_comparison_functions.py",
     ],
 )
 
-pytype_strict_binary(
+py_binary(
     name = "solvers_op_comparison_bits_list",
     srcs = [
         "solvers_op_comparison_bits_list.py",
@@ -109,7 +110,7 @@ pytype_strict_binary(
     ],
 )
 
-pytype_strict_binary(
+py_binary(
     name = "solvers_op_comparison_nests_list",
     srcs = [
         "solvers_op_comparison_nests_list.py",
@@ -126,7 +127,7 @@ pytype_strict_binary(
     ],
 )
 
-pytype_strict_binary(
+py_binary(
     name = "plot_csv_solver_speed_data",
     srcs = [
         "plot_csv_solver_speed_data.py",

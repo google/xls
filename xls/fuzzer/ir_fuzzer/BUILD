@@ -18,7 +18,7 @@ load("@protobuf//bazel:py_proto_library.bzl", "py_proto_library")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
-load("//xls/build_rules:py_oss_defs.bzl", "pytype_strict_binary")
+load("@rules_python//python:py_binary.bzl", "py_binary")
 
 package(
     default_applicable_licenses = ["//:license"],
@@ -94,7 +94,7 @@ py_proto_library(
     deps = [":fuzzer_arg_list_proto"],
 )
 
-pytype_strict_binary(
+py_binary(
     name = "minimize_fuzz_failure",
     testonly = 1,
     srcs = ["minimize_fuzz_failure.py"],

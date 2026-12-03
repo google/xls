@@ -18,7 +18,7 @@ load("@protobuf//bazel:proto_library.bzl", "proto_library")
 load("@protobuf//bazel:py_proto_library.bzl", "py_proto_library")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
-load("//xls/build_rules:py_oss_defs.bzl", "pytype_strict_binary")
+load("@rules_python//python:py_binary.bzl", "py_binary")
 load("//xls/build_rules:xls_build_defs.bzl", "xls_diff_test")
 load(
     "//xls/build_rules:xls_pass_rules.bzl",
@@ -154,7 +154,7 @@ cc_library(
     ],
 )
 
-pytype_strict_binary(
+py_binary(
     name = "generate_documentation_md",
     srcs = ["generate_documentation_md.py"],
     deps = [

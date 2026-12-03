@@ -15,7 +15,7 @@
 # Templates for embeding binary data into a c file. Needs a build file to make it a visible target.
 
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
-load("//xls/build_rules:py_oss_defs.bzl", "pytype_strict_binary")
+load("@rules_python//python:py_binary.bzl", "py_binary")
 
 package(
     default_applicable_licenses = ["//:license"],
@@ -23,7 +23,7 @@ package(
     licenses = ["notice"],  # Apache 2.0
 )
 
-pytype_strict_binary(
+py_binary(
     name = "create_source_files",
     srcs = ["create_source_files.py"],
     data = [

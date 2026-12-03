@@ -17,7 +17,8 @@ load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 load("@rules_hdl//dependency_support/com_google_skywater_pdk:cells_info.bzl", "for_each_sky130_cells")
 load("@rules_hdl//dependency_support/org_theopenroadproject_asap7_pdk_r1p7:cells_info.bzl", "for_each_asap7_cells")
-load("//xls/build_rules:py_oss_defs.bzl", "pytype_strict_contrib_test", "pytype_strict_library")
+load("@rules_python//python:py_library.bzl", "py_library")
+load("@rules_python//python:py_test.bzl", "py_test")
 load("//xls/build_rules:xls_build_defs.bzl", "xls_model_generation")
 load("//xls/estimators/area_model:build_defs.bzl", "area_model")
 
@@ -112,13 +113,13 @@ cc_test(
     ],
 )
 
-pytype_strict_library(
+py_library(
     name = "area_model_utils",
     srcs = ["area_model_utils.py"],
     deps = ["//xls/estimators:estimator_model"],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "area_model_utils_test",
     srcs = ["area_model_utils_test.py"],
     data = [

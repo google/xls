@@ -13,7 +13,7 @@
 # limitations under the License.
 
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
-load("//xls/build_rules:py_oss_defs.bzl", "pytype_strict_contrib_test")
+load("@rules_python//python:py_test.bzl", "py_test")
 
 package(
     default_applicable_licenses = ["//:license"],
@@ -59,7 +59,7 @@ cc_binary(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "json_metrics_server_test",
     srcs = ["json_metrics_server_test.py"],
     data = [

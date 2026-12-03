@@ -20,7 +20,7 @@ load("@protobuf//bazel:py_proto_library.bzl", "py_proto_library")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
-load("//xls/build_rules:py_oss_defs.bzl", "pytype_strict_binary")
+load("@rules_python//python:py_binary.bzl", "py_binary")
 load(
     "//xls/build_rules:xls_pass_rules.bzl",
     "xls_default_pass_registry",
@@ -5318,7 +5318,7 @@ cc_test(
     ],
 )
 
-pytype_strict_binary(
+py_binary(
     name = "bit_count_query_engine_proofs_z3",
     srcs = ["bit_count_query_engine_proofs_z3.py"],
     deps = [

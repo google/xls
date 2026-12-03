@@ -14,7 +14,7 @@
 
 # Targets for documentation files.
 
-load("//xls/build_rules:py_oss_defs.bzl", "pytype_strict_contrib_test")
+load("@rules_python//python:py_test.bzl", "py_test")
 
 package(
     default_applicable_licenses = ["//:license"],
@@ -55,7 +55,7 @@ filegroup(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "check_nav",
     srcs = ["check_nav.py"],
     data = [

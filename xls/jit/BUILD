@@ -22,7 +22,9 @@ load("@protobuf//bazel:py_proto_library.bzl", "py_proto_library")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
-load("//xls/build_rules:py_oss_defs.bzl", "pytype_strict_binary", "pytype_strict_contrib_test", "pytype_strict_library")
+load("@rules_python//python:py_binary.bzl", "py_binary")
+load("@rules_python//python:py_library.bzl", "py_library")
+load("@rules_python//python:py_test.bzl", "py_test")
 load(
     "//xls/build_rules:xls_build_defs.bzl",
     "cc_xls_ir_wrapper",
@@ -195,7 +197,7 @@ cc_binary(
     ],
 )
 
-pytype_strict_binary(
+py_binary(
     name = "aot_basic_function_entrypoint_main",
     srcs = ["aot_basic_function_entrypoint_main.py"],
     data = [
@@ -375,7 +377,7 @@ cc_library(
     ],
 )
 
-pytype_strict_library(
+py_library(
     name = "jit_wrapper_generator",
     srcs = ["jit_wrapper_generator.py"],
     deps = [
@@ -388,7 +390,7 @@ pytype_strict_library(
     ],
 )
 
-pytype_strict_binary(
+py_binary(
     name = "jit_wrapper_generator_main",
     srcs = ["jit_wrapper_generator_main.py"],
     data = [
@@ -413,7 +415,7 @@ pytype_strict_binary(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "jit_wrapper_generator_test",
     srcs = ["jit_wrapper_generator_test.py"],
     data = [":fuzztest_cc.tmpl"],
@@ -1636,7 +1638,7 @@ cc_binary(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "type_layout_main_test",
     srcs = ["type_layout_main_test.py"],
     data = [":type_layout_main"],
@@ -1647,7 +1649,7 @@ pytype_strict_contrib_test(
     ],
 )
 
-pytype_strict_binary(
+py_binary(
     name = "aot_main_wrapper_main",
     srcs = ["aot_main_wrapper_main.py"],
     data = [
