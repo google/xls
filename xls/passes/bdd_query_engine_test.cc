@@ -15,6 +15,7 @@
 #include "xls/passes/bdd_query_engine.h"
 
 #include <cstdint>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -22,6 +23,7 @@
 
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
+#include "absl/container/btree_map.h"
 #include "xls/common/status/matchers.h"
 #include "xls/data_structures/leaf_type_tree.h"
 #include "xls/ir/bits.h"
@@ -554,6 +556,107 @@ TEST_F(BddQueryEngineTest, NestedSpecializeGivenRespectsComplexityLimit) {
   EXPECT_TRUE(s2->IsAllOnes(e1.node()));
   EXPECT_FALSE(s2->IsAllOnes(e2.node()));
   EXPECT_TRUE(s2->IsAllOnes(extra.node()));
+}
+
+// Shared 1-bit test graph for `ImpliedNodeValue` / `ImpliedNodeTernary` queries
+// on base and specialized `BddQueryEngine`s:
+//   - `a_` (and unconstrained 1-bit param `b`): unconstrained 1-bit inputs
+//   - `one_lit_`, `zero_lit_`: constant 1-bit literals (tautology /
+//   known-false)
+//   - `pair_val_`: `concat(a_, b)` (bit 0 is `b`, bit 1 is `a_`)
+//   - `implies_a_`: `or(a_, b)` (implied to `1` whenever `a_ == 1`)
+//   - `not_a_`: `not(a_)` (contradicts `a_ == 1`)
+class BddQueryEngineImpliedQueryTest : public BddQueryEngineTest {
+ protected:
+  void SetUp() override {
+    p_ = CreatePackage();
+    FunctionBuilder fb(TestName(), p_.get());
+    BValue a = fb.Param("a", p_->GetBitsType(1));
+    BValue b = fb.Param("b", p_->GetBitsType(1));
+    BValue one_lit = fb.Literal(UBits(1, 1));
+    BValue zero_lit = fb.Literal(UBits(0, 1));
+    BValue pair_val = fb.Concat({a, b});
+    BValue implies_a = fb.Or(a, b);
+    BValue not_a = fb.Not(a);
+    XLS_ASSERT_OK_AND_ASSIGN(
+        Function * f, fb.BuildWithReturnValue(fb.Tuple(
+                          {pair_val, implies_a, not_a, one_lit, zero_lit})));
+    a_ = a.node();
+    one_lit_ = one_lit.node();
+    zero_lit_ = zero_lit.node();
+    pair_val_ = pair_val.node();
+    implies_a_ = implies_a.node();
+    not_a_ = not_a.node();
+    XLS_ASSERT_OK(qe_.Populate(f).status());
+  }
+
+  // Returns a `QueryEngine` specialized from `qe_` by assuming each 1-bit node
+  // in `nodes` is `kKnownOne`.
+  std::unique_ptr<QueryEngine> SpecializeKnownOne(
+      std::initializer_list<Node*> nodes) {
+    absl::btree_map<Node*, ValueKnowledge, Node::NodeIdLessThan> givens;
+    for (Node* node : nodes) {
+      givens[node].ternary = TernaryTree::CreateSingleElementTree(
+          node->GetType(), TernaryVector{TernaryValue::kKnownOne});
+    }
+    return qe_.SpecializeGiven(givens);
+  }
+
+  std::unique_ptr<VerifiedPackage> p_;
+  BddQueryEngine qe_;
+  Node* a_ = nullptr;
+  Node* one_lit_ = nullptr;
+  Node* zero_lit_ = nullptr;
+  Node* pair_val_ = nullptr;
+  Node* implies_a_ = nullptr;
+  Node* not_a_ = nullptr;
+};
+
+TEST_F(BddQueryEngineImpliedQueryTest, SpecializedEngineWithEmptyPredicates) {
+  std::unique_ptr<QueryEngine> spec = SpecializeKnownOne({a_});
+  EXPECT_THAT(spec->ImpliedNodeValue({}, implies_a_),
+              testing::Optional(UBits(1, 1)));
+  EXPECT_THAT(spec->ImpliedNodeTernary({}, pair_val_),
+              testing::Optional(TernaryVector{TernaryValue::kUnknown,
+                                              TernaryValue::kKnownOne}));
+}
+
+TEST_F(BddQueryEngineImpliedQueryTest,
+       SpecializedEngineWithContradictoryAssumption) {
+  std::unique_ptr<QueryEngine> unsat = SpecializeKnownOne({a_, not_a_});
+  EXPECT_EQ(unsat->ImpliedNodeValue({}, implies_a_), std::nullopt);
+  EXPECT_EQ(unsat->ImpliedNodeTernary({}, pair_val_), std::nullopt);
+}
+
+TEST_F(BddQueryEngineImpliedQueryTest, KnownFalsePredicateBitReturnsNullopt) {
+  EXPECT_EQ(qe_.ImpliedNodeValue({{TreeBitLocation(zero_lit_, 0), true},
+                                  {TreeBitLocation(a_, 0), true}},
+                                 implies_a_),
+            std::nullopt);
+  EXPECT_EQ(qe_.ImpliedNodeTernary({{TreeBitLocation(zero_lit_, 0), true},
+                                    {TreeBitLocation(a_, 0), true}},
+                                   pair_val_),
+            std::nullopt);
+}
+
+TEST_F(BddQueryEngineImpliedQueryTest, TautologyPredicateBitIsSkipped) {
+  EXPECT_THAT(qe_.ImpliedNodeValue({{TreeBitLocation(one_lit_, 0), true},
+                                    {TreeBitLocation(a_, 0), true}},
+                                   implies_a_),
+              testing::Optional(UBits(1, 1)));
+  EXPECT_THAT(qe_.ImpliedNodeTernary({{TreeBitLocation(one_lit_, 0), true},
+                                      {TreeBitLocation(a_, 0), true}},
+                                     pair_val_),
+              testing::Optional(TernaryVector{TernaryValue::kUnknown,
+                                              TernaryValue::kKnownOne}));
+  EXPECT_EQ(
+      qe_.ImpliedNodeValue({{TreeBitLocation(one_lit_, 0), true}}, implies_a_),
+      std::nullopt);
+
+  std::unique_ptr<QueryEngine> spec = SpecializeKnownOne({a_});
+  EXPECT_THAT(spec->ImpliedNodeValue({{TreeBitLocation(one_lit_, 0), true}},
+                                     implies_a_),
+              testing::Optional(UBits(1, 1)));
 }
 
 }  // namespace

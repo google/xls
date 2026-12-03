@@ -208,6 +208,12 @@ class BddQueryEngine
   std::optional<TernaryVector> ImpliedNodeTernary(
       absl::Span<const std::pair<TreeBitLocation, bool>> predicate_bit_values,
       Node* node, std::optional<BddNodeIndex> assumption) const;
+  // Returns the logical AND of `predicate_bit_values` (ignoring untracked bits)
+  // and `assumption`, or `std::nullopt` if the result exceeds the complexity
+  // limit.
+  std::optional<BddNodeIndex> AndPredicates(
+      absl::Span<const std::pair<TreeBitLocation, bool>> predicate_bit_values,
+      std::optional<BddNodeIndex> assumption) const;
   bool KnownEquals(const TreeBitLocation& a, const TreeBitLocation& b,
                    std::optional<BddNodeIndex> assumption) const;
   bool KnownNotEquals(const TreeBitLocation& a, const TreeBitLocation& b,

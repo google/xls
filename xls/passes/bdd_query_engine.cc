@@ -974,29 +974,39 @@ std::optional<Bits> BddQueryEngine::ImpliedNodeValue(
                           /*assumption=*/std::nullopt);
 }
 
-std::optional<Bits> BddQueryEngine::ImpliedNodeValue(
+std::optional<BddNodeIndex> BddQueryEngine::AndPredicates(
     absl::Span<const std::pair<TreeBitLocation, bool>> predicate_bit_values,
-    Node* node, std::optional<BddNodeIndex> assumption) const {
-  if (!IsTracked(node) || !node->GetType()->IsBits()) {
-    return std::nullopt;
+    std::optional<BddNodeIndex> assumption) const {
+  if (assumption.has_value() && *assumption == bdd().zero()) {
+    return bdd().zero();
   }
-  if (node->GetType()->GetFlatBitCount() == 0) {
-    return Bits(0);
+  if (predicate_bit_values.empty()) {
+    return assumption.value_or(bdd().one());
   }
 
-  // Create a Bdd node for the predicate_bit_values.
   SaturatingBddNodeVector bdd_predicate_bits;
-  for (const auto& [conjuction_bit_location, conjunction_value] :
+  bdd_predicate_bits.reserve(predicate_bit_values.size());
+  for (const auto& [conjunction_bit_location, conjunction_value] :
        predicate_bit_values) {
-    std::optional<BddNodeIndex> conjuction_bit =
-        GetBddNode(conjuction_bit_location);
-    if (!conjuction_bit.has_value()) {
+    std::optional<BddNodeIndex> conjunction_bit =
+        GetBddNode(conjunction_bit_location);
+    if (!conjunction_bit.has_value()) {
       // Skip this predicate; we don't recognize the node, so we can't see the
       // effects of assuming it.
       continue;
     }
-    bdd_predicate_bits.push_back(
-        conjunction_value ? *conjuction_bit : bdd().Not(*conjuction_bit));
+    BddNodeIndex predicate_bit =
+        conjunction_value ? *conjunction_bit : bdd().Not(*conjunction_bit);
+    if (predicate_bit == bdd().zero()) {
+      return bdd().zero();
+    }
+    if (predicate_bit == bdd().one()) {
+      continue;
+    }
+    bdd_predicate_bits.push_back(predicate_bit);
+  }
+  if (bdd_predicate_bits.empty()) {
+    return assumption.value_or(bdd().one());
   }
   SaturatingBddNodeIndex bdd_predicate =
       evaluator_->AndReduce(bdd_predicate_bits).front();
@@ -1006,16 +1016,30 @@ std::optional<Bits> BddQueryEngine::ImpliedNodeValue(
   if (IsBddSaturated(bdd_predicate)) {
     return std::nullopt;
   }
-  BddNodeIndex bdd_predicate_bit = ToBddNode(bdd_predicate);
+  return ToBddNode(bdd_predicate);
+}
 
-  // If the predicate evaluates to false, we can't determine
-  // what node value it implies. That is, !predicate || node_bit
-  // evaluates to true for both node_bit == 1 and == 0.
-  if (bdd_predicate_bit == bdd().zero()) {
+std::optional<Bits> BddQueryEngine::ImpliedNodeValue(
+    absl::Span<const std::pair<TreeBitLocation, bool>> predicate_bit_values,
+    Node* node, std::optional<BddNodeIndex> assumption) const {
+  if (!IsTracked(node) || !node->GetType()->IsBits()) {
+    return std::nullopt;
+  }
+  if (node->GetType()->GetFlatBitCount() == 0) {
+    return Bits(0);
+  }
+  std::optional<BddNodeIndex> bdd_predicate =
+      AndPredicates(predicate_bit_values, assumption);
+  if (!bdd_predicate.has_value()) {
+    return std::nullopt;
+  }
+  if (*bdd_predicate == bdd().zero()) {
+    // If the predicate evaluates to false, we can't determine what node value
+    // it implies: `!predicate || node_bit` is vacuously true for both 0 and 1.
     return std::nullopt;
   }
 
-  // Check if bdd_predicate_bit implies anything about the node.
+  // Check if bdd_predicate implies anything about the node.
   CHECK(node->GetType()->IsBits());
   InlineBitmap bitmap(node->BitCountOrDie());
   for (int node_idx = 0; node_idx < node->BitCountOrDie(); ++node_idx) {
@@ -1024,7 +1048,7 @@ std::optional<Bits> BddQueryEngine::ImpliedNodeValue(
     if (!bit.has_value()) {
       return std::nullopt;
     }
-    std::optional<bool> bit_value = KnownValue(*bit, bdd_predicate_bit);
+    std::optional<bool> bit_value = KnownValue(*bit, *bdd_predicate);
     if (!bit_value.has_value()) {
       return std::nullopt;
     }
@@ -1046,41 +1070,14 @@ std::optional<TernaryVector> BddQueryEngine::ImpliedNodeTernary(
   if (!IsTracked(node) || !node->GetType()->IsBits()) {
     return std::nullopt;
   }
-
-  // Create a Bdd node for the predicate_bit_values.
-  SaturatingBddNodeVector bdd_predicate_bits;
-  for (const auto& [conjuction_bit_location, conjunction_value] :
-       predicate_bit_values) {
-    std::optional<BddNodeIndex> conjuction_bit =
-        GetBddNode(conjuction_bit_location);
-    if (!conjuction_bit.has_value()) {
-      // Skip this predicate; we don't recognize the node, so we can't see the
-      // effects of assuming it.
-      continue;
-    }
-    bdd_predicate_bits.push_back(
-        conjunction_value ? *conjuction_bit : bdd().Not(*conjuction_bit));
-    if (bdd_predicate_bits.back() == SaturatingBddNodeIndex(bdd().zero())) {
-      // If the predicate evaluates to false, we can't determine
-      // what node value it implies. That is, !predicate || node_bit
-      // evaluates to true for both node_bit == 1 and == 0.
-      return std::nullopt;
-    }
-  }
-  SaturatingBddNodeIndex bdd_predicate =
-      evaluator_->AndReduce(bdd_predicate_bits).front();
-  if (assumption.has_value()) {
-    bdd_predicate = evaluator_->And(bdd_predicate, *assumption);
-  }
-  if (IsBddSaturated(bdd_predicate)) {
+  std::optional<BddNodeIndex> bdd_predicate =
+      AndPredicates(predicate_bit_values, assumption);
+  if (!bdd_predicate.has_value()) {
     return std::nullopt;
   }
-  BddNodeIndex bdd_predicate_bit = ToBddNode(bdd_predicate);
-
-  // If the predicate evaluates to false, we can't determine
-  // what node value it implies. That is, !predicate || node_bit
-  // evaluates to true for both node_bit == 1 and == 0.
-  if (bdd_predicate_bit == bdd().zero()) {
+  if (*bdd_predicate == bdd().zero()) {
+    // If the predicate evaluates to false, we can't determine what bit values
+    // it implies: `!predicate || node_bit` is vacuously true for both 0 and 1.
     return std::nullopt;
   }
 
@@ -1090,16 +1087,16 @@ std::optional<TernaryVector> BddQueryEngine::ImpliedNodeTernary(
     if (!bdd_node_bit.has_value()) {
       return TernaryValue::kUnknown;
     }
-    if (MutuallyExclusive(bdd_predicate_bit, *bdd_node_bit)) {
+    if (MutuallyExclusive(*bdd_predicate, *bdd_node_bit)) {
       return TernaryValue::kKnownZero;
     }
-    if (Implies(bdd_predicate_bit, *bdd_node_bit)) {
+    if (Implies(*bdd_predicate, *bdd_node_bit)) {
       return TernaryValue::kKnownOne;
     }
     return TernaryValue::kUnknown;
   };
 
-  // Check if bdd_predicate_bit implies anything about the node.
+  // Check if bdd_predicate implies anything about the node.
   CHECK(node->GetType()->IsBits());
   TernaryVector ternary(node->BitCountOrDie(), TernaryValue::kUnknown);
   for (int node_idx = 0; node_idx < node->BitCountOrDie(); ++node_idx) {

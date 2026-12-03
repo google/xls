@@ -2349,6 +2349,7 @@ cc_test(
         "//xls/solvers",
         "//xls/solvers:prover_matchers",
         "//xls/solvers:solver",
+        "@abseil-cpp//absl/container:btree",
         "@googletest//:gtest",
     ],
 )
@@ -2857,6 +2858,7 @@ cc_library(
         "//xls/ir:value",
         "//xls/ir:value_utils",
         "@abseil-cpp//absl/algorithm:container",
+        "@abseil-cpp//absl/base:core_headers",
         "@abseil-cpp//absl/container:btree",
         "@abseil-cpp//absl/container:flat_hash_map",
         "@abseil-cpp//absl/container:flat_hash_set",
