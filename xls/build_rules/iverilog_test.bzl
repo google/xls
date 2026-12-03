@@ -65,7 +65,7 @@ def iverilog_test(name, top, main, srcs, execute = True, tick_defines = None):
         # that points at the genfiles' location, we have to add it to the
         # searched set of paths for inclusions so we can include generated
         # verilog files as we can generated C++ files in cc_library rules.
-        cmd = "$(execpath %s) -s %s $(execpath %s) %s -o $@ -g2001 -I$(GENDIR)" % (iverilog_tool, top, main, defines),
+        cmd = "$(execpath %s) -o $@ -g2001 -I$(GENDIR) %s -s %s $(location %s)" % (iverilog_tool, defines, top, main),
         outs = [name + ".iverilog.out"],
         tools = [
             iverilog_tool,

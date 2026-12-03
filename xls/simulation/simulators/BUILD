@@ -30,7 +30,8 @@ cc_library(
     data = [
         "@iverilog//vvp",
         "@iverilog//:ivl_base",
-        "//dependency_support/iverilog"
+        "//dependency_support/iverilog",
+        "//dependency_support/iverilog:vvp"
     ],
     deps = [
         "//xls/codegen/vast",
