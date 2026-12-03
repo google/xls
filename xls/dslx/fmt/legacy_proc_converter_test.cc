@@ -1493,8 +1493,7 @@ impl Parent {
         -> Self {
         Child::new(
             first_long_channel_input, second_long_channel_input, third_long_channel_input,
-            fourth_long_channel_output).spawn(
-            );
+            fourth_long_channel_output).spawn();
         Self {}
     }
 }

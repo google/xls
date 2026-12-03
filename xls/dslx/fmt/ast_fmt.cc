@@ -1386,47 +1386,52 @@ DocRef Formatter::FormatFunctionRef(const FunctionRef& n) {
 }
 
 DocRef Formatter::FormatInvocation(const Invocation& n) {
-  DocRef callee_doc = FormatExpr(*n.callee());
+  DocRef callee_doc = arena_.MakeGroup(FormatExpr(*n.callee()));
   std::optional<DocRef> parametrics_doc =
       FormatExplicitParametrics(n.explicit_parametrics());
 
-  DocRef args_doc_internal = FormatJoin<const Expr*>(
-      n.args(), Joiner::kCommaBreak1AsGroupNoTrailingComma,
-      [this](const Expr* e) { return Format(e); });
+  DocRef args_flat = arena_.empty();
+  DocRef args_break = arena_.empty();
+  if (n.args().empty()) {
+    args_flat = ConcatN(arena_, {arena_.oparen(), arena_.cparen()});
+    args_break = args_flat;
+  } else {
+    DocRef args_doc_internal = FormatJoin<const Expr*>(
+        n.args(), Joiner::kCommaBreak1AsGroupNoTrailingComma,
+        [this](const Expr* e) { return Format(e); });
 
-  // Group for the args tokens.
-  std::vector<DocRef> arg_pieces = {
-      arena_.MakeNestIfFlatFits(
-          /*on_nested_flat_ref=*/args_doc_internal,
-          /*on_other_ref=*/arena_.MakeAlign(args_doc_internal)),
-      arena_.cparen()};
-  DocRef args_doc = ConcatNGroup(arena_, arg_pieces);
-  DocRef args_doc_nested = arena_.MakeNest(args_doc);
+    // Group for the args tokens.
+    std::vector<DocRef> arg_pieces = {
+        arena_.MakeNestIfFlatFits(
+            /*on_nested_flat_ref=*/args_doc_internal,
+            /*on_other_ref=*/arena_.MakeAlign(args_doc_internal)),
+        arena_.cparen()};
+    DocRef args_doc = ConcatNGroup(arena_, arg_pieces);
+    DocRef args_doc_nested = arena_.MakeNest(args_doc);
 
-  // This is the flat version -- it simply concats the pieces together.
-  DocRef flat = parametrics_doc.has_value()
-                    ? ConcatN(arena_, {callee_doc, parametrics_doc.value(),
-                                       arena_.oparen(), args_doc})
-                    : ConcatN(arena_, {callee_doc, arena_.oparen(), args_doc});
+    args_flat = ConcatN(arena_, {arena_.oparen(), args_doc});
+    args_break =
+        ConcatN(arena_, {arena_.oparen(), arena_.break0(), args_doc_nested});
+  }
 
-  // This doc ref is for the "I can emit *the leader* flat" case; i.e. the
-  // callee (or the callee with parametric args).
-  //
-  // The parametrics have a break at the start (after the oangle) that can be
-  // triggered, and the arguments have a break at the start (after the oparen)
-  // that can be triggered.
-  DocRef leader_flat =
+  // Evaluate the call suffix (`<parametrics>(args)`) in its own group after
+  // `callee_doc` so a multiline callee (for example, a chained method call
+  // after a multiline expression) does not force the suffix into break mode
+  // before the callee's final column is known.
+  DocRef flat_suffix =
+      parametrics_doc.has_value()
+          ? ConcatN(arena_, {parametrics_doc.value(), args_flat})
+          : args_flat;
+  DocRef break_suffix =
       parametrics_doc.has_value()
           ? ConcatN(arena_,
-                    {callee_doc, arena_.MakeNest(parametrics_doc.value()),
-                     arena_.oparen(), arena_.break0(), args_doc_nested})
-          : ConcatN(arena_, {callee_doc, arena_.oparen(), arena_.break0(),
-                             args_doc_nested});
+                    {arena_.MakeNest(parametrics_doc.value()), args_break})
+          : args_break;
 
-  DocRef result = arena_.MakeGroup(
-      arena_.MakeFlatChoice(/*on_flat=*/flat, /*on_break=*/leader_flat));
+  DocRef call_suffix = arena_.MakeGroup(arena_.MakeFlatChoice(
+      /*on_flat=*/flat_suffix, /*on_break=*/break_suffix));
 
-  return result;
+  return ConcatN(arena_, {callee_doc, call_suffix});
 }
 
 DocRef Formatter::FormatMatchArm(const MatchArm& n) {

@@ -4772,5 +4772,86 @@ pub fn f(x: u32, flag: bool) -> u32 {
 )");
 }
 
+TEST_F(ModuleFmtTest, ChainedEmptyCallOnMultilineInvocation) {
+  DoFmt(R"(struct Req { field_a: u32, field_b: u32, field_c: u32, field_d: u32 }
+
+fn make(r: Req) -> Req { r }
+
+fn f(a: u32, b: u32, c: u32, d: u32) -> u32 {
+    make(
+        Req {
+            field_a: a + u32:1000,
+            field_b: b + u32:2000,
+            field_c: c + u32:3000,
+            field_d: d + u32:4000,
+        }).to_bits()
+}
+)");
+}
+
+TEST_F(ModuleFmtTest, ChainedShortArgCallOnMultilineInvocation) {
+  DoFmt(R"(struct Req { field_a: u32, field_b: u32, field_c: u32, field_d: u32 }
+
+fn make(r: Req) -> Req { r }
+
+fn f(a: u32, b: u32, c: u32, d: u32, k: u32) -> u32 {
+    make(
+        Req {
+            field_a: a + u32:1000,
+            field_b: b + u32:2000,
+            field_c: c + u32:3000,
+            field_d: d + u32:4000,
+        }).add_key(k)
+}
+)");
+}
+
+TEST_F(ModuleFmtTest, ChainedLongArgCallOnMultilineInvocationBreaksArgs) {
+  DoFmt(R"(struct Req {
+    aaaaaaaaaaaaaaaaaaaaaaaa: u32,
+    bbbbbbbbbbbbbbbbbbbbbbbb: u32,
+    cccccccccccccccccccccccc: u32,
+}
+
+fn make(r: Req) -> Req { r }
+
+fn f(a: u32, b: u32, c: u32) -> u32 {
+    make(
+        Req {
+            aaaaaaaaaaaaaaaaaaaaaaaa: a,
+            bbbbbbbbbbbbbbbbbbbbbbbb: b,
+            cccccccccccccccccccccccc: c,
+        }).some_long_method_name(
+        a + u32:1000000000 + b + u32:2000000000, c + u32:3000000000 + a + u32:4000000000)
+}
+)");
+}
+
+TEST_F(ModuleFmtTest, EmptyCallAtColumnLimitDoesNotSplitParens) {
+  DoFmt(R"(import m;
+
+fn f() -> u32 {
+    m::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa()
+}
+)");
+}
+
+TEST_F(ModuleFmtTest, ChainedParametricEmptyCallOnMultilineInvocation) {
+  DoFmt(R"(struct Req { field_a: u32, field_b: u32, field_c: u32, field_d: u32 }
+
+fn make(r: Req) -> Req { r }
+
+fn f(a: u32, b: u32, c: u32, d: u32) -> u32 {
+    make(
+        Req {
+            field_a: a + u32:1000,
+            field_b: b + u32:2000,
+            field_c: c + u32:3000,
+            field_d: d + u32:4000,
+        }).to_bits<u32:128>()
+}
+)");
+}
+
 }  // namespace
 }  // namespace xls::dslx
