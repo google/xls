@@ -275,7 +275,6 @@ absl::StatusOr<std::vector<SymbolicPath>> SymExEngine::ExplorePaths(
 
   // Explore paths over selector choices using incremental push/pop DFS.
   Z3_solver solver = solvers::z3::CreateSolver(ctx_, /*num_threads=*/1);
-  Z3_solver_inc_ref(ctx_, solver);
   absl::Cleanup solver_cleanup = [&] { Z3_solver_dec_ref(ctx_, solver); };
 
   // If concrete input parameter values are specified (concolic execution),
