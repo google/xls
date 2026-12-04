@@ -163,9 +163,8 @@ TEST_F(NonSynthSeparationPassTest, ProcIsClonedWithStateRead) {
   ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
   XLS_ASSERT_OK_AND_ASSIGN(Function * non_synth_proc1,
                            p->GetFunction("non_synth_proc1"));
-  XLS_ASSERT_OK_AND_ASSIGN(Node * identity_node,
-                           non_synth_proc1->GetNode("identity.11"));
-  EXPECT_THAT(identity_node, m::Identity(m::Param()));
+  EXPECT_THAT(non_synth_proc1->nodes(),
+              testing::Contains(m::Identity(m::Param())));
 }
 
 TEST_F(NonSynthSeparationPassTest, ProcIsClonedWithDecoupledUnreadState) {

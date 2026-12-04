@@ -153,10 +153,15 @@ absl::StatusOr<BValue> ExtractSegmentInto(
                                  type, n->loc())
                           .node();
     } else if (n->Is<Next>() && next_nodes_are_tuples) {
+      Next* nxt = n->As<Next>();
       std::vector<BValue> new_ops;
-      for (Node* op : n->operands()) {
-        XLS_RET_CHECK(old_to_new.contains(op));
-        new_ops.push_back(BValue(old_to_new.at(op), &dest));
+      auto value_it = old_to_new.find(nxt->value());
+      XLS_RET_CHECK(value_it != old_to_new.end());
+      new_ops.push_back(BValue(value_it->second, &dest));
+      if (nxt->predicate().has_value()) {
+        auto pred_it = old_to_new.find(*nxt->predicate());
+        XLS_RET_CHECK(pred_it != old_to_new.end());
+        new_ops.push_back(BValue(pred_it->second, &dest));
       }
       old_to_new[n] = dest.Tuple(new_ops, n->loc(), n->GetName()).node();
       outputs.push_back(old_to_new[n]);
