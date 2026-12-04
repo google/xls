@@ -327,7 +327,8 @@ absl::Status BytecodeEmitter::HandleArray(const Array* node) {
 absl::Status BytecodeEmitter::HandleAttr(const Attr* node) {
   // Use the type inference result for ProcDef state elements.
   std::optional<InterpValue> const_value = type_info_->GetConstExprOption(node);
-  if (const_value.has_value() && (*const_value).IsStateElementReference()) {
+  if (const_value.has_value() && ((*const_value).IsStateElementReference() ||
+                                  (*const_value).IsFunction())) {
     Add(Bytecode::MakeLiteral(node->span(), *const_value));
     return absl::OkStatus();
   }

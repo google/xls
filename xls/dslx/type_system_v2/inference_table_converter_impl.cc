@@ -626,6 +626,13 @@ class InferenceTableConverterImpl : public InferenceTableConverter,
       }
     }
 
+    for (const Param* param : function->params()) {
+      if (param->type_annotation()->IsAnnotation<FunctionTypeAnnotation>()) {
+        table_.MarkHasFunctionalArgs(invocation);
+        break;
+      }
+    }
+
     // Note that functions in procs are treated as if they are parametric (as in
     // v1), because there needs to be a `TypeInfo` with separate const-exprs per
     // instantiation of a proc. The same holds for trait-derived impl functions,
@@ -687,6 +694,9 @@ class InferenceTableConverterImpl : public InferenceTableConverter,
         function_type->return_type()));
     XLS_RETURN_IF_ERROR(AddAnnotationsAndConvertParameters(
         function_type, actual_args, caller_context, caller));
+    XLS_RETURN_IF_ERROR(
+        AddFunctionalArgumentTypes(invocation, function_type->param_types(),
+                                   actual_args, caller, caller_context));
 
     // All invocations need to be recorded in `TypeInfo`. For most
     // non-parametric callees, this is simple; the identity of the callee
@@ -751,7 +761,7 @@ class InferenceTableConverterImpl : public InferenceTableConverter,
       return ArgCountMismatchErrorStatus(
           invocation->span(),
           absl::Substitute("Expected $0 argument(s) but got $1.",
-                           function->params().size(),
+                           formal_param_count_without_self,
                            invocation->args().size()),
           file_table_);
     }
@@ -994,6 +1004,9 @@ class InferenceTableConverterImpl : public InferenceTableConverter,
       XLS_RETURN_IF_ERROR(
           ConvertSubtree(function, function, invocation_context));
     }
+    XLS_RETURN_IF_ERROR(AddFunctionalArgumentTypes(
+        invocation, parametric_free_function_type->param_types(), actual_args,
+        caller, caller_context));
 
     if (convert_callee) {
       XLS_RETURN_IF_ERROR(NoteIfRequiresImplicitToken(
@@ -1148,6 +1161,61 @@ class InferenceTableConverterImpl : public InferenceTableConverter,
           tracer_->TraceConvertActualArgument(actual_param);
       XLS_RETURN_IF_ERROR(ConvertSubtree(actual_param, caller, caller_context));
     }
+    return absl::OkStatus();
+  }
+
+  // For an invocation of a user-defined function with function-typed params
+  // (e.g. `apply(f: fn(u32) -> u32, x: u32)`), constrains the type variable of
+  // each function-typed actual arg in `actual_args` to the corresponding formal
+  // `FunctionTypeAnnotation` in `param_types`, so that a passed-in function
+  // whose signature does not match the param type is flagged.  Non-functional
+  // args are handled separately by `AddAnnotationsAndConvertParameters`.
+  absl::Status AddFunctionalArgumentTypes(
+      const Invocation* outer_invocation,
+      const std::vector<const TypeAnnotation*>& param_types,
+      const std::vector<const Expr*>& actual_args,
+      std::optional<const Function*> caller,
+      std::optional<const ParametricContext*> caller_context) {
+    if (IsMapInvocation(outer_invocation) ||
+        !table_.HasFunctionalArgs(outer_invocation)) {
+      return absl::OkStatus();
+    }
+    for (int i = 0; i < actual_args.size(); ++i) {
+      if (!param_types[i]->IsAnnotation<FunctionTypeAnnotation>()) {
+        continue;
+      }
+      const auto* formal_fta =
+          param_types[i]->AsAnnotation<FunctionTypeAnnotation>();
+      XLS_RETURN_IF_ERROR(
+          table_.AddTypeAnnotationToVariableForParametricContext(
+              caller_context, *table_.GetTypeVariable(actual_args[i]),
+              formal_fta));
+      XLS_ASSIGN_OR_RETURN(const FunctionAndTargetObject arg_fn_and_target,
+                           function_resolver_->ResolveFunction(
+                               actual_args[i], caller, caller_context));
+
+      // For lambdas, there may be an implicit return type, so mark the return
+      // type from the function in the table for the lambda return.
+      if (arg_fn_and_target.function->tag() ==
+          FunctionTag::kGeneratedFromLambda) {
+        const Function* lambda_fn = arg_fn_and_target.function;
+        std::optional<const ParametricContext*> lambda_context =
+            arg_fn_and_target.target_struct_context.has_value()
+                ? arg_fn_and_target.target_struct_context
+                : caller_context;
+        if (lambda_fn->return_type()
+                ->IsAnnotation<TypeVariableTypeAnnotation>()) {
+          const auto* ret_tvta =
+              lambda_fn->return_type()
+                  ->AsAnnotation<TypeVariableTypeAnnotation>();
+          XLS_RETURN_IF_ERROR(
+              table_.AddTypeAnnotationToVariableForParametricContext(
+                  lambda_context, ret_tvta->type_variable(),
+                  formal_fta->return_type()));
+        }
+      }
+    }
+
     return absl::OkStatus();
   }
 

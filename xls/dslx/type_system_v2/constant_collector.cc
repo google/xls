@@ -665,6 +665,17 @@ class Visitor : public AstNodeVisitorWithDefault {
       std::optional<const Function*> f =
           table_.GetCalleeInCallerContext(invocation, parametric_context_);
       XLS_RET_CHECK(f.has_value());
+      // Functional arguments are not converted along with the other actual
+      // args, so their constant values may not have been noted by the time the
+      // invocation is visited. Visit them here so that any constexpr function
+      // values they produce are available when constexpr-evaluating the
+      // invocation itself.
+      for (int i = 0; i < invocation->args().size(); ++i) {
+        const Param* param = (*f)->params()[i];
+        if (param->type_annotation()->IsAnnotation<FunctionTypeAnnotation>()) {
+          XLS_RETURN_IF_ERROR(invocation->args()[i]->Accept(this));
+        }
+      }
 
       if (IsBuiltin(*f) && (*f)->IsMethod()) {
         if ((*f)->identifier() == "bind" || (*f)->identifier() == "forward") {
@@ -943,6 +954,20 @@ class Visitor : public AstNodeVisitorWithDefault {
         InterpValue value =
             InterpValue::MakeStateElementReference((*member)->name_def());
         ti_->NoteConstExpr(node, value);
+      }
+    }
+    if (lhs_type->IsStruct()) {
+      std::optional<Function*> impl_fn =
+          lhs_type->AsStruct().struct_def_base().GetImplFunction(node->attr());
+      if (impl_fn.has_value()) {
+        absl::StatusOr<InterpValue> curried_val = Evaluate(node->lhs());
+        if (curried_val.ok()) {
+          InterpValue val =
+              InterpValue::MakeFunction(InterpValue::CurriedFnData{
+                  InterpValue::UserFnData{(*impl_fn)->owner(), *impl_fn},
+                  {*curried_val}});
+          ti_->NoteConstExpr(node, val);
+        }
       }
     }
 
