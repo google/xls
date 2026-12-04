@@ -24,6 +24,7 @@
 #include "absl/flags/reflection.h"
 #include "xls/common/proto_test_utils.h"
 #include "xls/common/status/matchers.h"
+#include "xls/scheduling/scheduling_options.h"
 #include "xls/tools/scheduling_options_flags.pb.h"
 
 ABSL_DECLARE_FLAG(std::string, delay_model);
@@ -119,6 +120,56 @@ TEST(SchedulingOptionsFlagsTest, DelayModelSetFlagRoundTrip) {
   XLS_ASSERT_OK_AND_ASSIGN(SchedulingOptionsFlagsProto proto,
                            GetSchedulingOptionsFlagsProto());
   EXPECT_EQ(proto.delay_model(), "unit");
+}
+
+TEST(SchedulingOptionsFlagsTest, FindBoundsStrategyDefaultsToAsap) {
+  absl::FlagSaver saver;
+
+  XLS_ASSERT_OK_AND_ASSIGN(SchedulingOptionsFlagsProto default_proto,
+                           GetSchedulingOptionsFlagsProto());
+  EXPECT_EQ(default_proto.scheduling_strategy(),
+            ProtoSchedulingStrategy::SCHEDULER_TYPE_SDC);
+  // Left unset so `SchedulingOptions` picks the strategy-dependent default.
+  EXPECT_FALSE(default_proto.has_find_bounds_strategy());
+  XLS_ASSERT_OK_AND_ASSIGN(
+      SchedulingOptions default_options,
+      SetUpSchedulingOptions(default_proto, /*p=*/nullptr));
+  EXPECT_EQ(default_options.find_bounds_strategy(), SchedulingStrategy::ASAP);
+
+  absl::CommandLineFlag* flag =
+      absl::FindCommandLineFlag("find_bounds_strategy");
+  ASSERT_NE(flag, nullptr);
+  std::string error;
+  ASSERT_TRUE(flag->ParseFrom("sdc", &error)) << error;
+
+  XLS_ASSERT_OK_AND_ASSIGN(SchedulingOptionsFlagsProto override_proto,
+                           GetSchedulingOptionsFlagsProto());
+  EXPECT_EQ(override_proto.find_bounds_strategy(),
+            ProtoSchedulingStrategy::SCHEDULER_TYPE_SDC);
+  XLS_ASSERT_OK_AND_ASSIGN(
+      SchedulingOptions override_options,
+      SetUpSchedulingOptions(override_proto, /*p=*/nullptr));
+  EXPECT_EQ(override_options.find_bounds_strategy(), SchedulingStrategy::SDC);
+}
+
+TEST(SchedulingOptionsFlagsTest, MinCutStrategyKeepsMinCutBoundsByDefault) {
+  absl::FlagSaver saver;
+
+  absl::CommandLineFlag* flag =
+      absl::FindCommandLineFlag("scheduling_strategy");
+  ASSERT_NE(flag, nullptr);
+  std::string error;
+  ASSERT_TRUE(flag->ParseFrom("min_cut", &error)) << error;
+
+  XLS_ASSERT_OK_AND_ASSIGN(SchedulingOptionsFlagsProto proto,
+                           GetSchedulingOptionsFlagsProto());
+  EXPECT_EQ(proto.scheduling_strategy(),
+            ProtoSchedulingStrategy::SCHEDULER_TYPE_MIN_CUT);
+  EXPECT_FALSE(proto.has_find_bounds_strategy());
+  XLS_ASSERT_OK_AND_ASSIGN(SchedulingOptions options,
+                           SetUpSchedulingOptions(proto, /*p=*/nullptr));
+  EXPECT_EQ(options.strategy(), SchedulingStrategy::MIN_CUT);
+  EXPECT_EQ(options.find_bounds_strategy(), SchedulingStrategy::MIN_CUT);
 }
 
 }  // namespace

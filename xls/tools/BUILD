@@ -883,6 +883,7 @@ cc_test(
         "//xls/common:proto_test_utils",
         "//xls/common:xls_gunit_main",
         "//xls/common/status:matchers",
+        "//xls/scheduling:scheduling_options",
         "@abseil-cpp//absl/flags:commandlineflag",
         "@abseil-cpp//absl/flags:flag",
         "@abseil-cpp//absl/flags:reflection",

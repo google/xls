@@ -15,10 +15,13 @@
 #include "xls/scheduling/min_cut_scheduler.h"
 
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
+#include "absl/status/status.h"
+#include "absl/status/status_matchers.h"
 #include "xls/common/status/matchers.h"
 #include "xls/ir/bits.h"
 #include "xls/ir/function_builder.h"
@@ -98,6 +101,62 @@ TEST_F(MinCutSchedulerTest, SimpleProc) {
       scheduler.Schedule(/*pipeline_stages=*/1,
                          /*clock_period_ps=*/2, SchedulingFailureBehavior{}));
   EXPECT_TRUE(cycle_map.contains(pb.GetStateParam(0).node()));
+}
+
+TEST_F(MinCutSchedulerTest, UnsupportedConstraintIsUnimplemented) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  auto x = fb.Param("x", p->GetBitsType(32));
+  auto y = fb.Param("y", p->GetBitsType(32));
+  fb.Add(x, y);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  TestDelayEstimator delay_estimator;
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ScheduleGraph graph,
+      ScheduleGraph::Create(f, /*dead_after_synthesis=*/{}));
+  MinCutScheduler scheduler(graph, delay_estimator);
+  XLS_ASSERT_OK(scheduler.AddConstraints({BackedgeConstraint()}));
+  EXPECT_THAT(
+      scheduler.Schedule(/*pipeline_stages=*/1,
+                         /*clock_period_ps=*/2, SchedulingFailureBehavior{}),
+      absl_testing::StatusIs(absl::StatusCode::kUnimplemented));
+}
+
+TEST_F(MinCutSchedulerTest, UnspecifiedPipelineStagesIsUnimplemented) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  auto x = fb.Param("x", p->GetBitsType(32));
+  fb.Add(x, x);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  TestDelayEstimator delay_estimator;
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ScheduleGraph graph,
+      ScheduleGraph::Create(f, /*dead_after_synthesis=*/{}));
+  MinCutScheduler scheduler(graph, delay_estimator);
+  EXPECT_THAT(
+      scheduler.Schedule(/*pipeline_stages=*/std::nullopt,
+                         /*clock_period_ps=*/2, SchedulingFailureBehavior{}),
+      absl_testing::StatusIs(absl::StatusCode::kUnimplemented));
+}
+
+TEST_F(MinCutSchedulerTest, MinDelayNodeIsUnimplemented) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  auto tkn = fb.Param("tkn", p->GetTokenType());
+  fb.MinDelay(tkn, /*delay=*/1);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  TestDelayEstimator delay_estimator;
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ScheduleGraph graph,
+      ScheduleGraph::Create(f, /*dead_after_synthesis=*/{}));
+  MinCutScheduler scheduler(graph, delay_estimator);
+  EXPECT_THAT(
+      scheduler.Schedule(/*pipeline_stages=*/2,
+                         /*clock_period_ps=*/2, SchedulingFailureBehavior{}),
+      absl_testing::StatusIs(absl::StatusCode::kUnimplemented));
 }
 
 }  // namespace

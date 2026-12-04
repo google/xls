@@ -17,15 +17,14 @@
 #include <cstdint>
 #include <iterator>
 #include <optional>
-#include <variant>
 #include <vector>
 
 #include "absl/algorithm/container.h"
 #include "absl/log/log.h"
 #include "absl/random/random.h"
 #include "absl/status/statusor.h"
-#include "xls/common/status/ret_check.h"
 #include "xls/common/status/status_macros.h"
+#include "xls/ir/function_base.h"
 #include "xls/ir/node.h"
 #include "xls/scheduling/schedule_bounds.h"
 #include "xls/scheduling/schedule_graph.h"
@@ -52,23 +51,28 @@ absl::StatusOr<ScheduleCycleMap> RandomScheduler::Schedule(
     std::optional<int64_t> pipeline_stages, int64_t clock_period_ps,
     SchedulingFailureBehavior failure_behavior,
     std::optional<int64_t> worst_case_throughput) {
-  XLS_RET_CHECK(
-      std::holds_alternative<FunctionBase*>(asap_.graph().ir_scope()));
-  auto* f = std::get<FunctionBase*>(asap_.graph().ir_scope());
   // Use ASAP schedule to get max pipeline stages.
   if (!pipeline_stages.has_value()) {
     XLS_ASSIGN_OR_RETURN(
         auto asap_schedule,
         asap_.Schedule(pipeline_stages, clock_period_ps, failure_behavior,
                        worst_case_throughput));
-    pipeline_stages = absl::c_max_element(asap_schedule,
-                                          [](auto item1, auto item2) {
-                                            return item1.second < item2.second;
-                                          })
-                          ->second +
-                      1;
-    VLOG(5) << "ASAP Says the schedule is "
-            << f->DumpIr(ScheduleCycleAnnotator(asap_schedule));
+    if (asap_schedule.empty()) {
+      pipeline_stages = 1;
+    } else {
+      pipeline_stages =
+          absl::c_max_element(asap_schedule,
+                              [](auto item1, auto item2) {
+                                return item1.second < item2.second;
+                              })
+              ->second +
+          1;
+    }
+    if (std::optional<FunctionBase*> fb = asap_.graph().function_base();
+        fb.has_value()) {
+      VLOG(5) << "ASAP Says the schedule is "
+              << (*fb)->DumpIr(ScheduleCycleAnnotator(asap_schedule));
+    }
     VLOG(5) << "Max pipeline stages: " << *pipeline_stages;
   }
   XLS_ASSIGN_OR_RETURN(sched::ScheduleBounds bounds,
@@ -85,7 +89,7 @@ absl::StatusOr<ScheduleCycleMap> RandomScheduler::Schedule(
             << ", " << bounds.ub(node) << "] into " << cycle;
     bounds.AddConstraint(NodeInCycleConstraint{node, cycle});
     XLS_RETURN_IF_ERROR(
-        ASAPSchedulerWrapper::TightenBounds(bounds, f, pipeline_stages));
+        ASAPSchedulerWrapper::TightenBounds(bounds, pipeline_stages));
   }
   // Every node is either fully constrained or explicitly put into a random
   // cycle.

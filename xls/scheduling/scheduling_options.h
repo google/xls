@@ -394,7 +394,7 @@ class SchedulingOptions {
       SchedulingStrategy strategy = SchedulingStrategy::SDC,
       std::optional<SchedulingStrategy> find_bounds_strategy = std::nullopt)
       : strategy_(strategy),
-        find_bounds_strategy_(find_bounds_strategy.value_or(strategy_)),
+        find_bounds_strategy_(find_bounds_strategy),
         opt_level_(kMaxOptLevel),
         minimize_clock_on_failure_(true),
         recover_after_minimizing_clock_(false),
@@ -426,13 +426,20 @@ class SchedulingOptions {
     return *this;
   }
 
-  // Returns the find_bounds_strategy.
+  // Returns the find_bounds_strategy. If unset, defaults to ASAP, except for
+  // MIN_CUT, whose bounds are stricter than ASAP's (it pins proc state to the
+  // first stage) and so keeps using MIN_CUT for bounds search.
   SchedulingOptions& find_bounds_strategy(SchedulingStrategy strategy) {
     find_bounds_strategy_ = strategy;
     return *this;
   }
   SchedulingStrategy find_bounds_strategy() const {
-    return find_bounds_strategy_;
+    if (find_bounds_strategy_.has_value()) {
+      return *find_bounds_strategy_;
+    }
+    return strategy_ == SchedulingStrategy::MIN_CUT
+               ? SchedulingStrategy::MIN_CUT
+               : SchedulingStrategy::ASAP;
   }
 
   // Sets/gets the target delay model
@@ -808,9 +815,9 @@ class SchedulingOptions {
 
  private:
   SchedulingStrategy strategy_;
-  // Strategy used to find minimum clock-period and WCT bounds. This should
-  // usually be ASAP but can be SDC if needed.
-  SchedulingStrategy find_bounds_strategy_;
+  // Strategy used to find minimum clock-period and WCT bounds. If unset, see
+  // `find_bounds_strategy()` for the strategy-dependent default.
+  std::optional<SchedulingStrategy> find_bounds_strategy_;
   int64_t opt_level_;
   std::optional<int64_t> clock_period_ps_;
   std::optional<std::string> delay_model_;

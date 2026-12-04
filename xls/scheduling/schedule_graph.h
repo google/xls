@@ -114,12 +114,6 @@ class ScheduleGraph {
       const ProcElaboration& elab,
       const absl::flat_hash_set<Node*>& dead_after_synthesis);
 
-  // Add additional constraints to the topo sort of nodes. 'refinements' is an
-  // adjacency list that will be merged with the existing topo sort. This
-  // invalidates any existing references and iterators to nodes().
-  absl::Status RefineTopoSort(
-      absl::flat_hash_map<Node*, std::vector<Node*>> refinements);
-
   std::string_view name() const { return name_; }
 
   // Returns the nodes of the graph in topological sorted order.
@@ -143,6 +137,15 @@ class ScheduleGraph {
 
   bool IsFunctionBaseScoped() const {
     return std::holds_alternative<FunctionBase*>(ir_scope_);
+  }
+
+  // Returns the FunctionBase if this graph is function-base-scoped, or
+  // std::nullopt otherwise.
+  std::optional<FunctionBase*> function_base() const {
+    if (FunctionBase* const* fb = std::get_if<FunctionBase*>(&ir_scope_)) {
+      return *fb;
+    }
+    return std::nullopt;
   }
 
   // Returns the ScheduleNode representing `node`. CHECK fails if `node` is

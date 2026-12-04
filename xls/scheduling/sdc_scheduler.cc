@@ -17,7 +17,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
@@ -27,7 +26,6 @@
 #include <vector>
 
 #include "absl/algorithm/container.h"
-#include "absl/container/btree_set.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
 #include "absl/log/check.h"
@@ -43,11 +41,9 @@
 #include "xls/common/status/ret_check.h"
 #include "xls/common/status/status_macros.h"
 #include "xls/estimators/delay_model/delay_estimator.h"
-#include "xls/ir/channel.h"
 #include "xls/ir/function_base.h"
 #include "xls/ir/node.h"
 #include "xls/ir/nodes.h"
-#include "xls/ir/op.h"
 #include "xls/ir/state_element.h"
 #include "xls/ir/type.h"
 #include "xls/scheduling/schedule_bounds.h"
@@ -66,13 +62,14 @@ namespace math_opt = ::operations_research::math_opt;
 constexpr double kObjectiveScaling = 1024;
 
 // A helper function to compute each node's delay by calling the delay
-// estimator; treats all dead-after-synthesis nodes as having a delay of 0.
+// estimator; treats untimed and dead-after-synthesis nodes as having a delay of
+// 0.
 absl::StatusOr<DelayMap> ComputeNodeDelays(
     const ScheduleGraph& graph, const DelayEstimator& delay_estimator) {
   DelayMap result;
   for (const ScheduleNode& schedule_node : graph.nodes()) {
     Node* node = schedule_node.node;
-    if (schedule_node.is_dead_after_synthesis) {
+    if (IsUntimed(node) || schedule_node.is_dead_after_synthesis) {
       result[node] = 0;
     } else {
       XLS_ASSIGN_OR_RETURN(result[node],
@@ -305,16 +302,8 @@ absl::Status SDCSchedulingModel::AddAllDefUseConstraints() {
           continue;
         }
 
-        bool mutually_exclusive = false;
-        if (read->predicate().has_value() && next->predicate().has_value()) {
-          Node* a = read->predicate().value();
-          Node* b = next->predicate().value();
-          if ((a->op() == Op::kNot && a->operand(0) == b) ||
-              (b->op() == Op::kNot && b->operand(0) == a)) {
-            mutually_exclusive = true;
-          }
-        }
-        if (mutually_exclusive) {
+        if (ArePredicatesSyntacticallyNegated(read->predicate(),
+                                              next->predicate())) {
           continue;
         }
 
@@ -622,46 +611,10 @@ absl::Status SDCSchedulingModel::AddSendThenRecvConstraint(
     return absl::OkStatus();
   }
 
-  for (const ScheduleNode& schedule_node : graph_.nodes()) {
-    Node* recv = schedule_node.node;
-    if (!recv->Is<Receive>()) {
-      continue;
-    }
-
-    // Look for a Send dependency.
-    //
-    // Technically, we probably don't need to trace back through the predicate
-    // operand; the only operation we have today that takes a token and returns
-    // data is a Receive (and technically tuple construction, but that just gets
-    // weird), so we'd end up terminating our search before reaching a Send
-    // anyway. But - just in case we ever add some other operation, we'll trace
-    // up both paths to be sure.
-    std::vector<Node*> stack(recv->operands().begin(), recv->operands().end());
-    absl::flat_hash_set<Node*> seen;
-    while (!stack.empty()) {
-      Node* node = stack.back();
-      stack.pop_back();
-      if (seen.contains(node)) {
-        continue;
-      }
-      seen.insert(node);
-
-      if (node->Is<Send>()) {
-        // Ensure that this send happens before the receive that depends on it.
-        DiffAtLeastConstraint(recv, node, constraint.MinimumLatency(),
-                              "send_then_recv");
-        // We don't need to trace any further back on this line, since any
-        // earlier sends are transitively handled.
-        continue;
-      }
-      if (node->Is<Receive>()) {
-        // No need to trace any further back on this line; this node will also
-        // be the root of a search, and will get a similar appropriate delay.
-        continue;
-      }
-      stack.insert(stack.end(), node->operands().begin(),
-                   node->operands().end());
-    }
+  for (const auto& [send, recv] : CollectSendThenRecvPairs(graph_)) {
+    // Ensure that this send happens before the receive that depends on it.
+    DiffAtLeastConstraint(recv, send, constraint.MinimumLatency(),
+                          "send_then_recv");
   }
   return absl::OkStatus();
 }
@@ -673,77 +626,13 @@ absl::Status SDCSchedulingModel::AddSameChannelConstraint(
     return absl::OkStatus();
   }
 
-  // Collects all operations on each channel in topological order; used to order
-  // arbitrary-static-order channels.
-  absl::flat_hash_map<ChannelRef, std::vector<Node*>> ops_on_channel;
-  // Used for all other channels.
-  absl::flat_hash_map<
-      Node*, absl::flat_hash_map<ChannelRef,
-                                 absl::btree_set<Node*, Node::NodeIdLessThan>>>
-      node_io_dependencies;
-  node_io_dependencies.reserve(graph_.nodes().size());
-  for (const ScheduleNode& schedule_node : graph_.nodes()) {
-    Node* node = schedule_node.node;
-    absl::flat_hash_map<ChannelRef,
-                        absl::btree_set<Node*, Node::NodeIdLessThan>>&
-        io_dependencies = node_io_dependencies[node];
-    for (Node* operand : schedule_node.predecessors) {
-      auto it = node_io_dependencies.find(operand);
-      if (it == node_io_dependencies.end()) {
-        continue;
-      }
-      for (const auto& [channel, nodes] : it->second) {
-        io_dependencies[channel].insert(nodes.begin(), nodes.end());
-      }
-    }
-
-    if (!node->Is<ChannelNode>()) {
-      continue;
-    }
-    XLS_ASSIGN_OR_RETURN(ChannelRef channel,
-                         node->As<ChannelNode>()->GetChannelRef());
-    std::optional<ChannelStrictness> strictness = ChannelRefStrictness(channel);
-
-    if (strictness == ChannelStrictness::kArbitraryStaticOrder) {
-      // Find the most recent operation (of the same type) on this channel.
-      auto it = std::find_if(ops_on_channel[channel].rbegin(),
-                             ops_on_channel[channel].rend(),
-                             [op = node->op()](Node* predecessor) {
-                               return predecessor->op() == op;
-                             });
-      if (it != ops_on_channel[channel].rend()) {
-        DiffAtLeastConstraint(node, *it, constraint.MinimumLatency(),
-                              "same_channel_arbitrary_order");
-      }
-      ops_on_channel[channel].push_back(node);
-    } else {
-      ops_on_channel[channel].push_back(node);
-
-      absl::btree_set<Node*, Node::NodeIdLessThan>& dependencies =
-          io_dependencies[channel];
-      if (dependencies.empty()) {
-        dependencies.insert(schedule_node.node);
-        continue;
-      }
-
-      // This operation has dependencies on other operations on the same
-      // channel. Ensure that this operation is scheduled at least
-      // MinimumLatency cycles after any dependencies of the same type, at which
-      // point we have accounted for the delay with respect to them; further
-      // operations in the chain only need to delay with respect to this node.
-      absl::btree_set<Node*, Node::NodeIdLessThan> new_dependencies;
-      for (Node* dependency : dependencies) {
-        if (dependency->op() == schedule_node.node->op()) {
-          DiffAtLeastConstraint(schedule_node.node, dependency,
-                                constraint.MinimumLatency(),
-                                "same_channel_dependency");
-        } else {
-          new_dependencies.insert(dependency);
-        }
-      }
-      new_dependencies.insert(schedule_node.node);
-      dependencies = std::move(new_dependencies);
-    }
+  XLS_ASSIGN_OR_RETURN(std::vector<SameChannelPair> pairs,
+                       CollectSameChannelPairs(graph_));
+  for (const SameChannelPair& pair : pairs) {
+    DiffAtLeastConstraint(
+        pair.successor, pair.predecessor, constraint.MinimumLatency(),
+        pair.arbitrary_static_order ? "same_channel_arbitrary_order"
+                                    : "same_channel_dependency");
   }
   return absl::OkStatus();
 }
@@ -1119,7 +1008,7 @@ absl::Status SDCSchedulingModel::ExtractError(
     for (const auto& [nodes, node_backedge_var] : node_backedge_slack_) {
       double node_backedge = variable_values.at(node_backedge_var);
       if (node_backedge > 0.001) {
-        if (problems.back() != "full throughput") {
+        if (problems.empty() || problems.back() != "full throughput") {
           problems.push_back("full throughput");
         }
         suggestions.push_back(absl::StrFormat(
