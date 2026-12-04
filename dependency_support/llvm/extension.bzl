@@ -17,8 +17,8 @@
 load("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 
 def _llvm_raw_ext_impl(_ctx):
-    LLVM_COMMIT = "cdf514d84f59742e829dd666208556ff4540dd2f"
-    LLVM_SHA256 = "d75497a431ceb285f418528d3bff7f99ab666bfb6f415189a5fd837996e0213c"
+    LLVM_COMMIT = "96c749c89061d59802cf5f394386ac4e4dab8d29"
+    LLVM_SHA256 = "f6c6e0663f886481bc21fd98e3c68ad28cb34cb25654d79b13eaea4bb2d8ddf6"
 
     http_archive(
         name = "llvm-raw",
