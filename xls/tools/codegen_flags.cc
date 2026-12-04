@@ -311,7 +311,7 @@ SourceAnnotationStrategyFromString(std::string_view s) {
   }
   return absl::InvalidArgumentError(
       absl::StrFormat("Invalid source annotation strategy %s. choices: none, "
-                      "comment, directive",
+                      "comment, attribute, directive",
                       s));
 }
 
