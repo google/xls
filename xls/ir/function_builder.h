@@ -1326,13 +1326,13 @@ class BlockBuilder : public BuilderBase {
 
   // Add a register read operation. The register argument comes from a
   // Block::AddRegister.
-  BValue RegisterRead(Register* reg, const SourceInfo& loc = SourceInfo(),
+  BValue RegisterRead(xls::Register* reg, const SourceInfo& loc = SourceInfo(),
                       std::string_view name = "");
 
   // Add a register write operation. The register argument comes from a
   // Block::AddRegister. If the register being written has a reset value then
   // `reset` must be specified.
-  BValue RegisterWrite(Register* reg, BValue data,
+  BValue RegisterWrite(xls::Register* reg, BValue data,
                        std::optional<BValue> load_enable = std::nullopt,
                        std::optional<BValue> reset = std::nullopt,
                        const SourceInfo& loc = SourceInfo(),

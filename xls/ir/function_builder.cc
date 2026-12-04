@@ -2167,7 +2167,7 @@ BValue BlockBuilder::FloppedOutputPort(std::string_view name, BValue operand,
       loc);
 }
 
-BValue BlockBuilder::RegisterRead(Register* reg, const SourceInfo& loc,
+BValue BlockBuilder::RegisterRead(xls::Register* reg, const SourceInfo& loc,
                                   std::string_view name) {
   if (ErrorPending()) {
     return BValue();
@@ -2178,7 +2178,7 @@ BValue BlockBuilder::RegisterRead(Register* reg, const SourceInfo& loc,
   return AddNode<xls::RegisterRead>(loc, reg, name);
 }
 
-BValue BlockBuilder::RegisterWrite(Register* reg, BValue data,
+BValue BlockBuilder::RegisterWrite(xls::Register* reg, BValue data,
                                    std::optional<BValue> load_enable,
                                    std::optional<BValue> reset,
                                    const SourceInfo& loc,
@@ -2203,14 +2203,14 @@ BValue BlockBuilder::InsertRegister(std::string_view name, BValue data,
   if (ErrorPending()) {
     return BValue();
   }
-  absl::StatusOr<Register*> reg_status = block()->AddRegister(
+  absl::StatusOr<xls::Register*> reg_status = block()->AddRegister(
       name, data.GetType(), /*reset_value=*/std::nullopt, loc);
   if (!reg_status.ok()) {
     return SetError(absl::StrFormat("Cannot add register: %s",
                                     reg_status.status().message()),
                     loc);
   }
-  Register* reg = reg_status.value();
+  xls::Register* reg = reg_status.value();
   RegisterWrite(reg, data, load_enable, /*reset=*/std::nullopt, loc,
                 absl::StrFormat("%s_write", reg->name()));
   return RegisterRead(reg, loc, reg->name());
@@ -2223,14 +2223,14 @@ BValue BlockBuilder::InsertRegister(std::string_view name, BValue data,
   if (ErrorPending()) {
     return BValue();
   }
-  absl::StatusOr<Register*> reg_status =
+  absl::StatusOr<xls::Register*> reg_status =
       block()->AddRegister(name, data.GetType(), std::move(reset_value), loc);
   if (!reg_status.ok()) {
     return SetError(absl::StrFormat("Cannot add register: %s",
                                     reg_status.status().message()),
                     loc);
   }
-  Register* reg = reg_status.value();
+  xls::Register* reg = reg_status.value();
   RegisterWrite(reg, data, load_enable, reset_signal, loc,
                 absl::StrFormat("%s_write", reg->name()));
   return RegisterRead(reg, loc, reg->name());
