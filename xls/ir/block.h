@@ -313,9 +313,9 @@ class Block : public FunctionBase {
 
   // Returns the instantiation inputs/outputs associated with the given
   // instantiation.
-  absl::Span<InstantiationInput* const> GetInstantiationInputs(
+  std::vector<InstantiationInput*> GetInstantiationInputs(
       Instantiation* instantiation) const;
-  absl::Span<InstantiationOutput* const> GetInstantiationOutputs(
+  std::vector<InstantiationOutput*> GetInstantiationOutputs(
       Instantiation* instantiation) const;
 
   // Returns the instantiation input/output node associated with the port of the
