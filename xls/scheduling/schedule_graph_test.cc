@@ -14,6 +14,7 @@
 
 #include "xls/scheduling/schedule_graph.h"
 
+#include <memory>
 #include <variant>
 
 #include "gmock/gmock.h"
@@ -23,11 +24,16 @@
 #include "absl/strings/str_format.h"
 #include "xls/common/status/matchers.h"
 #include "xls/ir/bits.h"
+#include "xls/ir/channel.h"
+#include "xls/ir/channel_ops.h"
+#include "xls/ir/function.h"
 #include "xls/ir/function_builder.h"
 #include "xls/ir/ir_test_base.h"
+#include "xls/ir/nodes.h"
 #include "xls/ir/package.h"
 #include "xls/ir/proc.h"
 #include "xls/ir/proc_elaboration.h"
+#include "xls/ir/source_location.h"
 #include "xls/ir/value.h"
 
 namespace xls {
@@ -202,6 +208,27 @@ TEST_F(ScheduleGraphTest, StateElementWithZeroReadsFails) {
               StatusIs(absl::StatusCode::kInvalidArgument,
                        HasSubstr("State element `unused_state` has no reads. "
                                  "This is not allowed.")));
+}
+
+TEST_F(ScheduleGraphTest, LiteralsAndStructuralOpsAreUntimed) {
+  // The hand-built node does not form valid IR, so use an unverified package.
+  Package p(TestName());
+  XLS_ASSERT_OK_AND_ASSIGN(
+      StreamingChannel * channel,
+      p.CreateStreamingChannel("ch", ChannelOps::kSendReceive,
+                               p.GetBitsType(32)));
+  FunctionBuilder fb(TestName(), &p);
+  BValue x = fb.Param("x", p.GetBitsType(32));
+  BValue literal = fb.Literal(UBits(1, 32));
+  BValue add = fb.Add(x, literal);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(add));
+  NewChannel* new_channel = f->AddNode(std::make_unique<NewChannel>(
+      SourceInfo(), channel->type(), channel, "new_ch", f));
+
+  EXPECT_TRUE(IsUntimed(literal.node()));
+  EXPECT_TRUE(IsUntimed(new_channel));
+  EXPECT_FALSE(IsUntimed(x.node()));
+  EXPECT_FALSE(IsUntimed(add.node()));
 }
 
 }  // namespace
