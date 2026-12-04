@@ -15,6 +15,7 @@
 #include "xls/netlist/netlist_parser.h"
 
 #include <cctype>
+#include <optional>
 #include <string>
 
 #include "absl/log/check.h"
@@ -85,8 +86,10 @@ char Scanner::PeekCharOrDie() const {
   return text_[index_];
 }
 
-char Scanner::PeekChar2OrDie() const {
-  CHECK_GT(text_.size(), index_ + 1);
+std::optional<char> Scanner::PeekChar2() const {
+  if (index_ + 1 >= text_.size()) {
+    return std::nullopt;
+  }
   return text_[index_ + 1];
 }
 
@@ -133,13 +136,15 @@ void Scanner::DropIgnoredChars() {
   while (!AtEofInternal()) {
     switch (PeekCharOrDie()) {
       case '/': {
-        if (PeekChar2OrDie() == '/') {
+        // The '/' may be the last character of the input.
+        std::optional<char> next = PeekChar2();
+        if (next == '/') {
           DropCharOrDie();
           DropCharOrDie();
           drop_to_eol_or_eof();
           continue;
         }
-        if (PeekChar2OrDie() == '*') {
+        if (next == '*') {
           DropCharOrDie();
           DropCharOrDie();
           drop_to_block_comment_end_or_eof();
@@ -148,7 +153,7 @@ void Scanner::DropIgnoredChars() {
         return;
       }
       case '(': {
-        if (PeekChar2OrDie() == '*') {
+        if (PeekChar2() == '*') {
           DropCharOrDie();
           DropCharOrDie();
           drop_to_attr_end_or_eof();
