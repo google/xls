@@ -508,6 +508,45 @@ def run_command(args):
 
 class EvalProcTest(parameterized.TestCase):
 
+  @parameterized_proc_backends
+  def test_same_name_input_and_output(self, backend):
+    ir_file = self.create_tempfile(content=textwrap.dedent("""
+        package same_name
+
+        top proc widen<data: bits[8] in, data: bits[16] out>() {
+          chan_interface data(direction=receive, kind=streaming,
+                              strictness=proven_mutually_exclusive)
+          chan_interface data(direction=send, kind=streaming,
+                              strictness=proven_mutually_exclusive)
+          chan copy(bits[8], id=0, kind=streaming, ops=send_receive)
+          chan_interface copy(direction=receive, kind=streaming,
+                              strictness=proven_mutually_exclusive)
+          chan_interface copy(direction=send, kind=streaming,
+                              strictness=proven_mutually_exclusive)
+          start: token = after_all()
+          read: (token, bits[8]) = receive(start, channel=data)
+          tok: token = tuple_index(read, index=0)
+          value: bits[8] = tuple_index(read, index=1)
+          copied: token = send(tok, value, channel=copy)
+          wide: bits[16] = zero_ext(value, new_bit_count=16)
+          sent: token = send(copied, wide, channel=data)
+        }
+        """))
+    input_file = self.create_tempfile(content="bits[8]:42\n")
+    output_file = self.create_tempfile(content="bits[16]:42\n")
+    run_command(
+        [
+            EVAL_PROC_MAIN_PATH,
+            ir_file.full_path,
+            f"--inputs_for_channels=data={input_file.full_path}",
+            "--expected_outputs_for_channels="
+            f"data={output_file.full_path},copy={input_file.full_path}",
+            "--ticks=-1",
+            "--show_trace",
+        ]
+        + backend
+    )
+
   def test_basic(self):
     input_file = self.create_tempfile(content=textwrap.dedent("""
           bits[64]:42

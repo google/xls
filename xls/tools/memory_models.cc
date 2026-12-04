@@ -30,6 +30,7 @@
 #include "xls/common/status/ret_check.h"
 #include "xls/common/status/status_macros.h"
 #include "xls/interpreter/channel_queue.h"
+#include "xls/ir/channel.h"
 #include "xls/ir/ram_rewrite.pb.h"
 #include "xls/ir/type.h"
 #include "xls/ir/value.h"
@@ -217,19 +218,23 @@ absl::StatusOr<std::unique_ptr<ProcMemoryModel>> CreateAbstractProcMemoryModel(
     if (logical_name == "abstract_read_req") {
       XLS_ASSIGN_OR_RETURN(
           read_request_queue,
-          queue_manager.GetQueueByName(physical_name, ram_rewrite.proc_name()));
+          queue_manager.GetQueueByName(physical_name, ram_rewrite.proc_name(),
+                                       ChannelDirection::kSend));
     } else if (logical_name == "abstract_read_resp") {
       XLS_ASSIGN_OR_RETURN(
           read_response_queue,
-          queue_manager.GetQueueByName(physical_name, ram_rewrite.proc_name()));
+          queue_manager.GetQueueByName(physical_name, ram_rewrite.proc_name(),
+                                       ChannelDirection::kReceive));
     } else if (logical_name == "abstract_write_req") {
       XLS_ASSIGN_OR_RETURN(
           write_request_queue,
-          queue_manager.GetQueueByName(physical_name, ram_rewrite.proc_name()));
+          queue_manager.GetQueueByName(physical_name, ram_rewrite.proc_name(),
+                                       ChannelDirection::kSend));
     } else if (logical_name == "write_completion") {
       XLS_ASSIGN_OR_RETURN(
           write_response_queue,
-          queue_manager.GetQueueByName(physical_name, ram_rewrite.proc_name()));
+          queue_manager.GetQueueByName(physical_name, ram_rewrite.proc_name(),
+                                       ChannelDirection::kReceive));
     } else {
       return absl::UnimplementedError(
           absl::StrFormat("Unsupported logical name in RAM rewrite %s: %s",
@@ -268,18 +273,20 @@ absl::StatusOr<std::unique_ptr<ProcMemoryModel>> CreateAbstractProcMemoryModel(
 
 absl::StatusOr<std::unique_ptr<ProcMemoryModel>> CreateRewrittenProcMemoryModel(
     const RamRewriteProto& ram_rewrite, ChannelQueueManager& queue_manager) {
-  XLS_ASSIGN_OR_RETURN(
-      ChannelQueue * request_queue,
-      queue_manager.GetQueueByName(ram_rewrite.to_name_prefix() + "_req",
-                                   ram_rewrite.proc_name()));
+  XLS_ASSIGN_OR_RETURN(ChannelQueue * request_queue,
+                       queue_manager.GetQueueByName(
+                           ram_rewrite.to_name_prefix() + "_req",
+                           ram_rewrite.proc_name(), ChannelDirection::kSend));
   XLS_ASSIGN_OR_RETURN(
       ChannelQueue * response_queue,
       queue_manager.GetQueueByName(ram_rewrite.to_name_prefix() + "_resp",
-                                   ram_rewrite.proc_name()));
-  XLS_ASSIGN_OR_RETURN(ChannelQueue * write_completion_queue,
-                       queue_manager.GetQueueByName(
-                           ram_rewrite.to_name_prefix() + "_write_completion",
-                           ram_rewrite.proc_name()));
+                                   ram_rewrite.proc_name(),
+                                   ChannelDirection::kReceive));
+  XLS_ASSIGN_OR_RETURN(
+      ChannelQueue * write_completion_queue,
+      queue_manager.GetQueueByName(
+          ram_rewrite.to_name_prefix() + "_write_completion",
+          ram_rewrite.proc_name(), ChannelDirection::kReceive));
 
   if (request_queue == nullptr) {
     return absl::InvalidArgumentError(
