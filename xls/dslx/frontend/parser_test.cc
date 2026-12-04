@@ -2421,6 +2421,36 @@ fn main() -> u32 {
 })");
 }
 
+TEST_F(ParserTest, UseFunctionInvokedWithExplicitParametrics) {
+  RoundTrip(R"(#![feature(use_syntax)]
+
+use foo::{bar, N};
+fn main() -> u32 {
+    bar<N>(1)
+})");
+}
+
+TEST_F(ParserTest, UseModuleParametricStructReferences) {
+  RoundTrip(R"(#![feature(use_syntax)]
+
+use foo;
+fn f() -> foo::S<u32:8>[1] {
+    foo::S<u32:8>[1]:[foo::S<u32:8> { x: u8:1 }]
+}
+fn g() -> u32 {
+    foo::S<u32:8>::X
+})");
+}
+
+TEST_F(ParserTest, UseModuleMemberComparison) {
+  RoundTrip(R"(#![feature(use_syntax)]
+
+use foo;
+fn f(y: u32) -> bool {
+    if foo::X < y { foo::X < foo::Y } else { y > foo::Y }
+})");
+}
+
 TEST_F(ParserTest, UseWithNestedLevels) {
   RoundTrip(R"(#![feature(use_syntax)]
 
@@ -4910,6 +4940,35 @@ const x)";
       StatusIs(absl::StatusCode::kInvalidArgument,
                "ParseError: <no-file>:2:7-2:8 Constant definition is "
                "shadowing an existing definition from <no-file>:1:1-1:10"));
+}
+
+TEST_F(ParserTest, ConstShadowsUse) {
+  constexpr std::string_view kProgram = R"(#![feature(use_syntax)]
+use foo::C;
+const C = u32:5;
+)";
+  EXPECT_THAT(Parse(kProgram),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Constant definition is shadowing an existing "
+                                 "definition")));
+}
+
+TEST_F(ParserTest, MemberShadowsUse) {
+  EXPECT_THAT(Parse(R"(#![feature(use_syntax)]
+use foo::S;
+struct S {}
+)"),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("already contains a member named `S`")));
+}
+
+TEST_F(ParserTest, UseShadowsMember) {
+  EXPECT_THAT(Parse(R"(#![feature(use_syntax)]
+struct S {}
+use foo::S;
+)"),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("already contains a member named `S`")));
 }
 
 TEST_F(ParserTest, ConstParseErrorIncludesContext) {

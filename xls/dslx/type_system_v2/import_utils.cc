@@ -153,6 +153,14 @@ class TypeRefUnwrapper : public AstNodeVisitorWithDefault {
     return absl::OkStatus();
   }
 
+  absl::Status HandleUseTreeEntry(const UseTreeEntry* use_tree_entry) override {
+    if (std::optional<const AstNode*> target =
+            import_data_.ResolveUseImportedTarget(use_tree_entry)) {
+      return (*target)->Accept(this);
+    }
+    return absl::OkStatus();
+  }
+
   absl::Status HandleNameRef(const NameRef* name_ref) override {
     return ToAstNode(name_ref->name_def())->Accept(this);
   }
@@ -250,20 +258,27 @@ GetTypeVariableTypeAnnotationForSubject(const ColonRef* ref,
 absl::StatusOr<absl::optional_ref<ModuleInfo>> GetImportedModuleInfo(
     const ColonRef* colon_ref, const ImportData& import_data) {
   std::optional<ImportSubject> subject = colon_ref->ResolveImportSubject();
-  if (subject.has_value() && std::holds_alternative<Import*>(*subject)) {
+  if (!subject.has_value()) {
+    return std::nullopt;
+  }
+  if (std::holds_alternative<Import*>(*subject)) {
     Import* import = std::get<Import*>(*subject);
     XLS_ASSIGN_OR_RETURN(ModuleInfo * module_info,
                          import_data.Get(ImportTokens(import->subject())));
     return *module_info;
   }
-  return std::nullopt;
+  return import_data.GetUseImportedModuleInfo(
+      std::get<UseTreeEntry*>(*subject));
 }
 
 absl::StatusOr<absl::optional_ref<ModuleInfo>> GetImportedModuleInfo(
     const ColonRef* colon_ref, ImportData& import_data,
     const TypecheckModuleFn& typecheck_imported_module) {
   std::optional<ImportSubject> subject = colon_ref->ResolveImportSubject();
-  if (subject.has_value() && std::holds_alternative<Import*>(*subject)) {
+  if (!subject.has_value()) {
+    return std::nullopt;
+  }
+  if (std::holds_alternative<Import*>(*subject)) {
     Import* import = std::get<Import*>(*subject);
     ImportTokens tokens(import->subject());
     if (!import_data.Contains(tokens)) {
@@ -275,7 +290,8 @@ absl::StatusOr<absl::optional_ref<ModuleInfo>> GetImportedModuleInfo(
     XLS_ASSIGN_OR_RETURN(ModuleInfo * module_info, import_data.Get(tokens));
     return *module_info;
   }
-  return std::nullopt;
+  return import_data.GetUseImportedModuleInfo(
+      std::get<UseTreeEntry*>(*subject));
 }
 
 absl::StatusOr<ModuleMember> GetPublicModuleMember(
