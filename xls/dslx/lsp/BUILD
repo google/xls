@@ -15,6 +15,7 @@
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("@rules_python//python:py_test.bzl", "py_test")
 
 package(
     default_applicable_licenses = ["//:license"],
@@ -155,6 +156,16 @@ cc_binary(
         "@verible//verible/common/lsp:lsp-protocol",
         "@verible//verible/common/lsp:lsp-text-buffer",
         "@verible//verible/common/lsp:message-stream-splitter",
+    ],
+)
+
+py_test(
+    name = "dslx_ls_test",
+    srcs = ["dslx_ls_test.py"],
+    data = [":dslx_ls"],
+    deps = [
+        "//xls/common:runfiles",
+        "//xls/common:test_base",
     ],
 )
 
