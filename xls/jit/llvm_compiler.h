@@ -42,6 +42,8 @@ class OrcJit;
 class LlvmCompiler {
  public:
   static constexpr int64_t kDefaultOptLevel = 3;
+  // LLVM's backend default is independent of the IR optimization level.
+  static constexpr int64_t kDefaultCodegenOptLevel = 2;
   static void InitializeLlvm();
 
   virtual ~LlvmCompiler() = default;
