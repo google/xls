@@ -147,7 +147,7 @@ absl::StatusOr<RDVAdapter> RDVAdapter::CreateReceiveAdapter(
   // return a tuple of (token, data, valid).
   Node* channel_op_value;
 
-  auto recv_tok_iter = node_map.find(receive->operand(0));
+  auto recv_tok_iter = node_map.find(receive->token());
   XLS_RET_CHECK(recv_tok_iter != node_map.end());
   Node* recv_tok = recv_tok_iter->second;
 

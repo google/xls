@@ -870,13 +870,13 @@ absl::StatusOr<Node*> CloneNodesIntoBlockHandler::HandleReceiveNode(
       XLS_ASSIGN_OR_RETURN(
           next_node, block()->MakeNode<Tuple>(
                          receive->loc(),
-                         std::vector<Node*>({node_map_.at(receive->operand(0)),
+                         std::vector<Node*>({node_map_.at(receive->token()),
                                              connection.data})));
     } else {
       XLS_ASSIGN_OR_RETURN(
           next_node, block()->MakeNode<Tuple>(
                          receive->loc(),
-                         std::vector<Node*>({node_map_.at(receive->operand(0)),
+                         std::vector<Node*>({node_map_.at(receive->token()),
                                              connection.data, literal_1})));
     }
 
@@ -920,7 +920,7 @@ absl::StatusOr<Node*> CloneNodesIntoBlockHandler::HandleReceiveNode(
         next_node,
         block()->MakeNode<Tuple>(
             receive->loc(),
-            std::vector<Node*>({node_map_.at(receive->operand(0)), data})));
+            std::vector<Node*>({node_map_.at(receive->token()), data})));
   } else {
     XLS_ASSIGN_OR_RETURN(
         Node * zero_value,
@@ -954,10 +954,10 @@ absl::StatusOr<Node*> CloneNodesIntoBlockHandler::HandleReceiveNode(
       data = select;
     }
     XLS_ASSIGN_OR_RETURN(
-        next_node, block()->MakeNode<Tuple>(
-                       receive->loc(),
-                       std::vector<Node*>(
-                           {node_map_.at(receive->operand(0)), data, valid})));
+        next_node,
+        block()->MakeNode<Tuple>(
+            receive->loc(),
+            std::vector<Node*>({node_map_.at(receive->token()), data, valid})));
   }
 
   // To the rest of the logic, a non-blocking receive is always valid.
