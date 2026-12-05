@@ -167,7 +167,7 @@ bool Array::IsDefinitelyEqualTo(const Node* other) const {
     return false;
   }
 
-  return element_type_ == other->As<Array>()->element_type_;
+  return element_type_->IsEqualTo(other->As<Array>()->element_type_);
 }
 
 ArrayIndex::ArrayIndex(const SourceInfo& loc, Node* arg,
@@ -1369,7 +1369,7 @@ absl::StatusOr<Node*> ArrayUpdate::CloneInNewFunction(
   // TODO(meheff): Choose an appropriate name for the cloned node.
   return new_function->MakeNodeWithName<ArrayUpdate>(
       loc(), new_operands[0], new_operands[1], new_operands.subspan(2),
-      GetNameView());
+      assumed_in_bounds(), GetNameView());
 }
 
 absl::StatusOr<Node*> Trace::CloneInNewFunction(
