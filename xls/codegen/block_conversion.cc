@@ -581,8 +581,8 @@ absl::StatusOr<Node*> AddZeroLatencyBufferToRDVNodes(
   //   skid_valid := skid_valid_load_en ? !skid_valid : skid_valid
   XLS_RETURN_IF_ERROR(
       data_valid_skid_reg_write->ReplaceExistingLoadEnable(skid_valid_load_en));
-  XLS_RETURN_IF_ERROR(
-      data_valid_skid_reg_write->ReplaceOperandNumber(0, from_skid_rdy));
+  XLS_RETURN_IF_ERROR(data_valid_skid_reg_write->ReplaceOperandNumber(
+      RegisterWrite::kDataOperand, from_skid_rdy));
 
   valid_nodes.push_back(to_valid);
 

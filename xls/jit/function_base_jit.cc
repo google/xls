@@ -533,9 +533,11 @@ Type* OutputType(const JitStoredValue& val) {
     return val.state_element()->type();
   }
   Node* node = val.node();
-  if (node->Is<RegisterWrite>() || node->Is<OutputPort>()) {
-    // Operand 0 is the data we write to the register/port
-    return node->operand(0)->GetType();
+  if (node->Is<RegisterWrite>()) {
+    return node->As<RegisterWrite>()->data()->GetType();
+  }
+  if (node->Is<OutputPort>()) {
+    return node->As<OutputPort>()->output_source()->GetType();
   }
   return node->GetType();
 }

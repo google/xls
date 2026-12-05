@@ -1482,8 +1482,8 @@ absl::Status AddZeroLatencyBufferToRDVNodes(Node* from_data, Node* from_valid,
   //     and we are clearing the skid and sending the data to the output
   // this implies that
   //   skid_valid := skid_valid_load_en ? !skid_valid : skid_valid
-  XLS_RETURN_IF_ERROR(
-      data_valid_skid_reg_write->ReplaceOperandNumber(0, from_skid_rdy));
+  XLS_RETURN_IF_ERROR(data_valid_skid_reg_write->ReplaceOperandNumber(
+      RegisterWrite::kDataOperand, from_skid_rdy));
   XLS_RETURN_IF_ERROR(UpdateRegisterLoadEn(
       skid_valid_load_en, data_valid_skid_reg_read->GetRegister(), block));
 

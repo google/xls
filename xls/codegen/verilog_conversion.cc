@@ -692,8 +692,7 @@ class BlockGenerator {
         // load-enable expressions.
         case Op::kRegisterWrite: {
           RegisterWrite* reg_write = node->As<RegisterWrite>();
-          if (IsRepresentable(
-                  reg_write->operand(RegisterWrite::kDataOperand)->GetType())) {
+          if (IsRepresentable(reg_write->data()->GetType())) {
             mb_registers_.at(reg_write->GetRegister()).next =
                 std::get<Expression*>(node_exprs_.at(reg_write->data()));
             if (reg_write->load_enable().has_value()) {
