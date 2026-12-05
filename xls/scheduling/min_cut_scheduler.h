@@ -17,8 +17,11 @@
 
 #include <cstdint>
 #include <optional>
+#include <string>
+#include <utility>
 #include <vector>
 
+#include "absl/container/flat_hash_map.h"
 #include "absl/status/statusor.h"
 #include "xls/estimators/delay_model/delay_estimator.h"
 #include "xls/scheduling/asap_scheduler.h"
@@ -43,8 +46,14 @@ std::vector<std::vector<int64_t>> GetMinCutCycleOrders(int64_t length);
 // period.
 class MinCutScheduler : public ASAPScheduler {
  public:
-  MinCutScheduler(const ScheduleGraph& graph, DelayEstimator& delay_estimator)
-      : ASAPScheduler("MinCutScheduler", graph, delay_estimator) {}
+  MinCutScheduler(
+      const ScheduleGraph& graph, DelayEstimator& delay_estimator,
+      absl::flat_hash_map<std::pair<std::string, std::string>, int64_t>
+          arc_worst_case_throughput = {},
+      std::optional<int64_t> default_arc_worst_case_throughput = std::nullopt)
+      : ASAPScheduler("MinCutScheduler", graph, delay_estimator,
+                      std::move(arc_worst_case_throughput),
+                      default_arc_worst_case_throughput) {}
   ~MinCutScheduler() override = default;
   absl::StatusOr<ScheduleCycleMap> Schedule(
       std::optional<int64_t> pipeline_stages, int64_t clock_period_ps,

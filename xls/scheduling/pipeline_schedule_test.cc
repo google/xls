@@ -2469,6 +2469,45 @@ TEST_P(PipelineScheduleTest,
   EXPECT_EQ(proc->GetInitiationInterval().value(), 3);
 }
 
+TEST_P(PipelineScheduleTest, DeadAfterSynthesisStateReadBeforeWrite) {
+  auto p = CreatePackage();
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_in, p->CreateStreamingChannel("in", ChannelOps::kReceiveOnly,
+                                                 p->GetBitsType(32)));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_out, p->CreateStreamingChannel("out", ChannelOps::kSendOnly,
+                                                  p->GetBitsType(32)));
+  ProcBuilder pb(TestName(), p.get());
+  BValue tkn = pb.Literal(Value::Token());
+  BValue rcv = pb.Receive(ch_in, tkn);
+  BValue rcv_tkn = pb.TupleIndex(rcv, 0);
+  BValue data = pb.TupleIndex(rcv, 1);
+  BValue a = pb.Add(data, pb.Literal(UBits(1, 32)));
+  BValue b = pb.Add(a, pb.Literal(UBits(2, 32)));
+  BValue c = pb.Add(b, pb.Literal(UBits(3, 32)));
+  pb.Send(ch_out, rcv_tkn, c);
+
+  // Dead-after-synthesis state element whose read is predicated on a late live
+  // node while its Next writes a cycle-0 literal.
+  BValue delayed_pred = pb.BitSlice(c, /*start=*/0, /*width=*/1);
+  BStateElement st = pb.StateElement("non_synth", Value(UBits(0, 8)),
+                                     /*non_synthesizable=*/true);
+  BValue sr = pb.StateRead(st, /*predicate=*/delayed_pred);
+  BValue nxt = pb.Next(sr, pb.Literal(UBits(0, 8)));
+  pb.Trace(rcv_tkn, pb.Literal(UBits(1, 1)), {sr}, "val={}");
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+
+  SchedulingOptions options = this->options();
+  options.clock_period_ps(2);
+  options.worst_case_throughput(1);
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      PipelineSchedule schedule,
+      RunPipelineSchedule(proc, TestDelayEstimator(), options));
+  EXPECT_GE(schedule.cycle(sr.node()), 1);
+  EXPECT_EQ(schedule.cycle(nxt.node()), schedule.cycle(sr.node()));
+}
+
 TEST_P(PipelineScheduleErrorTest, ProcWithZeroReadsErrors) {
   Package p(TestName());
   TokenlessProcBuilder pb("the_proc", "tkn", &p);

@@ -66,7 +66,6 @@
 #include "xls/scheduling/min_cut_scheduler.h"
 #include "xls/scheduling/pipeline_schedule.h"
 #include "xls/scheduling/random_scheduler.h"
-#include "xls/scheduling/schedule_bounds.h"
 #include "xls/scheduling/schedule_graph.h"
 #include "xls/scheduling/schedule_util.h"
 #include "xls/scheduling/scheduler.h"
@@ -76,31 +75,6 @@
 namespace xls {
 
 namespace {
-
-// Tighten `bounds` to the ASAP/ALAP bounds for each node. If `schedule_length`
-// is given, then the ALAP bounds are computed with the given length. Otherwise,
-// we use the minimum viable pipeline length, per the ASAP bounds.
-//
-// Both schedules will be feasible if no other scheduling constraints are
-// applied.
-absl::Status TightenBounds(sched::ScheduleBounds& bounds, FunctionBase* f,
-                           std::optional<int64_t> schedule_length) {
-  // If we have a schedule length give everything that upper bound.
-  if (schedule_length.has_value()) {
-    for (Node* node : f->nodes()) {
-      XLS_RETURN_IF_ERROR(
-          bounds.TightenNodeUb(node, schedule_length.value() - 1));
-    }
-  }
-  // If we have a schedule_length (and therefore a small-ish max stage) we can
-  // try to propagate forever since we will hit that schedule length before
-  // long.
-  std::optional<int64_t> propagation_fuel =
-      schedule_length ? std::nullopt : std::make_optional<int64_t>(6);
-  XLS_RETURN_IF_ERROR(bounds.PropagateBounds(propagation_fuel))
-      << "Failed to schedule bounds for " << f->name() << ".";
-  return absl::OkStatus();
-}
 
 // Returns the critical path through the given nodes (ordered topologically),
 // ignoring nodes that will be dead after synthesis.
@@ -681,11 +655,15 @@ absl::StatusOr<PipelineSchedule> RunPipelineScheduleInternal(
     std::unique_ptr<Scheduler> s;
     switch (strategy) {
       case SchedulingStrategy::ASAP: {
-        s = std::make_unique<ASAPScheduler>(graph, io_delay_added);
+        s = std::make_unique<ASAPScheduler>(
+            graph, io_delay_added, options.arc_worst_case_throughput(),
+            options.default_arc_worst_case_throughput());
         break;
       }
       case SchedulingStrategy::MIN_CUT: {
-        s = std::make_unique<MinCutScheduler>(graph, io_delay_added);
+        s = std::make_unique<MinCutScheduler>(
+            graph, io_delay_added, options.arc_worst_case_throughput(),
+            options.default_arc_worst_case_throughput());
         break;
       }
       case SchedulingStrategy::SDC: {
@@ -701,7 +679,9 @@ absl::StatusOr<PipelineSchedule> RunPipelineScheduleInternal(
       case SchedulingStrategy::RANDOM: {
         s = std::make_unique<RandomScheduler>(
             graph, io_delay_added,
-            absl::BitGen(std::seed_seq{options.seed().value_or(0)}));
+            absl::BitGen(std::seed_seq{options.seed().value_or(0)}),
+            options.arc_worst_case_throughput(),
+            options.default_arc_worst_case_throughput());
         break;
       }
     }
