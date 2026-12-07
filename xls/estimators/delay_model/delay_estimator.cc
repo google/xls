@@ -391,6 +391,9 @@ ProtoDelayEstimator::CreateFromProtoData(std::string_view name,
 
 absl::StatusOr<int64_t> ProtoDelayEstimator::GetOpDelayInPs(Op op,
                                                             Node* node) const {
+  if (OpIsStructural(op)) {
+    return 0;
+  }
   auto it = op_models_.find(op);
   if (it == op_models_.end()) {
     return absl::UnimplementedError(

@@ -38,6 +38,7 @@
 #include "xls/ir/function.h"
 #include "xls/ir/node.h"
 #include "xls/ir/nodes.h"
+#include "xls/ir/op.h"
 #include "xls/ir/proc.h"
 #include "xls/ir/proc_elaboration.h"
 #include "xls/ir/state_element.h"
@@ -94,7 +95,9 @@ GetSendReceivePairs(const ProcElaboration& elab) {
 
 }  // namespace
 
-bool IsUntimed(Node* node) { return node->Is<Literal>(); }
+bool IsUntimed(Node* node) {
+  return node->Is<Literal>() || OpIsStructural(node->op());
+}
 
 std::string ScheduleGraph::ToString() const {
   std::vector<std::string> lines;

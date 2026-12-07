@@ -27,9 +27,15 @@
 #include "xls/common/status/matchers.h"
 #include "xls/estimators/estimator_model.pb.h"
 #include "xls/ir/bits.h"
+#include "xls/ir/channel.h"
+#include "xls/ir/channel_ops.h"
+#include "xls/ir/function.h"
 #include "xls/ir/function_builder.h"
 #include "xls/ir/ir_test_base.h"
+#include "xls/ir/nodes.h"
 #include "xls/ir/op.h"
+#include "xls/ir/package.h"
+#include "xls/ir/source_location.h"
 
 namespace xls {
 namespace {
@@ -163,6 +169,40 @@ TEST_F(AreaEstimatorTest, ProtoAreaEstimator) {
               absl_testing::IsOkAndHolds(42.5));
   EXPECT_THAT(estimator->GetOperationAreaInSquareMicrons(neg.node()),
               absl_testing::StatusIs(absl::StatusCode::kUnimplemented));
+}
+
+TEST_F(AreaEstimatorTest, ProtoAreaEstimatorStructuralOpIsFree) {
+  // The model has no entry for kNewChannel.
+  estimator_model::CompiledEstimatorModel model_proto;
+  QCHECK(google::protobuf::TextFormat::ParseFromString(
+      R"pb(
+        metric: AREA_METRIC
+        one_bit_register_area: 1.0
+        op_models {
+          op: "kAdd"
+          estimator { fixed: 10 }
+        }
+      )pb",
+      &model_proto));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<ProtoAreaEstimator> estimator,
+      ProtoAreaEstimator::Create("test_structural", model_proto));
+
+  // The hand-built node does not form valid IR, so use an unverified package.
+  Package p(TestName());
+  XLS_ASSERT_OK_AND_ASSIGN(
+      StreamingChannel * channel,
+      p.CreateStreamingChannel("ch", ChannelOps::kSendReceive,
+                               p.GetBitsType(32)));
+  FunctionBuilder fb(TestName(), &p);
+  fb.Param("x", p.GetBitsType(32));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  NewChannel* new_channel = f->AddNode(std::make_unique<NewChannel>(
+      SourceInfo(), channel->type(), channel, "new_ch", f));
+
+  ASSERT_TRUE(OpIsStructural(new_channel->op()));
+  EXPECT_THAT(estimator->GetOperationAreaInSquareMicrons(new_channel),
+              absl_testing::IsOkAndHolds(0.0));
 }
 
 }  // namespace

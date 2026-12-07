@@ -25,6 +25,12 @@ inline constexpr uint8_t kAssociative = 0b00000010;
 inline constexpr uint8_t kCommutative = 0b00000100;
 inline constexpr uint8_t kBitWise = 0b00001000;
 inline constexpr uint8_t kSideEffecting = 0b00010000;
+// The op only declares IR structure or connectivity (e.g. a channel or one of
+// its endpoints) and emits no logic by itself. Structural ops have zero delay
+// and area and are never placed in a pipeline stage. Every structural op is
+// also side-effecting so that passes never delete or merge it as if it were a
+// pure computation.
+inline constexpr uint8_t kStructural = 0b00100000;
 }  // namespace op_types
 
 // Run a macro for each op type.
@@ -67,7 +73,8 @@ inline constexpr uint8_t kSideEffecting = 0b00010000;
   F(kNand, OP_NAND, "nand", op_types::kBitWise | op_types::kCommutative)       \
   F(kNe, OP_NE, "ne", op_types::kComparison | op_types::kCommutative)          \
   F(kNeg, OP_NEG, "neg", op_types::kStandard)                                  \
-  F(kNewChannel, OP_NEW_CHANNEL, "new_channel", op_types::kSideEffecting)      \
+  F(kNewChannel, OP_NEW_CHANNEL, "new_channel",                                \
+    op_types::kSideEffecting | op_types::kStructural)                          \
   F(kNext, OP_NEXT_VALUE, "next_value", op_types::kSideEffecting)              \
   F(kNor, OP_NOR, "nor", op_types::kBitWise | op_types::kCommutative)          \
   F(kNot, OP_NOT, "not", op_types::kBitWise)                                   \
@@ -81,7 +88,7 @@ inline constexpr uint8_t kSideEffecting = 0b00010000;
   F(kPrioritySel, OP_PRIORITY_SEL, "priority_sel", op_types::kStandard)        \
   F(kReceive, OP_RECEIVE, "receive", op_types::kSideEffecting)                 \
   F(kRecvChannelEnd, OP_RECV_CHANNEL_END, "recv_channel_end",                  \
-    op_types::kSideEffecting)                                                  \
+    op_types::kSideEffecting | op_types::kStructural)                          \
   F(kRegisterRead, OP_REGISTER_READ, "register_read",                          \
     op_types::kSideEffecting)                                                  \
   F(kRegisterWrite, OP_REGISTER_WRITE, "register_write",                       \
@@ -99,7 +106,7 @@ inline constexpr uint8_t kSideEffecting = 0b00010000;
   F(kSel, OP_SEL, "sel", op_types::kStandard)                                  \
   F(kSend, OP_SEND, "send", op_types::kSideEffecting)                          \
   F(kSendChannelEnd, OP_SEND_CHANNEL_END, "send_channel_end",                  \
-    op_types::kSideEffecting)                                                  \
+    op_types::kSideEffecting | op_types::kStructural)                          \
   F(kShll, OP_SHLL, "shll", op_types::kStandard)                               \
   F(kShra, OP_SHRA, "shra", op_types::kStandard)                               \
   F(kShrl, OP_SHRL, "shrl", op_types::kStandard)                               \

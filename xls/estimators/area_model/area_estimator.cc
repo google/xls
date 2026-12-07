@@ -155,6 +155,9 @@ ProtoAreaEstimator::CreateFromProtoData(std::string_view name,
 
 absl::StatusOr<double> ProtoAreaEstimator::GetOpAreaInSquareMicrons(
     Op op, Node* node) const {
+  if (OpIsStructural(op)) {
+    return 0.0;
+  }
   auto it = op_models_.find(op);
   if (it == op_models_.end()) {
     if (op == Op::kInvoke) {

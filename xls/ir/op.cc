@@ -114,6 +114,10 @@ bool OpIsSideEffecting(Op op) {
          op_types::kSideEffecting;
 }
 
+bool OpIsStructural(Op op) {
+  return (GetOpTypes(op) & op_types::kStructural) == op_types::kStructural;
+}
+
 std::ostream& operator<<(std::ostream& os, Op op) {
   os << OpToString(op);
   return os;
