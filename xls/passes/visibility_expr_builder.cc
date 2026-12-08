@@ -26,6 +26,7 @@
 #include "absl/container/btree_set.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
+#include "absl/functional/function_ref.h"
 #include "absl/log/check.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
@@ -608,12 +609,16 @@ absl::StatusOr<Node*> VisibilityBuilder::BuildVisibilityIRExpr(
   return result_expr;
 }
 
-absl::Status VisibilityBuilder::CleanUpUnusedNodes(FunctionBase* fb) {
+absl::Status VisibilityBuilder::CleanUpUnusedNodes(
+    FunctionBase* fb, absl::FunctionRef<bool(Node*)> also_remove) {
+  auto should_remove = [&](Node* n) {
+    return n->IsDead() && (n->id() > prior_existing_id_ || also_remove(n));
+  };
   std::vector<Node*> worklist;
   absl::flat_hash_set<Node*> dead_nodes;
 
   for (Node* n : fb->nodes()) {
-    if (n->id() > prior_existing_id_ && n->IsDead()) {
+    if (should_remove(n)) {
       dead_nodes.insert(n);
       worklist.push_back(n);
     }
@@ -629,7 +634,7 @@ absl::Status VisibilityBuilder::CleanUpUnusedNodes(FunctionBase* fb) {
     XLS_RETURN_IF_ERROR(fb->RemoveNode(n));
 
     for (Node* operand : operands) {
-      if (operand->id() > prior_existing_id_ && operand->IsDead()) {
+      if (should_remove(operand)) {
         if (auto [_, inserted] = dead_nodes.insert(operand); inserted) {
           worklist.push_back(operand);
         }

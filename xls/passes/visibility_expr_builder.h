@@ -22,6 +22,7 @@
 
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
+#include "absl/functional/function_ref.h"
 #include "absl/log/check.h"
 #include "absl/status/statusor.h"
 #include "xls/estimators/area_model/area_estimator.h"
@@ -114,9 +115,14 @@ class VisibilityBuilder : public ExpressionBuilder {
       const absl::flat_hash_set<Node*>& sinks,
       std::optional<int64_t> target_stage = std::nullopt);
 
-  // Cleans up any nodes created by this builder that have no users.
-  // This is useful for removing dead visibility expressions.
-  absl::Status CleanUpUnusedNodes(FunctionBase* fb);
+  // Cleans up any dead nodes created by this builder (or matching
+  // `also_remove`). This is useful for removing dead visibility expressions
+  // and caller-tracked dead nodes in a single pass.
+  absl::Status CleanUpUnusedNodes(FunctionBase* fb) {
+    return CleanUpUnusedNodes(fb, [](Node*) { return false; });
+  }
+  absl::Status CleanUpUnusedNodes(FunctionBase* fb,
+                                  absl::FunctionRef<bool(Node*)> also_remove);
 
  private:
   absl::StatusOr<Node*> MakeParamIfTmpFunc(Node* node, FunctionBase* func) {
