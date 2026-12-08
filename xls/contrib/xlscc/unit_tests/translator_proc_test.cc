@@ -13884,6 +13884,67 @@ TEST_P(TranslatorProcTest, ShortCircuitOrBlockingReadInRightOperand) {
   ProcTest(content, block_spec, inputs, outputs, /*min_ticks=*/4);
 }
 
+TEST_P(TranslatorProcTest,
+       LoopValueProducedBeforeIntraLoopTransitionConsumedAfterLoop) {
+  // Repro for b/592635524: `x` is produced inside the loop before an
+  // intra-loop activation transition (the second `in.read()`) and only consumed
+  // after the loop.
+  const std::string content = R"(
+    #include "/xls_builtin.h"
+
+    template <typename T>
+    using InCh = __xls_channel<T, __xls_channel_dir_In>;
+    template <typename T>
+    using OutCh = __xls_channel<T, __xls_channel_dir_Out>;
+
+    #pragma hls_top
+    void Run(InCh<int>& in, OutCh<int>& out) {
+      int x = 0;
+
+      #pragma hls_pipeline_init_interval 1
+      for (int i = 0; i < 2; ++i) {
+        x = in.read() + 1000;
+        int dummy = in.read();
+        out.write(dummy);
+      }
+
+      out.write(x);
+    })";
+
+  HLSBlock block_spec;
+  {
+    block_spec.set_name("Run");
+
+    HLSChannel* channel_in = block_spec.add_channels();
+    channel_in->set_name("in");
+    channel_in->set_is_input(true);
+    channel_in->set_type(CHANNEL_TYPE_FIFO);
+
+    HLSChannel* channel_out = block_spec.add_channels();
+    channel_out->set_name("out");
+    channel_out->set_is_input(false);
+    channel_out->set_type(CHANNEL_TYPE_FIFO);
+    channel_out->set_depth(0);
+  }
+
+  absl::flat_hash_map<std::string, std::list<xls::Value>> inputs;
+  inputs["in"] = {
+      xls::Value(xls::SBits(5, 32)),  xls::Value(xls::SBits(3, 32)),
+      xls::Value(xls::SBits(4, 32)),  xls::Value(xls::SBits(8, 32)),
+      xls::Value(xls::SBits(9, 32)),  xls::Value(xls::SBits(10, 32)),
+      xls::Value(xls::SBits(12, 32)), xls::Value(xls::SBits(7, 32)),
+  };
+
+  absl::flat_hash_map<std::string, std::list<xls::Value>> outputs;
+  outputs["out"] = {
+      xls::Value(xls::SBits(3, 32)),    xls::Value(xls::SBits(8, 32)),
+      xls::Value(xls::SBits(1004, 32)), xls::Value(xls::SBits(10, 32)),
+      xls::Value(xls::SBits(7, 32)),    xls::Value(xls::SBits(1012, 32)),
+  };
+
+  ProcTest(content, block_spec, inputs, outputs, /*min_ticks=*/2);
+}
+
 }  // namespace
 
 }  // namespace xlscc

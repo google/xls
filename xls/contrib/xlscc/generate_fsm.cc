@@ -57,6 +57,18 @@
 #include "xls/ir/value_utils.h"
 
 namespace xlscc {
+namespace {
+
+// Loops are laid out by virtually unrolling three iterations of each of them.
+// The states of the third iteration only exist to expose feedbacks from the
+// second iteration to itself, and no logic is generated for them.
+bool IsVirtualThirdIterationState(const NewFSMState& state) {
+  return absl::c_any_of(
+      state.jumped_from_slice_indices,
+      [](const JumpInfo& jump_info) { return jump_info.count < 2; });
+}
+
+}  // namespace
 
 NewFSMGenerator::NewFSMGenerator(
     TranslatorTypeInterface& translator_types,
@@ -185,12 +197,7 @@ absl::StatusOr<NewFSMLayout> NewFSMGenerator::LayoutNewFSM(
       LayoutValuesToSaveForNewFSMStates(ret, is_sub_fsm, body_loc));
 
   // Remove unused states
-  std::erase_if(ret.states, [](const NewFSMState& state) {
-    const bool ignore_state = absl::c_any_of(
-        state.jumped_from_slice_indices,
-        [](const JumpInfo& jump_info) { return jump_info.count < 2; });
-    return ignore_state;
-  });
+  std::erase_if(ret.states, IsVirtualThirdIterationState);
 
   XLS_RETURN_IF_ERROR(
       LayoutNewFSMStateElements(ret, func, state_element_for_static, body_loc));
@@ -862,6 +869,133 @@ absl::Status NewFSMGenerator::LayoutValuesToSaveForNewFSMStates(
 
   for (const auto& [value, count] : remaining_input_count_by_value) {
     XLSCC_CHECK_EQ(count, 0, body_loc);
+  }
+
+  // The walk above follows a single path through each loop: the first
+  // iteration, the second iteration, the virtual third iteration, and then
+  // onwards past the loop. However, no logic is generated for the third
+  // iteration's states. In the FSM that is generated, the second iteration's
+  // states are also used for all later iterations, and the loop is exited from
+  // either the first or the second iteration's states.
+  //
+  // This means that a value which is produced inside of a loop, and only used
+  // after it, has so far only been marked to be saved by third iteration
+  // states. If there is an activation transition inside of the loop after the
+  // value is produced, then the value is lost unless it is saved by the states
+  // which can actually precede its use.
+  //
+  // Account for this by also determining which values are used after each
+  // state along the edges between the states for which logic is generated.
+  std::vector<NewFSMState*> generated_states;
+  absl::btree_map<StateId, int64_t> generated_state_index_by_id;
+  for (NewFSMState& state : layout.states) {
+    if (IsVirtualThirdIterationState(state)) {
+      continue;
+    }
+    generated_state_index_by_id[state.GetStateId()] = generated_states.size();
+    generated_states.push_back(&state);
+  }
+
+  struct Successor {
+    int64_t state_index = -1;
+    // The successor is reached by not jumping back to the start of a loop,
+    // which means that it is always reached within the same activation.
+    bool exits_loop = false;
+  };
+
+  std::vector<absl::InlinedVector<Successor, 2>> successors_by_state_index(
+      generated_states.size());
+  for (int64_t i = 0; i < generated_states.size(); ++i) {
+    const NewFSMState& state = *generated_states.at(i);
+    auto found_transition =
+        layout.transition_by_slice_from_index.find(state.slice_index);
+
+    if (found_transition == layout.transition_by_slice_from_index.end() ||
+        found_transition->second.forward()) {
+      // Continues on to the next slice, possibly in the next activation.
+      if (i + 1 < generated_states.size()) {
+        successors_by_state_index.at(i).push_back(
+            Successor{.state_index = i + 1});
+      }
+      continue;
+    }
+
+    const NewFSMActivationTransition& transition = found_transition->second;
+    const JumpId jump_id = {.from_slice_index = transition.from_slice,
+                            .count = 2};
+
+    // Jump taken: The next iteration uses the second iteration's states.
+    StateId jumped_state_id = state.GetStateId();
+    jumped_state_id.slice_index = transition.to_slice;
+    jumped_state_id.from_jump_slice_indices.insert(jump_id);
+
+    // Jump not taken: The loop is exited.
+    StateId exited_state_id = state.GetStateId();
+    exited_state_id.slice_index = transition.from_slice + 1;
+    exited_state_id.from_jump_slice_indices.erase(jump_id);
+
+    auto found_jumped = generated_state_index_by_id.find(jumped_state_id);
+    auto found_exited = generated_state_index_by_id.find(exited_state_id);
+    XLSCC_CHECK(found_jumped != generated_state_index_by_id.end(), body_loc);
+    XLSCC_CHECK(found_exited != generated_state_index_by_id.end(), body_loc);
+    successors_by_state_index.at(i).push_back(
+        Successor{.state_index = found_jumped->second});
+    successors_by_state_index.at(i).push_back(
+        Successor{.state_index = found_exited->second, .exits_loop = true});
+  }
+
+  // The values used by each state, or after it, before being produced again.
+  std::vector<absl::flat_hash_set<const ContinuationValue*>>
+      values_used_from_state(generated_states.size());
+  for (int64_t i = 0; i < generated_states.size(); ++i) {
+    for (const auto& [input_param, continuation_out] :
+         generated_states.at(i)->current_inputs_by_input_param) {
+      values_used_from_state.at(i).insert(continuation_out);
+    }
+  }
+
+  bool changed = true;
+  while (changed) {
+    changed = false;
+    // Uses are propagated backwards, so visit the states in reverse.
+    for (int64_t i = generated_states.size() - 1; i >= 0; --i) {
+      const NewFSMState& state = *generated_states.at(i);
+      std::vector<const ContinuationValue*> values_used_after_state;
+      for (const Successor& successor : successors_by_state_index.at(i)) {
+        for (const ContinuationValue* value :
+             values_used_from_state.at(successor.state_index)) {
+          // Values produced by this state replace those produced before it
+          const bool produced_by_state =
+              layout.output_slice_index_by_value.at(value) == state.slice_index;
+          if (!produced_by_state) {
+            values_used_after_state.push_back(value);
+          }
+        }
+      }
+      for (const ContinuationValue* value : values_used_after_state) {
+        changed = values_used_from_state.at(i).insert(value).second || changed;
+      }
+    }
+  }
+
+  for (int64_t i = 0; i < generated_states.size(); ++i) {
+    NewFSMState& state = *generated_states.at(i);
+    for (const Successor& successor : successors_by_state_index.at(i)) {
+      // The activation transition from this state is the jump back to the
+      // start of the loop. Values which are only used along the path that
+      // exits the loop are produced again before then, so they don't need to
+      // be saved by it.
+      if (successor.exits_loop) {
+        continue;
+      }
+      for (const ContinuationValue* value :
+           values_used_from_state.at(successor.state_index)) {
+        if (value->direct_in || value->literal.has_value()) {
+          continue;
+        }
+        state.values_to_save.insert(value);
+      }
+    }
   }
 
   return absl::OkStatus();
