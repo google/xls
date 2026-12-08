@@ -471,6 +471,173 @@ fn f(a: bits[32][7], i: bits[16], z: bits[32], q: bits[32]) -> bits[32][7] {
               m::ArrayUpdate(m::Param("a"), m::Param("z"), {m::Param("i")}));
 }
 
+TEST_F(ConditionalSpecializationPassTest, ArrayUpdate2DExactWidthOuterIndex) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  Type* u4 = p->GetBitsType(4);
+  Type* arr_type = p->GetArrayType(2, p->GetArrayType(4, u4));
+  BValue a = fb.Param("a", arr_type);
+  BValue i = fb.Param("i", p->GetBitsType(1));
+  BValue j = fb.Param("j", p->GetBitsType(2));
+  BValue val = fb.ZeroExtend(fb.BitSlice(j, /*start=*/1, /*width=*/1), 4);
+  fb.ArrayUpdate(a, val, {i, j});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  solvers::ScopedVerifyEquivalence sve(f);
+  EXPECT_THAT(Run(f), IsOkAndHolds(false));
+}
+
+TEST_F(ConditionalSpecializationPassTest, ArrayUpdate2DLiteralOuterIndex) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  Type* u4 = p->GetBitsType(4);
+  Type* arr_type = p->GetArrayType(2, p->GetArrayType(4, u4));
+  BValue a = fb.Param("a", arr_type);
+  BValue i = fb.Literal(UBits(0, 1));
+  BValue j = fb.Param("j", p->GetBitsType(2));
+  BValue val = fb.ZeroExtend(fb.BitSlice(j, /*start=*/1, /*width=*/1), 4);
+  fb.ArrayUpdate(a, val, {i, j});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  solvers::ScopedVerifyEquivalence sve(f);
+  EXPECT_THAT(Run(f), IsOkAndHolds(false));
+}
+
+TEST_F(ConditionalSpecializationPassTest, ArrayUpdate2DNoBddLiteralOuterIndex) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  Type* u4 = p->GetBitsType(4);
+  Type* arr_type = p->GetArrayType(1, p->GetArrayType(4, u4));
+  BValue a = fb.Param("a", arr_type);
+  BValue i = fb.Literal(UBits(0, 1));
+  BValue j = fb.Param("j", p->GetBitsType(2));
+  BValue val = fb.ZeroExtend(j, 4);
+  fb.ArrayUpdate(a, val, {i, j});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  solvers::ScopedVerifyEquivalence sve(f);
+  EXPECT_THAT(Run(f, /*use_bdd=*/false), IsOkAndHolds(false));
+}
+
+TEST_F(ConditionalSpecializationPassTest,
+       ArrayUpdate2DSpecializeInnerAfterSkippedOuter) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  Type* u4 = p->GetBitsType(4);
+  Type* arr_type = p->GetArrayType(4, p->GetArrayType(3, u4));
+  BValue a = fb.Param("a", arr_type);
+  BValue i = fb.Param("i", p->GetBitsType(2));
+  BValue j = fb.Param("j", u4);
+  BValue q = fb.Param("q", u4);
+  BValue z = fb.Param("z", u4);
+  BValue val = fb.Select(fb.ULt(j, fb.Literal(UBits(3, 4))), {q, z});
+  fb.ArrayUpdate(a, val, {i, j});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  solvers::ScopedVerifyEquivalence sve(f);
+  EXPECT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(),
+              m::ArrayUpdate(m::Param("a"), m::Param("z"),
+                             {m::Param("i"), m::Param("j")}));
+}
+
+TEST_F(ConditionalSpecializationPassTest, ArrayUpdate3DMixedIndices) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  Type* u4 = p->GetBitsType(4);
+  Type* arr_type =
+      p->GetArrayType(2, p->GetArrayType(8, p->GetArrayType(5, u4)));
+  BValue a = fb.Param("a", arr_type);
+  BValue i0 = fb.Literal(UBits(0, 1));
+  BValue i1 = fb.Param("i1", p->GetBitsType(3));
+  BValue i2 = fb.Param("i2", p->GetBitsType(3));
+  BValue q = fb.Param("q", u4);
+  BValue in_bounds_val =
+      fb.ZeroExtend(fb.BitSlice(i2, /*start=*/2, /*width=*/1), 4);
+  BValue val =
+      fb.Select(fb.ULt(i2, fb.Literal(UBits(5, 3))), {q, in_bounds_val});
+  fb.ArrayUpdate(a, val, {i0, i1, i2});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  solvers::ScopedVerifyEquivalence sve(f);
+  EXPECT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(),
+              m::ArrayUpdate(m::Param("a"),
+                             m::ZeroExt(m::BitSlice(m::Param("i2"), /*start=*/2,
+                                                    /*width=*/1)),
+                             {m::Literal(0), m::Param("i1"), m::Param("i2")}));
+}
+
+TEST_F(ConditionalSpecializationPassTest, ArrayUpdateZeroBitOuterIndex) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  Type* u4 = p->GetBitsType(4);
+  Type* arr_type = p->GetArrayType(1, p->GetArrayType(4, u4));
+  BValue a = fb.Param("a", arr_type);
+  BValue i = fb.Param("i", p->GetBitsType(0));
+  BValue j = fb.Param("j", p->GetBitsType(2));
+  BValue val = fb.ZeroExtend(j, 4);
+  fb.ArrayUpdate(a, val, {i, j});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  EXPECT_THAT(Run(f), IsOkAndHolds(false));
+  EXPECT_THAT(f->return_value(),
+              m::ArrayUpdate(m::Param("a"), m::ZeroExt(m::Param("j")),
+                             {m::Param("i"), m::Param("j")}));
+}
+
+TEST_F(ConditionalSpecializationPassTest, ArrayUpdateZeroElementArray) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  Type* u4 = p->GetBitsType(4);
+  BValue a = fb.Param("a", p->GetArrayType(0, u4));
+  BValue i = fb.Param("i", p->GetBitsType(2));
+  BValue v = fb.Param("v", u4);
+  fb.ArrayUpdate(a, v, {i});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  EXPECT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(),
+              m::ArrayUpdate(m::Param("a"), m::Literal(0), {m::Param("i")}));
+  EXPECT_THAT(Run(f), IsOkAndHolds(false));
+}
+
+TEST_F(ConditionalSpecializationPassTest,
+       ArrayUpdateZeroElementArrayZeroBitIndex) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  Type* u4 = p->GetBitsType(4);
+  BValue a = fb.Param("a", p->GetArrayType(0, u4));
+  BValue i = fb.Param("i", p->GetBitsType(0));
+  BValue v = fb.Param("v", u4);
+  fb.ArrayUpdate(a, v, {i});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  EXPECT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(),
+              m::ArrayUpdate(m::Param("a"), m::Literal(0), {m::Param("i")}));
+  EXPECT_THAT(Run(f), IsOkAndHolds(false));
+}
+
+TEST_F(ConditionalSpecializationPassTest, ArrayUpdate2DZeroElementInnerArray) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  Type* u4 = p->GetBitsType(4);
+  Type* arr_type = p->GetArrayType(2, p->GetArrayType(0, u4));
+  BValue a = fb.Param("a", arr_type);
+  BValue i = fb.Literal(UBits(0, 1));
+  BValue j = fb.Param("j", p->GetBitsType(2));
+  BValue v = fb.Param("v", u4);
+  fb.ArrayUpdate(a, v, {i, j});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  EXPECT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(),
+              m::ArrayUpdate(m::Param("a"), m::Literal(0),
+                             {m::Literal(0), m::Param("j")}));
+  EXPECT_THAT(Run(f), IsOkAndHolds(false));
+}
+
 TEST_F(ConditionalSpecializationPassTest, LongSelectChain) {
   // Build a long transformable select chain (first and last select share a
   // selector).

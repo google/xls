@@ -1153,13 +1153,27 @@ absl::StatusOr<bool> ConditionalSpecializationPass::RunOnFunctionBaseInternal(
     if (node->Is<ArrayUpdate>()) {
       ArrayUpdate* update = node->As<ArrayUpdate>();
       ConditionSet edge_set = set;
-      Type* array_type = update->array_to_update()->GetType();
+      Type* next_type = update->array_to_update()->GetType();
       for (Node* index : update->indices()) {
+        XLS_RET_CHECK(next_type->IsArray())
+            << "Expected array type while traversing indices of " << update
+            << "; got " << next_type << " at index " << index;
+        ArrayType* array_type = next_type->AsArrayOrDie();
+        next_type = array_type->element_type();
+
         if (index->Is<Literal>()) {
           continue;
         }
-
-        const int64_t array_size = array_type->AsArrayOrDie()->size();
+        const int64_t array_size = array_type->size();
+        if (array_size == 0) {
+          // Updating a 0-element array is always out of bounds, so the update
+          // value is never used.
+          edge_set.Union(condition_cache.GetImplied(Condition{
+              .node = index,
+              .partial = PartialInformation::Impossible(index->BitCountOrDie()),
+          }));
+          break;
+        }
         if (Bits::MinBitCountUnsigned(array_size) > index->BitCountOrDie()) {
           continue;
         }
@@ -1172,8 +1186,6 @@ absl::StatusOr<bool> ConditionalSpecializationPass::RunOnFunctionBaseInternal(
                 UBits(0, index->BitCountOrDie()),
                 UBits(array_size, index->BitCountOrDie()))})),
         }));
-
-        array_type = array_type->AsArrayOrDie()->element_type();
       }
       condition_map.SetEdgeConditionSet(node, ArrayUpdate::kUpdateValueOperand,
                                         std::move(edge_set));

@@ -292,7 +292,7 @@ class VisibilityAnalysis : public LazyNodeData<NodeVisibility> {
       absl::Span<bool> is_excluded_edge) const;
 
   // Returns an expression for whether `node` is visible through any of its
-  // users and whether the expression saturated the BDD path limit.
+  // users and whether the expression saturated the BDD complexity limit.
   SaturatingVisibility ComputeAnyUsesNode(
       Node* node, absl::Span<const NodeVisibility* const> user_infos) const;
 

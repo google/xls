@@ -42,6 +42,7 @@
 #include "clang/include/clang/AST/Expr.h"
 #include "clang/include/clang/AST/RecursiveASTVisitor.h"
 #include "clang/include/clang/AST/Stmt.h"
+#include "clang/include/clang/AST/StmtCXX.h"
 #include "clang/include/clang/AST/Type.h"
 #include "clang/include/clang/Basic/Diagnostic.h"
 #include "clang/include/clang/Basic/DiagnosticIDs.h"
@@ -644,8 +645,8 @@ struct XlsPipelineInitIntervalAttrInfo : public clang::ParsedAttrInfo {
 
   bool diagAppertainsToStmt(clang::Sema& S, const clang::ParsedAttr& Attr,
                             const clang::Stmt* St) const override {
-    if (!isa<clang::ForStmt>(St) && !isa<clang::WhileStmt>(St) &&
-        !isa<clang::DoStmt>(St)) {
+    if (!isa<clang::ForStmt>(St) && !isa<clang::CXXForRangeStmt>(St) &&
+        !isa<clang::WhileStmt>(St) && !isa<clang::DoStmt>(St)) {
       // This attribute appertains to loop statements only.
       S.Diag(Attr.getLoc(), clang::diag::warn_attribute_wrong_decl_type_str)
           << Attr << Attr.isRegularKeywordAttribute() << "loop statements";
@@ -735,8 +736,8 @@ struct XlsUnrollAttrInfo : public clang::ParsedAttrInfo {
 
   bool diagAppertainsToStmt(clang::Sema& S, const clang::ParsedAttr& Attr,
                             const clang::Stmt* St) const override {
-    if (!isa<clang::ForStmt>(St) && !isa<clang::WhileStmt>(St) &&
-        !isa<clang::DoStmt>(St)) {
+    if (!isa<clang::ForStmt>(St) && !isa<clang::CXXForRangeStmt>(St) &&
+        !isa<clang::WhileStmt>(St) && !isa<clang::DoStmt>(St)) {
       // This attribute appertains to loop statements only.
       S.Diag(Attr.getLoc(), clang::diag::warn_attribute_wrong_decl_type_str)
           << Attr << Attr.isRegularKeywordAttribute() << "loop statements";
@@ -985,8 +986,8 @@ struct XlsAsapAttrInfo : public clang::ParsedAttrInfo {
 
   bool diagAppertainsToStmt(clang::Sema& S, const clang::ParsedAttr& Attr,
                             const clang::Stmt* St) const override {
-    if (!isa<clang::ForStmt>(St) && !isa<clang::WhileStmt>(St) &&
-        !isa<clang::DoStmt>(St)) {
+    if (!isa<clang::ForStmt>(St) && !isa<clang::CXXForRangeStmt>(St) &&
+        !isa<clang::WhileStmt>(St) && !isa<clang::DoStmt>(St)) {
       // This attribute appertains to loop statements only.
       S.Diag(Attr.getLoc(), clang::diag::warn_attribute_wrong_decl_type_str)
           << Attr << Attr.isRegularKeywordAttribute() << "loop statements";

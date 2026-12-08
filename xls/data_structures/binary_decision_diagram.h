@@ -56,23 +56,23 @@ XLS_DEFINE_STRONG_INT_TYPE(BddNodeIndex, internal::BddIdTy);
 // children corresponding to when the variable is true (high) and when it is
 // false (low).
 struct BddNode {
-  BddNode() : variable(0), high(0), low(0), path_count(0) {}
-  BddNode(BddVariable v, BddNodeIndex h, BddNodeIndex l, int32_t p)
-      : variable(v), high(h), low(l), path_count(p) {}
+  BddNode() : variable(0), high(0), low(0), complexity(0) {}
+  BddNode(BddVariable v, BddNodeIndex h, BddNodeIndex l, int32_t c)
+      : variable(v), high(h), low(l), complexity(c) {}
 
   BddVariable variable;
   BddNodeIndex high;
   BddNodeIndex low;
 
-  // Number of paths from this node to the terminal nodes 0 and 1. Used to limit
-  // the growth of the BDD by halting evaluation if the number of paths gets too
-  // large. Saturates at INT32_MAX.
-  int32_t path_count;
+  // Complexity metric for this node (number of paths from this node to the
+  // terminal nodes 0 and 1). Used to limit the growth of the BDD by halting
+  // evaluation if the complexity gets too large. Saturates at INT32_MAX.
+  int32_t complexity;
 };
 
 class BinaryDecisionDiagram {
  public:
-  static constexpr int64_t kDefaultMaxPaths =
+  static constexpr int64_t kDefaultMaxComplexity =
       std::numeric_limits<int32_t>::max() - 1;
 
   static constexpr BddNodeIndex kInfeasible = BddNodeIndex(-1);
@@ -80,7 +80,7 @@ class BinaryDecisionDiagram {
   // Creates an empty BDD. Initialize the BDD contains only the nodes
   // corresponding to zero and one.
   explicit BinaryDecisionDiagram();
-  explicit BinaryDecisionDiagram(int64_t max_paths);
+  explicit BinaryDecisionDiagram(int64_t max_complexity);
 
   // Adds a new variable to the BDD and returns the node corresponding the
   // variable's value.
@@ -158,14 +158,12 @@ class BinaryDecisionDiagram {
   // Returns the number of variables in the graph.
   int64_t variable_count() const { return variable_base_nodes_.size(); }
 
-  // Returns the number of paths in the given expression.
-  int64_t path_count(BddNodeIndex expr) const {
+  // Returns the complexity metric of the given expression.
+  int64_t complexity(BddNodeIndex expr) const {
     if (expr == kInfeasible) {
-      SaturatedResult<int64_t> too_many_paths =
-          SaturatingAdd(max_paths_, static_cast<int64_t>(1));
-      return too_many_paths.result;
+      return SaturatingAdd(max_complexity_, static_cast<int64_t>(1)).result;
     }
-    return GetNode(expr).path_count;
+    return GetNode(expr).complexity;
   }
 
   // Returns the given expression in disjunctive normal form (sum of products).
@@ -393,7 +391,7 @@ class BinaryDecisionDiagram {
   };
   DynamicIteCache ite_cache_;
 
-  int64_t max_paths_;
+  int64_t max_complexity_;
   int64_t prev_nodes_size_ = 2;
 };
 

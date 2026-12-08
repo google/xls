@@ -40,6 +40,7 @@
 #include "xls/ir/ir_matcher.h"
 #include "xls/ir/ir_test_base.h"
 #include "xls/ir/nodes.h"
+#include "xls/ir/op.h"
 #include "xls/ir/package.h"
 #include "xls/ir/value.h"
 #include "xls/passes/optimization_pass.h"
@@ -474,6 +475,117 @@ TEST_P(NarrowingPassTest, ShllUnknownLeadingNarrowValueAndAmount) {
   EXPECT_THAT(f->return_value(),
               m::SignExt(AllOf(m::Shll(m::Type("bits[21]"), m::Type("bits[4]")),
                                m::Type("bits[21]"))));
+}
+
+TEST_P(NarrowingPassTest, ShiftAmountWithLeadingSignBitsNarrowed) {
+  for (Op op : {Op::kShll, Op::kShrl, Op::kShra}) {
+    SCOPED_TRACE(OpToString(op));
+    auto p = CreatePackage();
+    FunctionBuilder fb(TestName(), p.get());
+    BValue in = fb.Param("in", p->GetBitsType(7));
+    // 5-bit value sign-extended to 16 bits. Since 2^(5-1) = 16 >= 7, negative
+    // values still saturate the 7-bit shift when sliced back to 5 bits.
+    BValue amt = fb.SignExtend(fb.Param("amt", p->GetBitsType(5)), 16);
+    fb.AddBinOp(op, in, amt);
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+    ScopedVerifyEquivalence stays_equivalent{f};
+    ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+    EXPECT_EQ(f->return_value()->op(), op);
+    EXPECT_THAT(f->return_value()->operand(0), m::Param("in"));
+    EXPECT_THAT(f->return_value()->operand(1),
+                m::BitSlice(amt.node(), /*start=*/0, /*width=*/5));
+  }
+}
+
+TEST_P(NarrowingPassTest, ShiftAmountWithLeadingSignBitsClampedToSaturation) {
+  // For width 8 (power of two), min saturating signed width is ceil(log2(8))+1
+  // = 4. A 3-bit signed value cannot be narrowed to 3 bits because -1 (0b111 =
+  // 7) < 8 does not saturate, whereas sign_ext(-1, 16) >= 8 does.
+  for (Op op : {Op::kShll, Op::kShrl, Op::kShra}) {
+    SCOPED_TRACE(OpToString(op));
+    auto p = CreatePackage();
+    FunctionBuilder fb(TestName(), p.get());
+    BValue in = fb.Param("in", p->GetBitsType(8));
+    BValue amt = fb.SignExtend(fb.Param("amt", p->GetBitsType(3)), 16);
+    fb.AddBinOp(op, in, amt);
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+    ScopedVerifyEquivalence stays_equivalent{f};
+    ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+    EXPECT_EQ(f->return_value()->op(), op);
+    EXPECT_THAT(f->return_value()->operand(0), m::Param("in"));
+    EXPECT_THAT(f->return_value()->operand(1),
+                m::BitSlice(amt.node(), /*start=*/0, /*width=*/4));
+  }
+
+  // For width 9 (2^k + 1), min saturating signed width is ceil(log2(9))+1 = 5.
+  // A 4-bit signed value cannot be narrowed to 4 bits because -8 (0b1000 = 8)
+  // < 9 does not saturate for logical shifts.
+  for (Op op : {Op::kShll, Op::kShrl, Op::kShra}) {
+    SCOPED_TRACE(OpToString(op));
+    auto p = CreatePackage();
+    FunctionBuilder fb(TestName(), p.get());
+    BValue in = fb.Param("in", p->GetBitsType(9));
+    BValue amt = fb.SignExtend(fb.Param("amt", p->GetBitsType(4)), 16);
+    fb.AddBinOp(op, in, amt);
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+    ScopedVerifyEquivalence stays_equivalent{f};
+    ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+    EXPECT_EQ(f->return_value()->op(), op);
+    EXPECT_THAT(f->return_value()->operand(0), m::Param("in"));
+    EXPECT_THAT(f->return_value()->operand(1),
+                m::BitSlice(amt.node(), /*start=*/0, /*width=*/5));
+  }
+}
+
+TEST_P(NarrowingPassTest,
+       ShiftAmountWithLeadingSignBitsAlreadyAtSaturationWidth) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue in = fb.Param("in", p->GetBitsType(8));
+  BValue amt = fb.SignExtend(fb.Param("amt", p->GetBitsType(2)), 4);
+  fb.Shll(in, amt);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(false));
+  EXPECT_THAT(f->return_value(), m::Shll(m::Param("in"), amt.node()));
+}
+
+TEST_P(NarrowingPassTest, ShiftAmountWithLeadingSignBitsBelowSaturationWidth) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue in = fb.Param("in", p->GetBitsType(8));
+  // Width 3 is below the 4-bit saturation width for 8-bit shifts (-2 = 6 < 8
+  // does not saturate), so narrowing would change shift semantics.
+  BValue amt = fb.SignExtend(fb.Param("amt", p->GetBitsType(2)), 3);
+  fb.Shll(in, amt);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(false));
+  EXPECT_THAT(f->return_value(), m::Shll(m::Param("in"), amt.node()));
+}
+
+TEST_P(NarrowingPassTest, ShiftAmountPrioritySelectWithLeadingSignBits) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue in = fb.Param("in", p->GetBitsType(8));
+  BValue sel = fb.Param("sel", p->GetBitsType(1));
+  BValue signed_arm = fb.SignExtend(fb.Param("a", p->GetBitsType(5)), 16);
+  // 11 leading zeros (11 leading sign bits), vs 12 for signed_arm, so the
+  // select has 11 leading sign bits and narrows to 16 - 11 + 1 = 6 bits.
+  BValue unsigned_arm =
+      fb.Concat({fb.Literal(UBits(0, 11)), fb.Param("b", p->GetBitsType(5))});
+  BValue amt = fb.PrioritySelect(sel, {signed_arm}, unsigned_arm);
+  fb.Shll(in, amt);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  ScopedVerifyEquivalence stays_equivalent{f};
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(),
+              m::Shll(m::Param("in"),
+                      m::BitSlice(amt.node(), /*start=*/0, /*width=*/6)));
 }
 
 TEST_P(NarrowingPassTest, DynamicBitSliceNarrowerThanResult) {

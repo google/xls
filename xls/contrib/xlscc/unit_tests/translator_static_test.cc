@@ -1621,6 +1621,95 @@ TEST_F(TranslatorStaticTest, ConditionalCalleeAndBlockStaticMinimalRepro) {
   ProcTest(content, block_spec, inputs, outputs);
 }
 
+TEST_F(TranslatorStaticTest, StaticInSubroutineFirstCalledInLoopCondition) {
+  const std::string content = R"(
+    bool StepBelowLimit(int limit) {
+      static int counter = 0;
+      ++counter;
+      return counter <= limit;
+    }
+
+    class Block {
+      __xls_channel<int, __xls_channel_dir_In> in;
+      __xls_channel<int, __xls_channel_dir_Out> out;
+
+      #pragma hls_top
+      void foo() {
+        const int limit = in.read();
+        int iterations = 0;
+        #pragma hls_unroll yes
+        while (StepBelowLimit(limit)) {
+          ++iterations;
+          if (iterations == 4) {
+            break;
+          }
+        }
+        out.write(iterations);
+      }
+    };
+  )";
+
+  // Activation 1 (`limit = 2`): checks 1 (<=2), 2 (<=2), 3 (>2) -> 2 iters,
+  // leaving `counter = 3`.
+  // Activation 2 (`limit = 5`): checks 4 (<=5), 5 (<=5), 6 (>5) -> 2 iters,
+  // leaving `counter = 6`.
+  absl::flat_hash_map<std::string, std::list<xls::Value>> inputs;
+  inputs["in"] = {
+      xls::Value(xls::SBits(2, 32)),
+      xls::Value(xls::SBits(5, 32)),
+  };
+
+  absl::flat_hash_map<std::string, std::list<xls::Value>> outputs;
+  outputs["out"] = {
+      xls::Value(xls::SBits(2, 32)),
+      xls::Value(xls::SBits(2, 32)),
+  };
+
+  for (bool generate_new_fsm : {false, true}) {
+    generate_new_fsm_ = generate_new_fsm;
+    ProcTest(content, /*block_spec=*/std::nullopt, inputs, outputs);
+  }
+}
+
+TEST_F(TranslatorStaticTest, OnResetFirstUsedInUnrolledLoopCondition) {
+  const std::string content = R"(
+    #include "/xls_builtin.h"
+
+    class Block {
+      __xls_channel<int, __xls_channel_dir_In> in;
+      __xls_channel<int, __xls_channel_dir_Out> out;
+
+      #pragma hls_top
+      void foo() {
+        const int base = in.read();
+        int count = 0;
+        #pragma hls_unroll yes
+        while (__xlscc_on_reset && count < 2) {
+          ++count;
+        }
+        out.write(base + count * 10);
+      }
+    };
+  )";
+
+  absl::flat_hash_map<std::string, std::list<xls::Value>> inputs;
+  inputs["in"] = {
+      xls::Value(xls::SBits(3, 32)),
+      xls::Value(xls::SBits(4, 32)),
+  };
+
+  absl::flat_hash_map<std::string, std::list<xls::Value>> outputs;
+  outputs["out"] = {
+      xls::Value(xls::SBits(23, 32)),
+      xls::Value(xls::SBits(4, 32)),
+  };
+
+  for (bool generate_new_fsm : {false, true}) {
+    generate_new_fsm_ = generate_new_fsm;
+    ProcTest(content, /*block_spec=*/std::nullopt, inputs, outputs);
+  }
+}
+
 }  // namespace
 
 }  // namespace xlscc

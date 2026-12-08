@@ -1150,7 +1150,49 @@ IntervalSet Shll(const IntervalSet& a, const IntervalSet& b) {
       a, kMonotoneNonSizePreserving, b, kMonotoneNonSizePreserving,
       a.BitCount());
 }
+namespace {
+
+IntervalSet ShrlByConst(const IntervalSet& a, int64_t shift) {
+  CHECK_GE(shift, 0);
+  CHECK(a.IsNormalized());
+  if (shift == 0 || a.IsEmpty()) {
+    return a;
+  }
+  const int64_t bit_count = a.BitCount();
+  if (shift >= bit_count) {
+    return IntervalSet::Precise(Bits(bit_count));
+  }
+  if (a.IsMaximal()) {
+    return IntervalSet::Of(
+        {Interval(Bits(bit_count), bits_ops::ShiftRightLogical(
+                                       Bits::AllOnes(bit_count), shift))});
+  }
+  if (a.IsPrecise()) {
+    return IntervalSet::Precise(
+        bits_ops::ShiftRightLogical(a.Intervals().front().LowerBound(), shift));
+  }
+  IntervalSet result(bit_count);
+  for (const Interval& i : a.Intervals()) {
+    result.AddInterval(
+        Interval(bits_ops::ShiftRightLogical(i.LowerBound(), shift),
+                 bits_ops::ShiftRightLogical(i.UpperBound(), shift)));
+  }
+  result.Normalize();
+  return result;
+}
+
+}  // namespace
+
 IntervalSet Shrl(const IntervalSet& a, const IntervalSet& b) {
+  CHECK(a.IsNormalized());
+  CHECK(b.IsNormalized());
+  if (a.IsEmpty() || b.IsEmpty()) {
+    return IntervalSet(a.BitCount());
+  }
+  if (b.IsPrecise()) {
+    return ShrlByConst(a, bits_ops::UnsignedBitsToSaturatedInt64(
+                              b.Intervals().front().LowerBound()));
+  }
   return PerformBinOp(
       [](const Bits& lhs, const Bits& rhs) -> OverflowResult {
         absl::StatusOr<uint64_t> shift_amount = rhs.ToUint64();
@@ -1288,6 +1330,24 @@ IntervalSet ZeroExtend(const IntervalSet& a, int64_t width) {
       kMonotoneSizePreserving, width);
 }
 IntervalSet Truncate(const IntervalSet& a, int64_t width) {
+  CHECK_GE(width, 0);
+  CHECK(a.IsNormalized());
+  if (a.IsEmpty()) {
+    return IntervalSet(width);
+  }
+  if (width == 0) {
+    return IntervalSet::Maximal(0);
+  }
+  if (width == a.BitCount()) {
+    return a;
+  }
+  if (a.IsMaximal() && width <= a.BitCount()) {
+    return IntervalSet::Maximal(width);
+  }
+  if (a.IsPrecise()) {
+    return IntervalSet::Precise(
+        a.Intervals().front().LowerBound().Slice(0, width));
+  }
   IntervalSet result(width);
   Bits output_space = Bits::AllOnes(width);
   for (const Interval& i : a.Intervals()) {
@@ -1299,13 +1359,13 @@ IntervalSet Truncate(const IntervalSet& a, int64_t width) {
     Bits low = i.LowerBound().Slice(0, width);
     Bits high = i.UpperBound().Slice(0, width);
     // NB Improper intervals are automatically split once we do normalization.
-    result.AddInterval(Interval(low, high));
+    result.AddInterval(Interval(std::move(low), std::move(high)));
   }
   result.Normalize();
   return result;
 }
 IntervalSet BitSlice(const IntervalSet& a, int64_t start, int64_t width) {
-  return Truncate(Shrl(a, IntervalSet::Precise(UBits(start, 64))), width);
+  return Truncate(ShrlByConst(a, start), width);
 }
 
 IntervalSet DynamicBitSlice(const IntervalSet& to_slice,

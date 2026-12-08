@@ -188,7 +188,6 @@ TEST_F(ExtractStageTest, ProcSchedule) {
                              ExtractStage(proc, schedule, stage));
     EXPECT_EQ(stage_fn->name(),
               absl::StrFormat("%s_stage_%d", proc->name(), stage));
-    std::string expected;
     bool found = false;
     switch (stage) {
       case 0:

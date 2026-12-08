@@ -19,7 +19,8 @@ load("@protobuf//bazel:py_proto_library.bzl", "py_proto_library")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
-load("//xls/build_rules:py_oss_defs.bzl", "pytype_strict_contrib_test", "pytype_strict_library")
+load("@rules_python//python:py_library.bzl", "py_library")
+load("@rules_python//python:py_test.bzl", "py_test")
 load("//xls/build_rules:xls_build_defs.bzl", "xls_dslx_library")
 load("//xls/dslx:strip_comments.bzl", "dslx_strip_comments")
 load("//xls/fuzzer:build_defs.bzl", "generate_crasher_regression_tests")
@@ -45,7 +46,7 @@ dslx_strip_comments(
     visibility = ["//xls:xls_internal"],
 )
 
-pytype_strict_library(
+py_library(
     name = "cli_utils",
     srcs = ["cli_utils.py"],
 )
@@ -638,7 +639,7 @@ cc_binary(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "find_failing_input_main_test",
     srcs = ["find_failing_input_main_test.py"],
     data = [
@@ -665,7 +666,7 @@ proto_library(
     srcs = ["sample_summary.proto"],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "run_fuzz_multiprocess_test",
     timeout = "long",
     srcs = ["run_fuzz_multiprocess_test.py"],
@@ -676,7 +677,7 @@ pytype_strict_contrib_test(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "fuzz_coverage_test",
     timeout = "eternal",
     srcs = ["fuzz_coverage_test.py"],

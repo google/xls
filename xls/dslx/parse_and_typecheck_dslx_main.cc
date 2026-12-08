@@ -15,7 +15,6 @@
 #include <cstddef>
 #include <filesystem>
 #include <memory>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -59,8 +58,6 @@ ABSL_FLAG(std::string, enable_warnings, "",
           "default set");
 ABSL_FLAG(bool, warnings_as_errors, true,
           "Whether to fail early, as an error, if warnings are detected");
-ABSL_FLAG(std::optional<bool>, type_inference_v2, std::nullopt,
-          "Whether to use type system v2 when type checking the input.");
 ABSL_FLAG(std::vector<std::string>, configured_values, {},
           "Comma-delimited list of configured_values of the form "
           "'key:value' or 'key@mod_1+...+mod_n:value'.");

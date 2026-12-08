@@ -52,10 +52,10 @@ constexpr bool kDebug = true;
 }  // namespace
 
 BinaryDecisionDiagram::BinaryDecisionDiagram()
-    : BinaryDecisionDiagram(kDefaultMaxPaths) {}
+    : BinaryDecisionDiagram(kDefaultMaxComplexity) {}
 
-BinaryDecisionDiagram::BinaryDecisionDiagram(int64_t max_paths)
-    : free_node_head_(2), nodes_size_(2), max_paths_(max_paths) {
+BinaryDecisionDiagram::BinaryDecisionDiagram(int64_t max_complexity)
+    : free_node_head_(2), nodes_size_(2), max_complexity_(max_complexity) {
   // Leaf node 0.
   nodes_.push_back(BddNode(BddVariable(-1), BddNodeIndex(-1), BddNodeIndex(-1),
                            /*p=*/1));
@@ -85,8 +85,8 @@ BddNodeIndex BinaryDecisionDiagram::CreateNode(BddNode node) {
 BddNodeIndex BinaryDecisionDiagram::CreateVariableBaseNode(BddVariable var) {
   const BddNodeIndex high = one();
   const BddNodeIndex low = zero();
-  const int32_t paths = 2;
-  return CreateNode(BddNode(var, high, low, paths));
+  const int32_t node_complexity = 2;
+  return CreateNode(BddNode(var, high, low, node_complexity));
 }
 
 BddNodeIndex BinaryDecisionDiagram::GetOrCreateNode(BddVariable var,
@@ -110,11 +110,12 @@ BddNodeIndex BinaryDecisionDiagram::GetOrCreateNode(BddVariable var,
     // Compute the number of paths that the new node will have to the
     // terminal nodes 0 and 1. Use int64s to avoid overflowing and saturate
     // at INT32_MAX.
-    int32_t paths =
-        std::min(static_cast<int64_t>(GetNode(low).path_count) +
-                     GetNode(high).path_count,
+    int32_t node_complexity =
+        std::min(static_cast<int64_t>(GetNode(low).complexity) +
+                     GetNode(high).complexity,
                  static_cast<int64_t>(std::numeric_limits<int32_t>::max()));
-    BddNodeIndex node_index = CreateNode(BddNode(var, high, low, paths));
+    BddNodeIndex node_index =
+        CreateNode(BddNode(var, high, low, node_complexity));
     ctor(key, node_index);
   });
   total_node_map_capacity_ += node_map.capacity() - prev_capacity;
@@ -325,7 +326,7 @@ BddNodeIndex BinaryDecisionDiagram::IfThenElse(BddNodeIndex cond,
   }
 
   if (true_cofactor == false_cofactor) {
-    if (path_count(true_cofactor) > max_paths_) {
+    if (complexity(true_cofactor) > max_complexity_) {
       ite_cache_.Insert(cond, if_true, if_false, kInfeasible);
       return kInfeasible;
     }
@@ -334,9 +335,10 @@ BddNodeIndex BinaryDecisionDiagram::IfThenElse(BddNodeIndex cond,
     return true_cofactor;
   }
 
-  SaturatedResult<int64_t> total_path_count =
-      SaturatingAdd(path_count(true_cofactor), path_count(false_cofactor));
-  if (total_path_count.did_overflow || total_path_count.result > max_paths_) {
+  SaturatedResult<int64_t> total_complexity =
+      SaturatingAdd(complexity(true_cofactor), complexity(false_cofactor));
+  if (total_complexity.did_overflow ||
+      total_complexity.result > max_complexity_) {
     ite_cache_.Insert(cond, if_true, if_false, kInfeasible);
     return kInfeasible;
   }

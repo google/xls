@@ -101,7 +101,7 @@ TEST_F(PairwiseVisibilityAnalysisTest, BddVariablesAnalysisQueriesAndClears) {
   EXPECT_THAT(analysis.Variables(expr), ElementsAre(var0, var2));
 }
 
-TEST_F(PairwiseVisibilityAnalysisTest, PairwiseVisibilityReducesPathSize) {
+TEST_F(PairwiseVisibilityAnalysisTest, PairwiseVisibilityReducesComplexity) {
   std::unique_ptr<Package> p = CreatePackage();
   FunctionBuilder fb(TestName(), p.get());
 
@@ -138,9 +138,9 @@ TEST_F(PairwiseVisibilityAnalysisTest, PairwiseVisibilityReducesPathSize) {
   auto [pair_vis1, pair_vis2] =
       vis->pairwise_vis->PairwiseVisibility(node1, node2);
 
-  // Verify that pairwise visibility strictly reduces path size.
-  EXPECT_LT(vis->bdd().path_count(pair_vis1), vis->bdd().path_count(gen_vis1));
-  EXPECT_LT(vis->bdd().path_count(pair_vis2), vis->bdd().path_count(gen_vis2));
+  // Verify that pairwise visibility strictly reduces complexity.
+  EXPECT_LT(vis->bdd().complexity(pair_vis1), vis->bdd().complexity(gen_vis1));
+  EXPECT_LT(vis->bdd().complexity(pair_vis2), vis->bdd().complexity(gen_vis2));
 
   // Verify that pairwise visibility expressions still prove mutual exclusivity.
   EXPECT_TRUE(vis->pairwise_vis->IsMutuallyExclusive(node1, node2));

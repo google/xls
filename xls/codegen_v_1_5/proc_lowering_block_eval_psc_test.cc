@@ -644,7 +644,6 @@ TEST_F(ProcLoweringBlockEvalTest, StitchBlockWithFfi) {
     pb0.Send(ch1, pb0.TupleIndex(rcv0, 0), invocation);
     XLS_ASSERT_OK_AND_ASSIGN(proc0, pb0.Build());
   }
-  std::string proc0_name = proc0->name();
 
   Proc* proc1;
   {
@@ -687,7 +686,7 @@ TEST_F(ProcLoweringBlockEvalTest, DISABLED_StitchBlockWithIdleOutput) {
   BValue rcv1 = pb1.Receive(ch1, pb1.AfterAll({}));
   pb1.Send(ch2, pb1.TupleIndex(rcv1, 0), pb1.TupleIndex(rcv1, 1));
   XLS_ASSERT_OK_AND_ASSIGN(Proc * proc1, pb1.Build());
-  std::string proc1_name = proc1->name();
+  [[maybe_unused]] std::string proc1_name = proc1->name();
 
   EXPECT_THAT(
       RunPasses(

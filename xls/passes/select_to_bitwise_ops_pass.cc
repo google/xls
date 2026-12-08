@@ -25,12 +25,12 @@
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/str_format.h"
-#include "absl/types/span.h"
 #include "xls/common/status/status_macros.h"
 #include "xls/ir/bits.h"
 #include "xls/ir/bits_ops.h"
 #include "xls/ir/function_base.h"
 #include "xls/ir/node.h"
+#include "xls/ir/node_util.h"
 #include "xls/ir/nodes.h"
 #include "xls/ir/op.h"
 #include "xls/ir/value.h"
@@ -190,20 +190,6 @@ std::optional<Bits> TryFoldXorDelta(
   return result;
 }
 
-// Returns the (on_false, on_true) arm pair of a single-bit binary mux: either
-// two explicit cases, or one explicit case plus a default value. Returns
-// std::nullopt for any other select shape.
-std::optional<std::pair<Node*, Node*>> GetBinaryMuxArms(Select* sel) {
-  absl::Span<Node* const> cases = sel->cases();
-  if (cases.size() == 2 && !sel->default_value().has_value()) {
-    return std::make_pair(cases[0], cases[1]);
-  }
-  if (cases.size() == 1 && sel->default_value().has_value()) {
-    return std::make_pair(cases[0], *sel->default_value());
-  }
-  return std::nullopt;
-}
-
 // A binary select arm that literally is `xor(other_arm, c)`.
 struct XorCasePattern {
   Node* base;                // The non-xor arm.
@@ -244,22 +230,19 @@ std::optional<XorCasePattern> MatchXorCase(Node* xor_arm, Node* other_arm,
 //
 absl::StatusOr<bool> MaybeConvertSelectToBitwiseOps(
     Node* node, const QueryEngine& query_engine) {
-  // Defensive: this helper is currently only called on bits-typed selects, but
-  // the guards keep it safe to reuse elsewhere.
-  if (!node->Is<Select>() || !node->GetType()->IsBits()) {
-    return false;
-  }
-  Select* sel = node->As<Select>();
-  if (sel->selector()->BitCountOrDie() != 1) {
+  if (!node->GetType()->IsBits()) {
     return false;
   }
 
-  // Determine the two arms of the binary mux.
-  std::optional<std::pair<Node*, Node*>> mux_arms = GetBinaryMuxArms(sel);
-  if (!mux_arms.has_value()) {
+  // Determine the selector and two arms of the binary mux.
+  XLS_ASSIGN_OR_RETURN(std::optional<BinarySelectView> mux,
+                       MatchBinarySelectLike(node));
+  if (!mux.has_value()) {
     return false;
   }
-  auto [on_false, on_true] = *mux_arms;
+  Node* selector = mux->selector;
+  Node* on_false = mux->on_false;
+  Node* on_true = mux->on_true;
 
   // Find a pair (base, c) such that one arm is `xor(base, c)` and the other
   // arm is `base`. `xor_arm_is_case_one` records whether the xor arm is
@@ -311,10 +294,10 @@ absl::StatusOr<bool> MaybeConvertSelectToBitwiseOps(
 
   // The mask condition is the selector itself when the xor arm is selected on
   // p == 1, and its complement when the xor arm is the on-false case.
-  Node* condition = sel->selector();
+  Node* condition = selector;
   if (!xor_arm_is_case_one) {
-    XLS_ASSIGN_OR_RETURN(
-        condition, f->MakeNode<UnOp>(node->loc(), sel->selector(), Op::kNot));
+    XLS_ASSIGN_OR_RETURN(condition,
+                         f->MakeNode<UnOp>(node->loc(), selector, Op::kNot));
   }
 
   Node* mask = condition;

@@ -384,39 +384,35 @@ absl::StatusOr<bool> StrengthReduceNode(Node* node,
     return true;
   }
 
-  // Detects whether an operation is a select that effectively acts like a sign
-  // extension (or a invert-then-sign-extension); i.e. if the selector is one
-  // yields all ones when the selector is 1 and all zeros when the selector is
-  // 0.
-  auto is_signext_mux = [&](bool* invert_selector) {
-    bool ok = node->op() == Op::kSel && node->GetType()->IsBits() &&
-              node->operand(0)->BitCountOrDie() == 1;
-    if (!ok) {
-      return false;
+  // Detects whether an operation is a 1-bit-selector select or priority select
+  // that effectively acts like a sign extension (or an
+  // invert-then-sign-extend), i.e. yields all ones when the selector is 1 and
+  // all zeros when 0 (or vice versa).
+  if (node->GetType()->IsBits() && node->BitCountOrDie() > 0) {
+    XLS_ASSIGN_OR_RETURN(std::optional<BinarySelectView> mux,
+                         MatchBinarySelectLike(node));
+    if (mux.has_value()) {
+      std::optional<bool> invert_selector;
+      if (query_engine.IsAllOnes(mux->on_true) &&
+          query_engine.IsAllZeros(mux->on_false)) {
+        invert_selector = false;
+      } else if (query_engine.IsAllOnes(mux->on_false) &&
+                 query_engine.IsAllZeros(mux->on_true)) {
+        invert_selector = true;
+      }
+      if (invert_selector.has_value()) {
+        Node* selector = mux->selector;
+        if (*invert_selector) {
+          XLS_ASSIGN_OR_RETURN(selector, node->function_base()->MakeNode<UnOp>(
+                                             node->loc(), selector, Op::kNot));
+        }
+        XLS_RETURN_IF_ERROR(
+            node->ReplaceUsesWithNew<ExtendOp>(selector, node->BitCountOrDie(),
+                                               Op::kSignExt)
+                .status());
+        return true;
+      }
     }
-    if (query_engine.IsAllOnes(node->operand(2)) &&
-        query_engine.IsAllZeros(node->operand(1))) {
-      *invert_selector = false;
-      return true;
-    }
-    if (query_engine.IsAllOnes(node->operand(1)) &&
-        query_engine.IsAllZeros(node->operand(2))) {
-      *invert_selector = true;
-      return true;
-    }
-    return false;
-  };
-  bool invert_selector;
-  if (is_signext_mux(&invert_selector)) {
-    Node* selector = node->operand(0);
-    if (invert_selector) {
-      XLS_ASSIGN_OR_RETURN(selector, node->function_base()->MakeNode<UnOp>(
-                                         node->loc(), selector, Op::kNot));
-    }
-    XLS_RETURN_IF_ERROR(node->ReplaceUsesWithNew<ExtendOp>(
-                                selector, node->BitCountOrDie(), Op::kSignExt)
-                            .status());
-    return true;
   }
 
   // If we know the MSb of the operand is zero, strength reduce from signext to

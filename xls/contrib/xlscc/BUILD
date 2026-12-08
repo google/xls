@@ -23,7 +23,7 @@ load("@protobuf//bazel:proto_library.bzl", "proto_library")
 load("@protobuf//bazel:py_proto_library.bzl", "py_proto_library")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
-load("//xls/build_rules:py_oss_defs.bzl", "pytype_strict_binary")
+load("@rules_python//python:py_binary.bzl", "py_binary")
 
 package(
     default_applicable_licenses = ["//:license"],
@@ -84,7 +84,7 @@ build_test(
     ],
 )
 
-pytype_strict_binary(
+py_binary(
     name = "get_top_func_from_proto",
     srcs = ["get_top_func_from_proto.py"],
     visibility = ["//xls:xls_users"],
@@ -433,7 +433,7 @@ cc_binary(
     ],
 )
 
-pytype_strict_binary(
+py_binary(
     name = "instrument_ir",
     srcs = ["instrument_ir.py"],
     data = [

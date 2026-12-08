@@ -22,7 +22,9 @@ load("@protobuf//bazel:py_proto_library.bzl", "py_proto_library")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
-load("//xls/build_rules:py_oss_defs.bzl", "pytype_strict_binary", "pytype_strict_contrib_test", "pytype_strict_library")
+load("@rules_python//python:py_binary.bzl", "py_binary")
+load("@rules_python//python:py_library.bzl", "py_library")
+load("@rules_python//python:py_test.bzl", "py_test")
 load(
     "//xls/build_rules:xls_build_defs.bzl",
     "cc_xls_ir_wrapper",
@@ -195,7 +197,7 @@ cc_binary(
     ],
 )
 
-pytype_strict_binary(
+py_binary(
     name = "aot_basic_function_entrypoint_main",
     srcs = ["aot_basic_function_entrypoint_main.py"],
     data = [
@@ -375,7 +377,7 @@ cc_library(
     ],
 )
 
-pytype_strict_library(
+py_library(
     name = "jit_wrapper_generator",
     srcs = ["jit_wrapper_generator.py"],
     deps = [
@@ -388,7 +390,7 @@ pytype_strict_library(
     ],
 )
 
-pytype_strict_binary(
+py_binary(
     name = "jit_wrapper_generator_main",
     srcs = ["jit_wrapper_generator_main.py"],
     data = [
@@ -413,7 +415,7 @@ pytype_strict_binary(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "jit_wrapper_generator_test",
     srcs = ["jit_wrapper_generator_test.py"],
     data = [":fuzztest_cc.tmpl"],
@@ -820,6 +822,8 @@ cc_test(
     deps = [
         ":aot_entrypoint_cc_proto",
         ":jit_runtime",
+        ":llvm_type_converter",
+        ":type_layout",
         "//xls/common:bits_util",
         "//xls/common:math_util",
         "//xls/common:xls_gunit_main",
@@ -832,6 +836,7 @@ cc_test(
         "@abseil-cpp//absl/status:status_matchers",
         "@abseil-cpp//absl/types:span",
         "@googletest//:gtest",
+        "@llvm-project//llvm:Support",
         "@llvm-project//llvm:ir_headers",
     ],
 )
@@ -1157,41 +1162,41 @@ cc_library(
     ],
 )
 
-cc_binary(
-    name = "value_to_native_layout_benchmark",
-    testonly = True,
-    srcs = ["value_to_native_layout_benchmark.cc"],
+cc_test(
+    name = "value_to_native_layout_benchmark_test",
+    srcs = ["value_to_native_layout_benchmark_test.cc"],
+    tags = ["xls_benchmark"],
     deps = [
         ":llvm_type_converter",
         ":orc_jit",
         ":type_layout",
-        "//xls/common:benchmark_support",
-        "//xls/common:init_xls",
+        "//xls/common:xls_gunit_main",
         "//xls/interpreter:random_value",
         "//xls/ir",
         "//xls/ir:ir_parser",
         "//xls/ir:type",
         "//xls/ir:value",
         "@google_benchmark//:benchmark",
+        "@googletest//:gtest",
     ],
 )
 
-cc_binary(
-    name = "jit_channel_queue_benchmark",
-    testonly = True,
-    srcs = ["jit_channel_queue_benchmark.cc"],
+cc_test(
+    name = "jit_channel_queue_benchmark_test",
+    srcs = ["jit_channel_queue_benchmark_test.cc"],
+    tags = ["xls_benchmark"],
     deps = [
         ":jit_channel_queue",
         ":jit_runtime",
         ":orc_jit",
-        "//xls/common:benchmark_support",
-        "//xls/common:init_xls",
+        "//xls/common:xls_gunit_main",
         "//xls/ir",
         "//xls/ir:channel",
         "//xls/ir:channel_ops",
         "//xls/ir:proc_elaboration",
         "@abseil-cpp//absl/log:check",
         "@google_benchmark//:benchmark",
+        "@googletest//:gtest",
     ],
 )
 
@@ -1279,14 +1284,6 @@ cc_test(
         "@abseil-cpp//absl/log:check",
         "@abseil-cpp//absl/types:span",
         "@googletest//:gtest",
-    ],
-)
-
-build_test(
-    name = "metadata_proto_libraries_build",
-    targets = [
-        ":jit_channel_queue_benchmark",
-        ":value_to_native_layout_benchmark",
     ],
 )
 
@@ -1633,7 +1630,7 @@ cc_binary(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "type_layout_main_test",
     srcs = ["type_layout_main_test.py"],
     data = [":type_layout_main"],
@@ -1644,7 +1641,7 @@ pytype_strict_contrib_test(
     ],
 )
 
-pytype_strict_binary(
+py_binary(
     name = "aot_main_wrapper_main",
     srcs = ["aot_main_wrapper_main.py"],
     data = [

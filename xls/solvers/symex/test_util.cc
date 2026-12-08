@@ -41,7 +41,6 @@ namespace xls::solvers::symex {
 
 bool AreMutuallyExclusive(Z3_context ctx, Z3_ast cond1, Z3_ast cond2) {
   Z3_solver solver = solvers::z3::CreateSolver(ctx, /*num_threads=*/1);
-  Z3_solver_inc_ref(ctx, solver);
   absl::Cleanup solver_cleanup = [&] { Z3_solver_dec_ref(ctx, solver); };
   Z3_solver_assert(ctx, solver, cond1);
   Z3_solver_assert(ctx, solver, cond2);
@@ -62,7 +61,6 @@ bool IsExhaustiveCoverage(Z3_context ctx,
   Z3_ast not_combined = Z3_mk_not(ctx, combined);
 
   Z3_solver solver = solvers::z3::CreateSolver(ctx, /*num_threads=*/1);
-  Z3_solver_inc_ref(ctx, solver);
   absl::Cleanup solver_cleanup = [&] { Z3_solver_dec_ref(ctx, solver); };
   Z3_solver_assert(ctx, solver, not_combined);
   return Z3_solver_check(ctx, solver) == Z3_L_FALSE;
@@ -113,7 +111,6 @@ bool CheckSmtEncodingEquivalence(Z3_context ctx, Function* fn,
   Z3_ast neq_ast = Z3_mk_not(ctx, eq);
 
   Z3_solver solver = solvers::z3::CreateSolver(ctx, /*num_threads=*/1);
-  Z3_solver_inc_ref(ctx, solver);
   absl::Cleanup solver_cleanup = [&] { Z3_solver_dec_ref(ctx, solver); };
   Z3_solver_assert(ctx, solver, neq_ast);
   return Z3_solver_check(ctx, solver) == Z3_L_FALSE;

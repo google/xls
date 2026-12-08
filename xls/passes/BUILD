@@ -20,7 +20,7 @@ load("@protobuf//bazel:py_proto_library.bzl", "py_proto_library")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
-load("//xls/build_rules:py_oss_defs.bzl", "pytype_strict_binary")
+load("@rules_python//python:py_binary.bzl", "py_binary")
 load(
     "//xls/build_rules:xls_pass_rules.bzl",
     "xls_default_pass_registry",
@@ -971,6 +971,7 @@ cc_test(
         "//xls/tools:opt_flags_cc_proto",
         "//xls/tools:opt_flags_handler_registry",
         "@abseil-cpp//absl/flags:flag",
+        "@abseil-cpp//absl/flags:parse",
         "@abseil-cpp//absl/flags:reflection",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:status_matchers",
@@ -1115,6 +1116,7 @@ xls_pass(
         "//xls/ir",
         "//xls/ir:bits",
         "//xls/ir:bits_ops",
+        "//xls/ir:node_util",
         "//xls/ir:op",
         "//xls/ir:value",
         "@abseil-cpp//absl/container:flat_hash_map",
@@ -1123,7 +1125,6 @@ xls_pass(
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/strings:str_format",
-        "@abseil-cpp//absl/types:span",
     ],
 )
 
@@ -1350,6 +1351,7 @@ cc_test(
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:status_matchers",
         "@abseil-cpp//absl/status:statusor",
+        "@abseil-cpp//absl/strings",
         "@abseil-cpp//absl/types:span",
         "@googletest//:gtest",
     ],
@@ -1764,6 +1766,7 @@ cc_library(
 cc_test(
     name = "node_dependency_analysis_test",
     srcs = ["node_dependency_analysis_test.cc"],
+    tags = ["xls_benchmark"],
     deps = [
         ":node_dependency_analysis",
         "//xls/common:xls_gunit_main",
@@ -2168,6 +2171,7 @@ cc_library(
 cc_test(
     name = "lazy_ternary_query_engine_test",
     srcs = ["lazy_ternary_query_engine_test.cc"],
+    tags = ["xls_benchmark"],
     deps = [
         ":lazy_ternary_query_engine",
         ":query_engine",
@@ -2242,6 +2246,9 @@ cc_library(
     ],
 )
 
+# Intentionally omits the "xls_benchmark" continuous sweep tag: registers
+# 13,288 transfer-function microbenchmarks intended for targeted manual
+# --benchmark_filter=... profiling.
 cc_test(
     name = "partial_info_query_engine_test",
     srcs = ["partial_info_query_engine_test.cc"],
@@ -2311,7 +2318,6 @@ cc_library(
         "//xls/ir:value",
         "//xls/ir:value_utils",
         "@abseil-cpp//absl/algorithm:container",
-        "@abseil-cpp//absl/base",
         "@abseil-cpp//absl/container:btree",
         "@abseil-cpp//absl/container:flat_hash_map",
         "@abseil-cpp//absl/container:flat_hash_set",
@@ -2330,9 +2336,11 @@ cc_test(
     srcs = ["bdd_query_engine_test.cc"],
     deps = [
         ":bdd_query_engine",
+        ":predicate_state",
         ":query_engine",
         "//xls/common:xls_gunit_main",
         "//xls/common/status:matchers",
+        "//xls/data_structures:leaf_type_tree",
         "//xls/ir",
         "//xls/ir:bits",
         "//xls/ir:format_preference",
@@ -2342,6 +2350,7 @@ cc_test(
         "//xls/ir:ir_matcher",
         "//xls/ir:ir_test_base",
         "//xls/ir:op",
+        "//xls/ir:ternary",
         "//xls/solvers",
         "//xls/solvers:prover_matchers",
         "//xls/solvers:solver",
@@ -2460,6 +2469,7 @@ cc_library(
         "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/strings:str_format",
         "@abseil-cpp//absl/synchronization",
+        "@abseil-cpp//absl/types:span",
     ],
 )
 
@@ -3551,6 +3561,7 @@ cc_test(
 cc_test(
     name = "ternary_query_engine_test",
     srcs = ["ternary_query_engine_test.cc"],
+    tags = ["xls_benchmark"],
     deps = [
         ":ternary_query_engine",
         ":ternary_query_engine_test_common",
@@ -3704,6 +3715,7 @@ cc_test(
 cc_test(
     name = "predicate_dominator_analysis_test",
     srcs = ["predicate_dominator_analysis_test.cc"],
+    tags = ["xls_benchmark"],
     deps = [
         ":optimization_pass",
         ":predicate_dominator_analysis",
@@ -3898,6 +3910,7 @@ cc_test(
         "//xls/ir:function_builder",
         "//xls/ir:ir_matcher",
         "//xls/ir:ir_test_base",
+        "//xls/ir:op",
         "//xls/ir:value",
         "//xls/solvers:ir_equivalence_testutils",
         "@abseil-cpp//absl/base:log_severity",
@@ -4551,6 +4564,7 @@ cc_test(
 cc_test(
     name = "minimal_feedback_arcs_test",
     srcs = ["minimal_feedback_arcs_test.cc"],
+    tags = ["xls_benchmark"],
     deps = [
         ":minimal_feedback_arcs",
         "//xls/common:xls_gunit_main",
@@ -5090,14 +5104,20 @@ cc_test(
     deps = [
         ":folding_graph",
         ":node_dependency_analysis",
+        ":resource_sharing_equivalence",
         ":visibility_analysis",
         "//xls/common:xls_gunit_main",
         "//xls/common/status:matchers",
+        "//xls/common/status:ret_check",
+        "//xls/common/status:status_macros",
         "//xls/ir",
         "//xls/ir:bits",
         "//xls/ir:function_builder",
         "//xls/ir:ir_test_base",
         "//xls/ir:op",
+        "@abseil-cpp//absl/container:flat_hash_map",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/types:span",
         "@googletest//:gtest",
     ],
@@ -5306,7 +5326,7 @@ cc_test(
     ],
 )
 
-pytype_strict_binary(
+py_binary(
     name = "bit_count_query_engine_proofs_z3",
     srcs = ["bit_count_query_engine_proofs_z3.py"],
     deps = [
@@ -5685,6 +5705,8 @@ cc_test(
         "//xls/ir:interval_ops",
         "//xls/ir:interval_set",
         "//xls/ir:ir_test_base",
+        "//xls/ir:op",
+        "//xls/ir:source_location",
         "//xls/ir:ternary",
         "@abseil-cpp//absl/algorithm:container",
         "@abseil-cpp//absl/container:flat_hash_map",
@@ -5734,7 +5756,9 @@ cc_test(
         "//xls/ir:function_builder",
         "//xls/ir:interval_set",
         "//xls/ir:ir_test_base",
+        "//xls/ir:state_element",
         "//xls/ir:ternary",
+        "//xls/ir:value",
         "@googletest//:gtest",
     ],
 )

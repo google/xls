@@ -13,6 +13,7 @@
 # limitations under the License.
 
 load("@bazel_skylib//:bzl_library.bzl", "bzl_library")
+load("@bazel_skylib//rules:build_test.bzl", "build_test")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load(
@@ -477,6 +478,28 @@ sh_test(
         "$(rootpath :chaining_example_codegen_area_benchmark_ir)",
     ],
     data = [":chaining_example_codegen_area_benchmark_ir"],
+)
+
+xls_benchmark_ir(
+    name = "chaining_example_partitioned_args_benchmark_ir",
+    src = ":chaining_example_opt_ir",
+    benchmark_ir_args = {
+        "debug_optimizations": "true",
+        "delay_model": "unit",
+        "opt_level": "2",
+        "run_evaluators": "false",
+        "split_next_value_selects": "4",
+    },
+    synthesize = True,
+)
+
+build_test(
+    name = "chaining_example_partitioned_args_benchmark_ir_build_test",
+    targets = [
+        ":chaining_example_partitioned_args_benchmark_ir",
+        ":chaining_example_partitioned_args_benchmark_ir.default.opt_ir",
+        ":chaining_example_partitioned_args_benchmark_ir.default_unit.codegen",
+    ],
 )
 
 ################################################################################

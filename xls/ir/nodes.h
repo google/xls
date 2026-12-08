@@ -619,6 +619,8 @@ class InstantiationConnection : public Node {
 
   const std::string& port_name() const { return port_name_; }
 
+  bool IsDefinitelyEqualTo(const Node* other) const final;
+
  private:
   Instantiation* instantiation_;
   std::string port_name_;
@@ -637,13 +639,7 @@ class InstantiationInput final : public InstantiationConnection {
       absl::Span<Node* const> new_operands,
       FunctionBase* new_function) const final;
 
-  Node* data() const { return operand(0); }
-
-  bool IsDefinitelyEqualTo(const Node* other) const final;
-
- private:
-  Instantiation* instantiation_;
-  std::string port_name_;
+  Node* data() const { return operand(kDataOperand); }
 };
 
 class InstantiationOutput final : public InstantiationConnection {
@@ -656,12 +652,6 @@ class InstantiationOutput final : public InstantiationConnection {
   absl::StatusOr<Node*> CloneInNewFunction(
       absl::Span<Node* const> new_operands,
       FunctionBase* new_function) const final;
-
-  bool IsDefinitelyEqualTo(const Node* other) const final;
-
- private:
-  Instantiation* instantiation_;
-  std::string port_name_;
 };
 
 class Invoke final : public Node {
@@ -834,9 +824,7 @@ class Next final : public Node {
 
   int64_t value_operand_number() const { return kValueOperand; }
 
-  Node* value() const {
-      return operand(0);
-  }
+  Node* value() const { return operand(kValueOperand); }
 
   const std::optional<std::string>& label() const { return label_; }
 

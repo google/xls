@@ -631,7 +631,7 @@ TEST_F(ResourceSharingPassTest,
   BValue shll_1 = fb.Shll(a, b);
   BValue shll_2 = fb.Shll(b, a);
 
-  // Gate usage of the shifts by high BDD path count xor operations and only one
+  // Gate usage of the shifts by high BDD complexity xor operations and only one
   // operation on a shared variable `opcode` to exercise pairwise visibility's
   // strength. Then verify only pairwise visibility proves mutual exclusivity.
   BValue sh1_gated =
@@ -762,8 +762,8 @@ TEST_F(ResourceSharingPassTest,
   // while placing sel_split first in the return tuple so IR dumping places
   // mul_split_* earlier in topological order after round-tripping.
   // With 5 pairs of (x_i, y_i), `cond = Or_i(x_i & y_i)` stays within the
-  // OperandVisibilityAnalysis edge path limit under interleaved BDD variable
-  // order (x0, y0, ..., x4, y4) and exceeds it under split order
+  // OperandVisibilityAnalysis edge complexity limit under interleaved BDD
+  // variable order (x0, y0, ..., x4, y4) and exceeds it under split order
   // (x0..x4, y0..y4) triggered when `split_cond = Xor(And(x), Or(y))` is
   // evaluated first.
   BValue cond = fb.Or(interleaved_terms);

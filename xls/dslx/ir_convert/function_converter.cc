@@ -1790,10 +1790,12 @@ FunctionConverter::HandleForLexicalScope(const For* node,
   return relevant_name_defs;
 }
 
-absl::StatusOr<BValue> FunctionConverter::HandleForBody(
-    const For* node, FunctionConverter& body_converter, int64_t trip_count) {
-  FunctionConverterVisitor visitor(&body_converter);
-  XLS_RETURN_IF_ERROR(visitor.Visit(node->body()));
+absl::StatusOr<BValue> FunctionConverter::HandleForBody(const For* node) {
+  XLS_RETURN_IF_ERROR(Visit(node->body()));
+  XLS_ASSIGN_OR_RETURN(BValue result, Use(node->body()));
+  if (!implicit_token_data_.has_value()) {
+    return result;
+  }
 
   // We also need to thread the token out of the body function: convert our
   // signature:
@@ -1807,36 +1809,14 @@ absl::StatusOr<BValue> FunctionConverter::HandleForBody(
   // Note we could make the "activated" boolean an invariant argument, but this
   // is simpler because it keeps all the params in the same spot regardless of
   // whether it's a function body or any other kind of function.
-  if (implicit_token_data_.has_value()) {
-    XLS_ASSIGN_OR_RETURN(BValue retval, body_converter.Use(node->body()));
-    std::vector<BValue> after_all_tokens(
-        body_converter.implicit_token_data_->control_tokens.begin(),
-        body_converter.implicit_token_data_->control_tokens.end());
-    after_all_tokens.push_back(
-        body_converter.implicit_token_data_->entry_token);
-    BValue implicit_token;
-    if (after_all_tokens.size() > 1) {
-      implicit_token =
-          body_converter.function_builder_->AfterAll(after_all_tokens);
-    } else {
-      implicit_token = after_all_tokens[0];
-    }
-
-    body_converter.function_builder_->Tuple(
-        {implicit_token, body_converter.implicit_token_data_->activated,
-         retval});
+  BValue implicit_token = implicit_token_data_->entry_token;
+  if (!implicit_token_data_->control_tokens.empty()) {
+    std::vector<BValue> after_all_tokens = implicit_token_data_->control_tokens;
+    after_all_tokens.push_back(implicit_token);
+    implicit_token = function_builder_->AfterAll(after_all_tokens);
   }
-
-  XLS_ASSIGN_OR_RETURN(BValue init, Use(node->init()));
-  if (implicit_token_data_.has_value()) {
-    BValue activated = trip_count == 0
-                           ? function_builder_->Literal(UBits(0, 1))
-                           : implicit_token_data_->create_control_predicate();
-
-    init = function_builder_->Tuple(
-        {implicit_token_data_->entry_token, activated, init});
-  }
-  return init;
+  return function_builder_->Tuple(
+      {implicit_token, implicit_token_data_->activated, result});
 }
 
 // Returns whether `node` is a range expression, which is either a `Range` node
@@ -1947,12 +1927,18 @@ absl::Status FunctionConverter::HandleFor(const For* node) {
                        HandleForLexicalScope(node, body_converter));
 
   // Convert the for-loop body block into its IR (function) form.
-  XLS_ASSIGN_OR_RETURN(BValue init,
-                       HandleForBody(node, body_converter, trip_count));
-
-  // Now the body has been built up, we can get the IR function for it.
+  XLS_ASSIGN_OR_RETURN(BValue body_result, body_converter.HandleForBody(node));
   XLS_ASSIGN_OR_RETURN(xls::Function * ir_body_function,
-                       ir_body_builder_ptr->Build());
+                       ir_body_builder_ptr->BuildWithReturnValue(body_result));
+
+  XLS_ASSIGN_OR_RETURN(BValue init, Use(node->init()));
+  if (implicit_token_data_.has_value()) {
+    BValue activated = trip_count == 0
+                           ? function_builder_->Literal(UBits(0, 1))
+                           : implicit_token_data_->create_control_predicate();
+    init = function_builder_->Tuple(
+        {implicit_token_data_->entry_token, activated, init});
+  }
 
   for (const NameDef* nd : relevant_name_defs) {
     XLS_ASSIGN_OR_RETURN(BValue value, Use(nd));
@@ -4178,7 +4164,8 @@ absl::StatusOr<std::optional<ChannelOrArray>>
 FunctionConverter::DefineBoundProcDefMember(const ProcDef* proc_def,
                                             const StructMemberNode* member,
                                             const InterpValue& value) {
-  std::vector<InterpValue> channel_refs = GetLeafChannelReferences(value);
+  std::vector<InterpValue> channel_refs =
+      GetChannelArrayLeafReferencesInScopeOrder(value);
   std::vector<const ImplicitChannelDecl*> implicit_decls;
   for (const InterpValue& channel_ref : channel_refs) {
     std::optional<const ImplicitChannelDecl*> implicit_decl =
@@ -4192,6 +4179,27 @@ FunctionConverter::DefineBoundProcDefMember(const ProcDef* proc_def,
     return std::nullopt;
   }
   if (implicit_decls.size() != channel_refs.size()) {
+    // A member array lowers to one channel array, so all of its elements
+    // must be the same kind: either ports of `proc_def` (forwarded or left
+    // unbound) or channels owned by `proc_def` (bound). A forwarded element is
+    // a port supplied from outside `proc_def`, while a bound element is a
+    // channel inside it, so an array that mixes the two cannot be lowered.
+    const bool any_forwarded =
+        absl::c_any_of(channel_refs, [&](const InterpValue& channel_ref) {
+          return current_type_info_->channel_manager()
+              .GetForwardedChannel(proc_def, channel_ref)
+              .has_value();
+        });
+    if (any_forwarded) {
+      return IrConversionErrorStatus(
+          member->span(),
+          absl::Substitute(
+              "Io object `$0` of `$1` mixes bound and forwarded elements. An "
+              "array member must be entirely outside ports (forwarded or "
+              "unbound) or entirely internal channels (bound).",
+              member->name(), proc_def->identifier()),
+          file_table());
+    }
     return IrConversionErrorStatus(
         member->span(),
         absl::Substitute("Io object `$0` of `$1` is only partially bound.",
@@ -4409,16 +4417,16 @@ absl::Status FunctionConverter::AddProcDefIoObjectArgs(
     const TypeInfo* callee_constructor_ti,
     std::vector<ChannelInterface*>& channel_args) {
   std::vector<InterpValue> canonical_channel_refs =
-      GetLeafChannelReferences(canonical_arg);
+      GetChannelArrayLeafReferencesInScopeOrder(canonical_arg);
   std::vector<InterpValue> external_channel_refs =
-      GetLeafChannelReferences(external_arg);
+      GetChannelArrayLeafReferencesInScopeOrder(external_arg);
   XLS_RET_CHECK_EQ(canonical_channel_refs.size(), external_channel_refs.size());
   for (size_t i = 0; i < canonical_channel_refs.size(); ++i) {
     // `callee` binds this element itself, so the channel is internal to it.
     if (callee_constructor_ti->channel_manager()
             .GetImplicitChannelDecl(callee, canonical_channel_refs[i])
             .has_value()) {
-      // `proc_def` can't also bind an endpoint that `callee` binds.
+      // `proc_def` can't also bind or forward an endpoint that `callee` binds.
       if (std::optional<const ImplicitChannelDecl*> parent_decl =
               constructor_ti->channel_manager().GetImplicitChannelDecl(
                   proc_def, external_channel_refs[i]);
@@ -4431,6 +4439,26 @@ absl::Status FunctionConverter::AddProcDefIoObjectArgs(
                              proc_def->identifier()),
             file_table());
       }
+      if (std::optional<const ForwardedChannel*> parent_forward =
+              constructor_ti->channel_manager().GetForwardedChannel(
+                  proc_def, external_channel_refs[i]);
+          parent_forward.has_value()) {
+        return IrConversionErrorStatus(
+            (*parent_forward)->origin->span(),
+            absl::Substitute("Io object `$0` of `$1` is already bound inside "
+                             "`$1`, so `$2` cannot forward it.",
+                             member->name(), callee->identifier(),
+                             proc_def->identifier()),
+            file_table());
+      }
+      continue;
+    }
+    if (std::optional<const ForwardedChannel*> forwarded =
+            constructor_ti->channel_manager().GetForwardedChannel(
+                proc_def, external_channel_refs[i]);
+        forwarded.has_value()) {
+      XLS_RETURN_IF_ERROR(ExpandProcDefChannelReference(
+          (*forwarded)->GetCallerEnd(), channel_args));
       continue;
     }
     std::optional<const ImplicitChannelDecl*> implicit_decl =
@@ -4440,7 +4468,7 @@ absl::Status FunctionConverter::AddProcDefIoObjectArgs(
       return IrConversionErrorStatus(
           member->span(),
           absl::Substitute("Io object `$0` of `$1` spawned by `$2` is not "
-                           "bound.",
+                           "bound or forwarded.",
                            member->name(), callee->identifier(),
                            proc_def->identifier()),
           file_table());

@@ -311,7 +311,7 @@ ModuleBuilder::ModuleBuilder(std::string_view name, VerilogFile* file,
       file_(file),
       package_("__ModuleBuilder_type_generator"),
       options_(std::move(options)),
-      query_engine_(BddQueryEngine::kDefaultPathLimit),
+      query_engine_(BddQueryEngine::kDefaultComplexityLimit),
       name_uniquer_(/*separator=*/"__") {
   module_ = file_->AddModule(module_name_, SourceInfo());
   functions_section_ = module_->Add<ModuleSection>(SourceInfo());

@@ -54,9 +54,9 @@ To gather BDD stats of a set of benchmarks:
    bdd_stats --benchmarks=all
 )";
 
-ABSL_FLAG(int64_t, bdd_path_limit, 0,
-          "Maximum number of paths before truncating the BDD subgraph "
-          "and declaring a new variable. If zero, then no limit.");
+ABSL_FLAG(int64_t, bdd_complexity_limit, 0,
+          "Maximum complexity before truncating the BDD subgraph and declaring "
+          "a new variable. If zero, then no limit.");
 ABSL_FLAG(std::vector<std::string>, benchmarks, {},
           "Comma-separated list of benchmarks gather BDD stats about.");
 
@@ -116,7 +116,7 @@ absl::Status RealMain(std::string_view input_path) {
       return absl::InternalError(absl::StrFormat(
           "Top entity not set for package: %s.", package->name()));
     }
-    BddQueryEngine query_engine(absl::GetFlag(FLAGS_bdd_path_limit));
+    BddQueryEngine query_engine(absl::GetFlag(FLAGS_bdd_complexity_limit));
     Stopwatch bdd_stopwatch;
     XLS_RETURN_IF_ERROR(query_engine.EagerlyPopulate(top.value()));
     absl::Duration bdd_time = bdd_stopwatch.GetElapsedTime();
@@ -132,15 +132,16 @@ absl::Status RealMain(std::string_view input_path) {
     }
     std::cout << "Bits in graph: " << number_bits << "\n";
 
-    int64_t max_paths = 0;
+    int64_t max_complexity = 0;
     for (int64_t i = 0; i < query_engine.bdd().size(); ++i) {
-      max_paths =
-          std::max(max_paths, query_engine.bdd().path_count(BddNodeIndex(i)));
+      max_complexity = std::max(max_complexity,
+                                query_engine.bdd().complexity(BddNodeIndex(i)));
     }
-    if (max_paths == std::numeric_limits<int32_t>::max()) {
-      std::cout << "Maximum paths of any expression: INT32_MAX\n";
+    if (max_complexity == std::numeric_limits<int32_t>::max()) {
+      std::cout << "Maximum complexity of any expression: INT32_MAX\n";
     } else {
-      std::cout << "Maximum paths of any expression: " << max_paths << "\n";
+      std::cout << "Maximum complexity of any expression: " << max_complexity
+                << "\n";
     }
   }
 

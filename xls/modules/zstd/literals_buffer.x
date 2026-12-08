@@ -18,7 +18,7 @@
 
 import std;
 
-import xls.examples.ram;
+import xls.modules.zstd.ram;
 import xls.modules.zstd.common as common;
 import xls.modules.zstd.parallel_rams as parallel_rams;
 import xls.modules.zstd.ram_printer as ram_printer;
@@ -140,7 +140,7 @@ proc PacketDecoder<RAM_ADDR_WIDTH: u32> {
         let literals_last = literals_lasts[literals.length - u64:1];
 
         // TODO: Restore this check after extending request to CommandConstructor
-        // assert!(literals.last == literals_last, "Invalid packet");
+        // assert!(literals.last == literals_last, "invalid_packet");
 
         // Send literals data
         let literals_out = SequenceExecutorPacket<common::SYMBOL_WIDTH> {

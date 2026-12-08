@@ -25,6 +25,7 @@
 
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
+#include "absl/functional/function_ref.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
@@ -33,7 +34,9 @@
 #include "xls/common/status/ret_check.h"
 #include "xls/common/status/status_macros.h"
 #include "xls/common/visitor.h"
+#include "xls/ir/bits.h"
 #include "xls/ir/function.h"
+#include "xls/ir/function_base.h"
 #include "xls/ir/function_builder.h"
 #include "xls/ir/node.h"
 #include "xls/ir/nodes.h"
@@ -42,6 +45,8 @@
 #include "xls/ir/source_location.h"
 #include "xls/ir/topo_sort.h"
 #include "xls/ir/value.h"
+#include "xls/ir/value_utils.h"
+#include "xls/passes/dce_pass.h"
 #include "xls/passes/optimization_pass.h"
 #include "xls/passes/pass_base.h"
 #include "xls/solvers/solver.h"
@@ -164,18 +169,12 @@ class RemoveAssertsPass : public OptimizationFunctionBasePass {
   }
 };
 
-}  // namespace
+struct ClonedFunction {
+  std::unique_ptr<Package> package;
+  Function* function;
+};
 
-absl::StatusOr<ProverResult> TryProveEquivalence(Function* a, Function* b,
-                                                 bool ignore_asserts,
-                                                 SolverKind kind,
-                                                 SolverLimit limit) {
-  std::unique_ptr<Package> to_test = std::make_unique<Package>(
-      absl::StrFormat("%s_tester", a->package()->name()));
-  XLS_ASSIGN_OR_RETURN(
-      Function * to_test_func,
-      a->Clone(absl::StrFormat("%s_test", a->name()), to_test.get()));
-
+absl::Status ValidateMatchingSignatures(Function* a, Function* b) {
   if (!a->return_value()->GetType()->IsEqualTo(b->return_value()->GetType())) {
     return absl::InvalidArgumentError(
         absl::StrFormat("Cannot prove equivalence of functions with differing "
@@ -200,16 +199,98 @@ absl::StatusOr<ProverResult> TryProveEquivalence(Function* a, Function* b,
           b->params()[i]->GetType()->ToString()));
     }
   }
+  return absl::OkStatus();
+}
 
-  // Patch b into to_test. Wire up parameters to those at the same index in the
-  // to_test_function.  We do this so we can test whether the two functions are
-  // semantically equivalent by making a single AST function and checking a
-  // single eq node's value.
+absl::StatusOr<ClonedFunction> RunPreJoinPass(
+    Function* original, const OptimizationPass& pass,
+    const OptimizationPassOptions& pass_options, bool ignore_asserts) {
+  auto package = std::make_unique<Package>(
+      absl::StrFormat("%s_pre_join", original->package()->name()));
+  XLS_ASSIGN_OR_RETURN(
+      Function * cloned,
+      original->Clone(absl::StrFormat("%s_pre_join", original->name()),
+                      package.get()));
+  XLS_RETURN_IF_ERROR(package->SetTop(cloned));
+
+  OptimizationContext ctx;
+  PassResults res;
+  if (ignore_asserts) {
+    OptimizationCompoundPass cleanup(
+        "pre_join_cleanup", "Remove asserts and dead code before pre-join");
+    cleanup.Add<RemoveAssertsPass>();
+    cleanup.Add<DeadCodeEliminationPass>();
+    // Use separate results so cleanup does not consume the caller's
+    // bisect_limit budget or leak state into the caller-supplied pass run.
+    PassResults cleanup_res;
+    XLS_RETURN_IF_ERROR(
+        cleanup.Run(package.get(), {}, &cleanup_res, ctx).status())
+        << "Unable to remove asserts and dead code prior to pre-join "
+           "optimization!";
+  }
+
+  XLS_RETURN_IF_ERROR(pass.Run(package.get(), pass_options, &res, ctx).status())
+      << "Pre-join optimization pass failed!";
+
+  XLS_RET_CHECK(package->GetTop() == std::optional<FunctionBase*>(cloned))
+      << "Pre-join optimization pass removed or replaced the top function";
+  XLS_RET_CHECK(original->return_value()->GetType()->IsEqualTo(
+      cloned->return_value()->GetType()))
+      << "Pre-join optimization pass changed return type from "
+      << original->return_value()->GetType()->ToString() << " to "
+      << cloned->return_value()->GetType()->ToString();
+  XLS_RET_CHECK_EQ(original->params().size(), cloned->params().size())
+      << "Pre-join optimization pass changed parameter count";
+  for (int64_t i = 0; i < original->params().size(); ++i) {
+    XLS_RET_CHECK(
+        original->param(i)->GetType()->IsEqualTo(cloned->param(i)->GetType()))
+        << "Pre-join optimization pass changed parameter " << i << " type from "
+        << original->param(i)->GetType()->ToString() << " to "
+        << cloned->param(i)->GetType()->ToString();
+  }
+  return ClonedFunction{.package = std::move(package), .function = cloned};
+}
+
+}  // namespace
+
+absl::StatusOr<ProverResult> TryProveEquivalence(
+    Function* a, Function* b, const EquivalenceOptions& options) {
+  XLS_RETURN_IF_ERROR(ValidateMatchingSignatures(a, b));
+
+  Function* lhs = a;
+  Function* rhs = b;
+  std::unique_ptr<Package> lhs_package;
+  std::unique_ptr<Package> rhs_package;
+  if (options.pre_join_pass != nullptr) {
+    XLS_ASSIGN_OR_RETURN(
+        ClonedFunction opt_lhs,
+        RunPreJoinPass(a, *options.pre_join_pass, options.pass_options,
+                       options.ignore_asserts));
+    XLS_ASSIGN_OR_RETURN(
+        ClonedFunction opt_rhs,
+        RunPreJoinPass(b, *options.pre_join_pass, options.pass_options,
+                       options.ignore_asserts));
+    lhs_package = std::move(opt_lhs.package);
+    rhs_package = std::move(opt_rhs.package);
+    lhs = opt_lhs.function;
+    rhs = opt_rhs.function;
+  }
+
+  std::unique_ptr<Package> to_test = std::make_unique<Package>(
+      absl::StrFormat("%s_tester", a->package()->name()));
+  XLS_ASSIGN_OR_RETURN(
+      Function * to_test_func,
+      lhs->Clone(absl::StrFormat("%s_test", a->name()), to_test.get()));
+  XLS_RETURN_IF_ERROR(to_test->SetTop(to_test_func));
+
+  // Patch rhs into to_test. Wire up parameters to those at the same index in
+  // to_test_func so we can test whether the two functions are semantically
+  // equivalent by checking a single miter return value.
   absl::flat_hash_map<Node*, Node*> node_map;
-  XLS_ASSIGN_OR_RETURN(std::vector<Node*> topo_sort_nodes, TopoSort(b));
+  XLS_ASSIGN_OR_RETURN(std::vector<Node*> topo_sort_nodes, TopoSort(rhs));
   for (Node* n : topo_sort_nodes) {
     if (n->Is<Param>()) {
-      XLS_ASSIGN_OR_RETURN(int64_t index, b->GetParamIndex(n->As<Param>()));
+      XLS_ASSIGN_OR_RETURN(int64_t index, rhs->GetParamIndex(n->As<Param>()));
       node_map[n] = to_test_func->param(index);
       continue;
     }
@@ -222,63 +303,111 @@ absl::StatusOr<ProverResult> TryProveEquivalence(Function* a, Function* b,
                          n->CloneInNewFunction(new_ops, to_test_func));
   }
 
-  // Add check
-
+  // Add check.
   Node* original_result = to_test_func->return_value();
-  Node* transformed_result = node_map[b->return_value()];
+  Node* transformed_result = node_map[rhs->return_value()];
   std::vector<Node*> checks;
   XLS_ASSIGN_OR_RETURN(Node * result_compare,
                        to_test_func->MakeNodeWithName<CompareOp>(
                            SourceInfo(), original_result, transformed_result,
                            Op::kEq, "TestCheck"));
   checks.push_back(result_compare);
-  if (!ignore_asserts) {
+  if (!options.ignore_asserts) {
     XLS_ASSIGN_OR_RETURN(auto assert_checks,
                          BuildAssertChecks(to_test_func, node_map));
     checks.insert(checks.end(), assert_checks.begin(), assert_checks.end());
   }
   XLS_ASSIGN_OR_RETURN(Node * new_ret, CombineChecks(to_test_func, checks));
   XLS_RETURN_IF_ERROR(to_test_func->set_return_value(new_ret));
-  // Remove asserts prior to translation (the solver does not understand
-  // them yet). If assert semantics are being checked, those checks have been
-  // encoded into the return value already.
+
+  // Remove asserts prior to optimization and translation (the solver does not
+  // understand them yet). If assert semantics are being checked, those checks
+  // have been encoded into the return value already. Run DCE afterward so dead
+  // assert condition cones are not fed into the miter pass or solver.
+  OptimizationCompoundPass cleanup("miter_cleanup",
+                                   "Remove asserts and dead code from miter");
+  cleanup.Add<RemoveAssertsPass>();
+  cleanup.Add<DeadCodeEliminationPass>();
   OptimizationContext ctx;
+  // Use separate results so cleanup does not consume the caller's
+  // bisect_limit budget or leak state into the miter pass run.
+  PassResults cleanup_res;
+  XLS_RETURN_IF_ERROR(
+      cleanup.Run(to_test.get(), {}, &cleanup_res, ctx).status())
+      << "Unable to remove asserts and dead code from the miter!";
   PassResults res;
-  RemoveAssertsPass rap;
-  XLS_RETURN_IF_ERROR(rap.Run(to_test.get(), {}, &res, ctx).status())
-      << "Unable to remove asserts from function!";
-  // Run prover
-  XLS_ASSIGN_OR_RETURN(std::unique_ptr<Solver> solver, CreateSolver(kind));
-  XLS_ASSIGN_OR_RETURN(ProverResult base_result,
-                       solver->TryProve(to_test_func, new_ret,
-                                        Predicate::NotEqualToZero(), limit));
-  // remap parameters back to the originals.
+
+  if (options.miter_pass != nullptr) {
+    XLS_RETURN_IF_ERROR(
+        options.miter_pass->Run(to_test.get(), options.pass_options, &res, ctx)
+            .status())
+        << "Miter optimization pass failed!";
+    XLS_RET_CHECK(to_test->GetTop() ==
+                  std::optional<FunctionBase*>(to_test_func))
+        << "Miter optimization pass removed or replaced the miter function";
+    XLS_RET_CHECK_EQ(to_test_func->params().size(), a->params().size())
+        << "Miter optimization pass changed parameter count";
+    for (int64_t i = 0; i < a->params().size(); ++i) {
+      XLS_RET_CHECK(
+          to_test_func->param(i)->GetType()->IsEqualTo(a->param(i)->GetType()))
+          << "Miter optimization pass changed parameter " << i << " type from "
+          << a->param(i)->GetType()->ToString() << " to "
+          << to_test_func->param(i)->GetType()->ToString();
+    }
+    XLS_RET_CHECK(to_test_func->return_value()->GetType()->IsBits() &&
+                  to_test_func->return_value()->GetType()->GetFlatBitCount() ==
+                      1)
+        << "Miter optimization pass changed return type to "
+        << to_test_func->return_value()->GetType()->ToString();
+  }
+
+  Node* miter_ret = to_test_func->return_value();
+  if (miter_ret->Is<Literal>()) {
+    const Bits& result_bits = miter_ret->As<Literal>()->value().bits();
+    if (result_bits.IsOne()) {
+      return ProvenTrue{};
+    }
+    if (result_bits.IsZero()) {
+      // Constant 0 means every input assignment is a valid counterexample.
+      absl::flat_hash_map<Node*, Value> mapped_counterexample;
+      mapped_counterexample.reserve(a->params().size() * 2);
+      for (int64_t i = 0; i < a->params().size(); ++i) {
+        Value zero = ZeroOfType(a->param(i)->GetType());
+        mapped_counterexample[a->param(i)] = zero;
+        mapped_counterexample[b->param(i)] = std::move(zero);
+      }
+      return ProvenFalse{
+          .counterexample = std::move(mapped_counterexample),
+          .message = "Miter return value simplified to constant 0.",
+      };
+    }
+  }
+
+  // Run prover on the current return value (rather than a pre-pass Node*).
+  XLS_ASSIGN_OR_RETURN(std::unique_ptr<Solver> solver,
+                       CreateSolver(options.solver));
+  XLS_ASSIGN_OR_RETURN(
+      ProverResult base_result,
+      solver->TryProve(to_test_func, miter_ret, Predicate::NotEqualToZero(),
+                       options.limit));
+  // Remap miter parameters back to the original functions' parameters.
   return std::visit(
       Visitor{
           [](ProvenTrue t) -> absl::StatusOr<ProverResult> { return t; },
           [&](ProvenFalse f) -> absl::StatusOr<ProverResult> {
             if (f.counterexample.ok()) {
               absl::flat_hash_map<Node*, Value> mapped_counterexample;
+              mapped_counterexample.reserve(a->params().size() * 2);
               for (const auto& [param, value] : *f.counterexample) {
                 if (!param->Is<Param>()) {
                   continue;
                 }
-
-                if (node_map.contains(param)) {
-                  // from 'b'
-                  mapped_counterexample[node_map[param]] = value;
-                  XLS_ASSIGN_OR_RETURN(int64_t idx,
-                                       b->GetParamIndex(param->As<Param>()));
-                  mapped_counterexample[a->param(idx)] = value;
-                } else {
-                  // from 'a'
-                  XLS_ASSIGN_OR_RETURN(int64_t idx, to_test_func->GetParamIndex(
-                                                        param->As<Param>()));
-                  mapped_counterexample[a->param(idx)] = value;
-                  mapped_counterexample[b->param(idx)] = value;
-                }
+                XLS_ASSIGN_OR_RETURN(int64_t idx, to_test_func->GetParamIndex(
+                                                      param->As<Param>()));
+                mapped_counterexample[a->param(idx)] = value;
+                mapped_counterexample[b->param(idx)] = value;
               }
-              f.counterexample = mapped_counterexample;
+              f.counterexample = std::move(mapped_counterexample);
             }
             return f;
           },
@@ -286,19 +415,41 @@ absl::StatusOr<ProverResult> TryProveEquivalence(Function* a, Function* b,
       std::move(base_result));
 }
 
+absl::StatusOr<ProverResult> TryProveEquivalence(Function* a, Function* b,
+                                                 bool ignore_asserts,
+                                                 SolverKind kind,
+                                                 SolverLimit limit) {
+  return TryProveEquivalence(a, b,
+                             EquivalenceOptions{
+                                 .solver = kind,
+                                 .limit = limit,
+                                 .ignore_asserts = ignore_asserts,
+                             });
+}
+
 absl::StatusOr<ProverResult> TryProveEquivalence(
     Function* original,
-    const std::function<absl::Status(Package*, Function*)>& run_pass,
-    SolverKind kind, SolverLimit limit) {
+    absl::FunctionRef<absl::Status(Package*, Function*)> run_pass,
+    const EquivalenceOptions& options) {
   std::unique_ptr<Package> to_transform = std::make_unique<Package>(
       absl::StrFormat("%s_copy", original->package()->name()));
   XLS_ASSIGN_OR_RETURN(
       Function * to_transform_func,
       original->Clone(absl::StrFormat("%s_copy", original->name()),
                       to_transform.get()));
+  XLS_RETURN_IF_ERROR(to_transform->SetTop(to_transform_func));
   XLS_RETURN_IF_ERROR(run_pass(to_transform.get(), to_transform_func));
 
-  return TryProveEquivalence(original, to_transform_func, kind, limit);
+  return TryProveEquivalence(original, to_transform_func, options);
+}
+
+absl::StatusOr<ProverResult> TryProveEquivalence(
+    Function* original,
+    const std::function<absl::Status(Package*, Function*)>& run_pass,
+    SolverKind kind, SolverLimit limit) {
+  return TryProveEquivalence(
+      original, absl::FunctionRef<absl::Status(Package*, Function*)>(run_pass),
+      EquivalenceOptions{.solver = kind, .limit = limit});
 }
 
 }  // namespace xls::solvers

@@ -8983,7 +8983,7 @@ impl Top {
 )")),
       StatusIs(absl::StatusCode::kInternal,
                HasSubstr("Io object `input` of `Loopback` spawned by `Top` is "
-                         "not bound.")));
+                         "not bound or forwarded.")));
 }
 
 // `Child` binds its own `input`, so `Top` binding `c.input` too would leave
@@ -9041,6 +9041,34 @@ impl Top {
               StatusIs(absl::StatusCode::kInternal,
                        HasSubstr("Io object `ins` of `Child` is already bound "
                                  "inside `Child`, so `Top` cannot bind it.")));
+}
+
+// `Child` binds its own `input`, so `Top` can't forward its own `input` to it.
+TEST_F(IrConverterTest, ProcDefForwardOfChildInternallyBoundEndpointIsError) {
+  EXPECT_THAT(ConvertModuleForTest(R"(#![feature(io_objects)]
+proc Child { snk: Sink<u32>, input: Source<u32> }
+impl Child {
+  fn new() -> Self {
+    let c = Child {};
+    c.snk.bind(c.input);
+    c
+  }
+}
+proc Top { input: Source<u32> }
+impl Top {
+  fn new() -> Self {
+    let top = Top {};
+    let c = Child::new();
+    top.input.forward(c.input);
+    c.spawn();
+    top
+  }
+}
+)"),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("Io object `input` of `Child` is already "
+                                 "bound inside `Child`, so `Top` cannot "
+                                 "forward it.")));
 }
 
 // A child proc with a 2-element io object array of each direction.
@@ -9117,6 +9145,68 @@ impl Top {
 }
 )")));
   ExpectIr(ir);
+}
+
+// Binding row `i` of a non-square 2D array to child `i` gives that child the
+// channels of row `i`, in order.
+TEST_F(IrConverterTest, ProcDefBindsNonSquare2DChannelArrayRows) {
+  XLS_ASSERT_OK_AND_ASSIGN(std::string ir, ConvertModuleForTest(R"(
+#![feature(io_objects)]
+proc Row3 { ins: Source<u32>[3] }
+impl Row3 { fn new() -> Self { Row3 {} } }
+proc Top { to_child: Sink<u32>[3][2] }
+impl Top {
+  fn new() -> Self {
+    let top = Top {};
+    const for (i, _) in u32:0..2 {
+      let c = Row3::new();
+      const for (j, _) in u32:0..3 {
+        top.to_child[i][j].bind(c.ins[j]);
+      }(());
+      c.spawn();
+    }(());
+    top
+  }
+}
+)"));
+  EXPECT_THAT(ir, HasSubstr("proc_instantiation __test_module__Row3_next_inst("
+                            "_to_child__0_0, _to_child__0_1, _to_child__0_2, "
+                            "proc=__test_module__Row3_next)"));
+  EXPECT_THAT(ir,
+              HasSubstr("proc_instantiation __test_module__Row3_next_inst_1("
+                        "_to_child__1_0, _to_child__1_1, _to_child__1_2, "
+                        "proc=__test_module__Row3_next)"));
+}
+
+// Binding each element of a 2D array to the same element of a child's 2D
+// member connects each child port `ins[i][j]` to channel `s[i][j]`.
+TEST_F(IrConverterTest, ProcDefBinds2DChannelArrayToChild2DMember) {
+  XLS_ASSERT_OK_AND_ASSIGN(std::string ir, ConvertModuleForTest(R"(
+#![feature(io_objects)]
+proc Inner { ins: Source<u32>[3][2] }
+impl Inner { fn new() -> Self { Inner {} } }
+proc Top { s: Sink<u32>[3][2] }
+impl Top {
+  fn new() -> Self {
+    let top = Top {};
+    let c = Inner::new();
+    const for (i, _) in u32:0..2 {
+      const for (j, _) in u32:0..3 {
+        top.s[i][j].bind(c.ins[i][j]);
+      }(());
+    }(());
+    c.spawn();
+    top
+  }
+}
+)"));
+  EXPECT_THAT(ir, HasSubstr("proc __test_module__Inner_next<"
+                            "_ins__0_0: bits[32] in, _ins__1_0: bits[32] in, "
+                            "_ins__0_1: bits[32] in, _ins__1_1: bits[32] in, "
+                            "_ins__0_2: bits[32] in, _ins__1_2: bits[32] in>"));
+  EXPECT_THAT(ir, HasSubstr("proc_instantiation __test_module__Inner_next_inst("
+                            "_s__0_0, _s__1_0, _s__0_1, _s__1_1, _s__0_2, "
+                            "_s__1_2, proc=__test_module__Inner_next)"));
 }
 
 TEST_F(IrConverterTest, ProcDefBindArrayMatchesExplicitChannelDecl) {
@@ -9219,6 +9309,152 @@ impl Top {
                                  "partially bound.")));
 }
 
+TEST_F(IrConverterTest, ProcDefForwardsLoopback) {
+  XLS_ASSERT_OK_AND_ASSIGN(
+      std::string ir, ConvertModuleForTest(absl::StrCat(kIoLoopbackProc, R"(
+proc Top { input: Source<u32>, output: Sink<u32> }
+impl Top {
+  fn new() -> Self {
+    let top = Top {};
+    let c = Loopback::new();
+    top.input.forward(c.input);
+    c.output.forward(top.output);
+    c.spawn();
+    top
+  }
+}
+)")));
+  ExpectIr(ir);
+}
+
+TEST_F(IrConverterTest, ProcDefForwardAndBindPipeline) {
+  constexpr std::string_view kPipeline = R"(
+proc Main { input: Source<u32>, output: Sink<u32> }
+impl Main {
+  fn new() -> Self {
+    let main = Main {};
+    let stage1 = Loopback::new();
+    let stage2 = Loopback::new();
+    main.input.forward(stage1.input);
+    stage1.output.bind(stage2.input);
+    stage2.output.forward(main.output);
+    stage1.spawn();
+    stage2.spawn();
+    main
+  }
+}
+)";
+  XLS_ASSERT_OK_AND_ASSIGN(std::string io_ir, ConvertModuleForTest(absl::StrCat(
+                                                  kIoLoopbackProc, kPipeline)));
+  ExpectIr(io_ir);
+
+  constexpr std::string_view kExplicit = R"(
+proc Loopback { input: chan<u32> in, output: chan<u32> out }
+impl Loopback {
+  fn new(input: chan<u32> in, output: chan<u32> out) -> Self {
+    Loopback { input, output }
+  }
+}
+proc Main { input: chan<u32> in, output: chan<u32> out }
+impl Main {
+  fn new(input: chan<u32> in, output: chan<u32> out) -> Self {
+    let (s1_out, s2_in) = chan<u32>("output");
+    Loopback::new(input, s1_out).spawn();
+    Loopback::new(s2_in, output).spawn();
+    Main { input, output }
+  }
+}
+)";
+  XLS_ASSERT_OK_AND_ASSIGN(std::string explicit_ir,
+                           ConvertModuleForTest(kExplicit));
+  EXPECT_EQ(io_ir, explicit_ir);
+}
+
+TEST_F(IrConverterTest, ProcDefForwardsMultiLevel) {
+  XLS_ASSERT_OK_AND_ASSIGN(
+      std::string ir, ConvertModuleForTest(absl::StrCat(kIoLoopbackProc, R"(
+proc Mid { input: Source<u32>, output: Sink<u32> }
+impl Mid {
+  fn new() -> Self {
+    let m = Mid {};
+    let l = Loopback::new();
+    m.input.forward(l.input);
+    l.output.forward(m.output);
+    l.spawn();
+    m
+  }
+}
+proc Top { input: Source<u32>, output: Sink<u32> }
+impl Top {
+  fn new() -> Self {
+    let top = Top {};
+    let m = Mid::new();
+    top.input.forward(m.input);
+    m.output.forward(top.output);
+    m.spawn();
+    top
+  }
+}
+)")));
+  ExpectIr(ir);
+}
+
+TEST_F(IrConverterTest, ProcDefForwards2DChannelArray) {
+  XLS_ASSERT_OK_AND_ASSIGN(std::string ir, ConvertModuleForTest(R"(
+#![feature(io_objects)]
+proc LoopbackArray { ins: Source<u32>[2], outs: Sink<u32>[2] }
+impl LoopbackArray {
+  fn new() -> Self { LoopbackArray {} }
+}
+proc Top { ins: Source<u32>[2][2], outs: Sink<u32>[2][2] }
+impl Top {
+  fn new() -> Self {
+    let top = Top {};
+    const for (i, _) in u32:0..2 {
+      let c = LoopbackArray::new();
+      const for (j, _) in u32:0..2 {
+        top.ins[i][j].forward(c.ins[j]);
+        c.outs[j].forward(top.outs[i][j]);
+      }(());
+      c.spawn();
+    }(());
+    top
+  }
+}
+)"));
+  ExpectIr(ir);
+}
+
+// `ins[0]` is forwarded, so it must be a port supplied from outside `Top`.
+// `ins[1]` is bound, so it must be a channel inside `Top`. One array cannot be
+// both.
+TEST_F(IrConverterTest, ProcDefForwardAndBindSameArrayIsError) {
+  EXPECT_THAT(ConvertModuleForTest(R"(
+#![feature(io_objects)]
+proc Consumer { input: Source<u32> }
+impl Consumer {
+  fn new() -> Self { Consumer {} }
+}
+proc Top { ins: Source<u32>[2], feed: Sink<u32> }
+impl Top {
+  fn new() -> Self {
+    let top = Top {};
+    let c = Consumer::new();
+    top.ins[0].forward(c.input);   // ins[0]: data comes from outside Top
+    top.feed.bind(top.ins[1]);     // ins[1]: data comes from inside Top
+    c.spawn();
+    top
+  }
+}
+)"),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("Io object `ins` of `Top` mixes bound and "
+                                 "forwarded elements. An array member must be "
+                                 "entirely outside ports (forwarded or "
+                                 "unbound) or entirely internal channels "
+                                 "(bound).")));
+}
+
 TEST_F(IrConverterTest, ConvertFilesToPackageWithSourceAndSinkMembers) {
   constexpr std::string_view kModule = R"(#![feature(io_objects)]
 proc Top {
@@ -9241,6 +9477,17 @@ impl Top {
       /*stdlib_path=*/"", {temp.path()}, kProcScopedChannelOptions,
       /*top=*/"Top",
       /*package_name=*/"test_package", &printed_error));
+}
+
+TEST_F(IrConverterTest, ForOverArrayReturnsAccumulator) {
+  constexpr std::string_view kProgram = R"(
+pub fn main(x: u1) -> u1 {
+  for (_, acc) in [x] { acc }(u1:0)
+}
+)";
+  XLS_ASSERT_OK_AND_ASSIGN(std::string converted,
+                           ConvertOneFunctionForTest(kProgram, "main"));
+  ExpectIr(converted);
 }
 
 TEST_F(IrConverterTest, ForOverArrayDestructuringTupleIterator) {

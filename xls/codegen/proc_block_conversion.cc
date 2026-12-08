@@ -744,8 +744,8 @@ static absl::Status AddOneShotLogicToRVNodes(Node* from_valid, Node* from_rdy,
       block->MakeNodeWithName<UnOp>(
           /*loc=*/loc, valid_and_all_active_outputs_ready, Op::kNot, name));
 
-  XLS_RETURN_IF_ERROR(
-      has_been_sent_reg_write->ReplaceOperandNumber(0, not_stage_load));
+  XLS_RETURN_IF_ERROR(has_been_sent_reg_write->ReplaceOperandNumber(
+      RegisterWrite::kDataOperand, not_stage_load));
 
   XLS_RETURN_IF_ERROR(
       has_been_sent_reg_write->ReplaceExistingLoadEnable(load_enable));
@@ -1087,8 +1087,8 @@ static absl::StatusOr<Node*> AddSkidBufferToRDVNodes(
   //   skid_valid := skid_valid_load_en ? !skid_valid : skid_valid
   XLS_RETURN_IF_ERROR(
       data_valid_skid_reg_write->ReplaceExistingLoadEnable(skid_valid_load_en));
-  XLS_RETURN_IF_ERROR(
-      data_valid_skid_reg_write->ReplaceOperandNumber(0, from_skid_rdy));
+  XLS_RETURN_IF_ERROR(data_valid_skid_reg_write->ReplaceOperandNumber(
+      RegisterWrite::kDataOperand, from_skid_rdy));
 
   valid_nodes.push_back(to_valid);
 

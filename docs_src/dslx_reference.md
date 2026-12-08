@@ -772,6 +772,38 @@ fn foo<N: u32>() -> u32 { Foo<N>::N_PLUS_1 }
 fn test_foo32() { assert_eq(foo<u32:32>(), u32:33); }
 ```
 
+#### Default Values
+
+A struct can provide a default value through the builtin `Default` trait, either
+by defining `fn default() -> Self` in its `impl` or with `#[derive(Default)]`.
+A derived `default` initializes struct-typed fields, including structs nested
+inside composite types such as arrays and tuples, with `FieldType::default()`,
+and all other fields with zero. Unlike [`zero!<T>`](./dslx_std.md#zerot), this
+preserves custom defaults of nested structs:
+
+```dslx
+struct Address { base: u32 }
+
+impl Address {
+    fn default() -> Self { Address { base: u32:0x1000 } }
+}
+
+#[derive(Default)]
+struct Config { width: u32, address: Address, history: Address[2] }
+
+#[test]
+fn test_default() {
+    let config = Config::default();
+    assert_eq(config.width, u32:0);
+    assert_eq(config.address.base, u32:0x1000);
+    assert_eq(config.history[1].base, u32:0x1000);
+    assert_eq(zero!<Config>().address.base, u32:0);
+}
+```
+
+Deriving `Default` fails if a field is, or contains, an enum or a struct without
+a `default`.
+
 ### Array Type
 
 Arrays can be constructed via bracket notation. All values that make up the
@@ -2373,8 +2405,8 @@ restricted to `0..10` and the second element is restricted to `1..=11`.
 ```dslx
 #[fuzz_test(domains=`(u32:0..10, u32:1..=11)`)]
 fn fuzz_custom_array_domain(t: u32[2]) -> bool {
-    assert!(t[0] >= u32:0 && t[0] < u32:10, "Invalid fuzz domain");
-    assert!(t[1] >= u32:1 && t[1] <= u32:11, "Invalid fuzz domain");
+    assert!(t[0] >= u32:0 && t[0] < u32:10, "t0_out_of_range");
+    assert!(t[1] >= u32:1 && t[1] <= u32:11, "t1_out_of_range");
     true
 }
 ```

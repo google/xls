@@ -438,11 +438,6 @@ bool StatelessQueryEngine::KnownNotEquals(const TreeBitLocation& a,
     return false;
   }
 
-  if (a.node() == b.node() && a.node()->Is<OneHot>()) {
-    // No two distinct bits from a OneHot node can be equal.
-    return true;
-  }
-
   std::optional<bool> a_value = KnownValue(a);
   if (!a_value.has_value()) {
     return false;

@@ -73,18 +73,10 @@ InitializeResult InitializeServer(const nlohmann::json& params) {
   };
   capabilities["documentSymbolProvider"] = true;
   capabilities["inlayHintProvider"] = true;
-  capabilities["definitionProvider"] = {
-      {"dynamicRegistration", false},
-      {"linkSupport", true},
-  };
-  capabilities["documentLinkProvider"] = {
-      {"dynamicRegistration", false},
-      {"tooltipSupport", false},
-  };
-  capabilities["renameProvider"] = {
-      {"dynamicRegistration", false},
-      {"prepareSupport", true},
-  };
+  capabilities["definitionProvider"] = true;
+  capabilities["documentLinkProvider"] =
+      nlohmann::json::object({{"resolveProvider", false}});
+  capabilities["renameProvider"] = true;
   capabilities["documentHighlightProvider"] = true;
   capabilities["documentFormattingProvider"] = true;
   return InitializeResult{

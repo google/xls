@@ -33,6 +33,7 @@
 #include "absl/types/span.h"
 #include "xls/common/status/matchers.h"
 #include "xls/ir/bits.h"
+#include "xls/ir/bits_ops.h"
 #include "xls/ir/function.h"
 #include "xls/ir/function_builder.h"
 #include "xls/ir/interval.h"
@@ -1015,6 +1016,111 @@ TEST(IntervalOpsTest, BitSlice) {
     IntervalSet lhs = FromRanges({{0xa40f, 0xb20a}, {0xc250, 0xc35f}}, 16);
     EXPECT_EQ(BitSlice(lhs, 4, 8),
               FromRanges({{0, 0x20}, {0x25, 0x35}, {0x40, 0xff}}, 8));
+  }
+}
+
+TEST(IntervalOpsTest, BitSliceMatchesExhaustiveOracle) {
+  auto oracle_shrl = [](const IntervalSet& a, int64_t start) {
+    IntervalSet result(a.BitCount());
+    for (const Interval& iv : a.Intervals()) {
+      result.AddInterval(
+          Interval(bits_ops::ShiftRightLogical(iv.LowerBound(), start),
+                   bits_ops::ShiftRightLogical(iv.UpperBound(), start)));
+    }
+    result.Normalize();
+    return result;
+  };
+  auto oracle_bitslice = [](const IntervalSet& a, int64_t start,
+                            int64_t width) {
+    IntervalSet shifted(width);
+    if (a.IsEmpty()) {
+      return shifted;
+    }
+    if (width == 0) {
+      return IntervalSet::Maximal(0);
+    }
+    for (const Interval& iv : a.Intervals()) {
+      int64_t lo = static_cast<int64_t>(*iv.LowerBound().ToUint64());
+      int64_t hi = static_cast<int64_t>(*iv.UpperBound().ToUint64());
+      for (int64_t v = lo; v <= hi; ++v) {
+        Bits b = bits_ops::ShiftRightLogical(UBits(v, a.BitCount()), start);
+        shifted.AddInterval(Interval::Precise(b.Slice(0, width)));
+      }
+    }
+    shifted.Normalize();
+    return shifted;
+  };
+  for (int64_t in_w = 0; in_w <= 4; ++in_w) {
+    const int64_t max_val = (1 << in_w) - 1;
+    // Empty input set.
+    IntervalSet empty(in_w);
+    for (int64_t start = 0; start <= in_w + 2; ++start) {
+      EXPECT_EQ(Shrl(empty, IntervalSet::Precise(UBits(start, 64))), empty);
+      for (int64_t width = 0; width <= in_w; ++width) {
+        EXPECT_EQ(BitSlice(empty, start, width),
+                  oracle_bitslice(empty, start, width))
+            << "empty in_w=" << in_w << " start=" << start
+            << " width=" << width;
+      }
+    }
+    // Every single interval [lo, hi].
+    for (int64_t lo = 0; lo <= max_val; ++lo) {
+      for (int64_t hi = lo; hi <= max_val; ++hi) {
+        IntervalSet single = FromRanges({{lo, hi}}, in_w);
+        for (int64_t start = 0; start <= in_w + 2; ++start) {
+          EXPECT_EQ(Shrl(single, IntervalSet::Precise(UBits(start, 64))),
+                    oracle_shrl(single, start))
+              << "shrl single=[" << lo << "," << hi << "] in_w=" << in_w
+              << " start=" << start;
+          for (int64_t width = 0; width <= in_w; ++width) {
+            EXPECT_EQ(BitSlice(single, start, width),
+                      oracle_bitslice(single, start, width))
+                << "single=[" << lo << "," << hi << "] in_w=" << in_w
+                << " start=" << start << " width=" << width;
+          }
+        }
+      }
+    }
+  }
+  // Precise oversized shift amounts (>= int64_t max and > uint64_t max) should
+  // yield precise zero (or empty for empty LHS).
+  IntervalSet lhs128 = IntervalSet::Of({
+      Interval(bits_ops::Concat({UBits(0x1234, 64), UBits(0x00ff, 64)}),
+               bits_ops::Concat({UBits(0x1234, 64), UBits(0x01ff, 64)})),
+      Interval(bits_ops::Concat({UBits(0x5678, 64), UBits(0xf000, 64)}),
+               bits_ops::Concat({UBits(0x5679, 64), UBits(0x0010, 64)})),
+  });
+  IntervalSet huge_shift =
+      IntervalSet::Precise(bits_ops::Concat({UBits(1, 64), UBits(0, 64)}));
+  EXPECT_EQ(Shrl(lhs128, IntervalSet::Precise(UBits(uint64_t{1} << 63, 64))),
+            IntervalSet::Precise(Bits(128)));
+  EXPECT_EQ(Shrl(lhs128, huge_shift), IntervalSet::Precise(Bits(128)));
+  EXPECT_EQ(Shrl(IntervalSet(128), huge_shift), IntervalSet(128));
+  EXPECT_EQ(Shrl(lhs128, IntervalSet(128)), IntervalSet(128));
+  // Shift by a 0-bit precise zero leaves `a` unchanged.
+  EXPECT_EQ(Shrl(FromRanges({{3, 7}}, 4), IntervalSet::Precise(Bits(0))),
+            FromRanges({{3, 7}}, 4));
+  // Multi-interval wraparound and wide (>64-bit) slices.
+  for (int64_t start : {0, 4, 8, 60, 64, 120, 128, 200}) {
+    EXPECT_EQ(Shrl(lhs128, IntervalSet::Precise(UBits(start, 64))),
+              oracle_shrl(lhs128, start))
+        << "wide shrl start=" << start;
+    for (int64_t width : {0, 1, 8, 16, 64, 80}) {
+      EXPECT_EQ(BitSlice(lhs128, start, width),
+                Truncate(oracle_shrl(lhs128, start), width))
+          << "wide start=" << start << " width=" << width;
+    }
+  }
+  IntervalSet max_wide = IntervalSet::Maximal(128);
+  for (int64_t start : {0, 63, 120, 127, 128}) {
+    EXPECT_EQ(Shrl(max_wide, IntervalSet::Precise(UBits(start, 64))),
+              oracle_shrl(max_wide, start))
+        << "max_wide shrl start=" << start;
+    for (int64_t width : {0, 1, 8, 16, 128}) {
+      EXPECT_EQ(BitSlice(max_wide, start, width),
+                Truncate(oracle_shrl(max_wide, start), width))
+          << "max_wide start=" << start << " width=" << width;
+    }
   }
 }
 

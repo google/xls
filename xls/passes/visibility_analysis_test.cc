@@ -483,7 +483,7 @@ TEST_F(VisibilityAnalysisTest, VisibilityThroughAndStableSortTieBreaker) {
   XLS_ASSERT_OK(nda.Attach(f));
   std::unique_ptr<BddQueryEngine> bdd_engine = BddQueryEngine::MakeDefault();
   XLS_ASSERT_OK(bdd_engine->Populate(f));
-  // Both params a and b have path_count 2, and a & b has path_count 3.
+  // Both params a and b have complexity 2, and a & b has complexity 3.
   // With edge_term_limit = 2, only the first sorted operand fits.
   XLS_ASSERT_OK_AND_ASSIGN(OperandVisibilityAnalysis operand_visibility,
                            OperandVisibilityAnalysis::Create(
@@ -751,11 +751,11 @@ TEST_F(VisibilityAnalysisTest, VisibilityAvoidsSaturatingOnOperands) {
   // 'fewer_terms'. Too few terms that will saturate if 'lots_of_terms' is
   // included. 'Unknown' is always ignored because it is fully unknown.
   int64_t term_limit = 4;
-  ASSERT_TRUE(term_limit > bdd_engine->bdd().path_count(simple_bit));
-  ASSERT_TRUE(bdd_engine->bdd().path_count(simple_bit) <
-              bdd_engine->bdd().path_count(fewer_terms_bit));
-  ASSERT_TRUE(bdd_engine->bdd().path_count(fewer_terms_bit) <
-              bdd_engine->bdd().path_count(lots_of_terms_bit));
+  ASSERT_TRUE(term_limit > bdd_engine->bdd().complexity(simple_bit));
+  ASSERT_TRUE(bdd_engine->bdd().complexity(simple_bit) <
+              bdd_engine->bdd().complexity(fewer_terms_bit));
+  ASSERT_TRUE(bdd_engine->bdd().complexity(fewer_terms_bit) <
+              bdd_engine->bdd().complexity(lots_of_terms_bit));
 
   XLS_ASSERT_OK_AND_ASSIGN(
       auto operand_visibility,
@@ -800,9 +800,9 @@ TEST_F(VisibilityAnalysisTest, VisibilityFallbackToPruningExpensiveEdges) {
   LazyPostDominatorAnalysis post_dom;
   XLS_ASSERT_OK(post_dom.Attach(f));
   // Enough to saturate the many selects on x, but not 'simple'
-  int64_t path_limit = 4;
+  int64_t complexity_limit = 4;
   std::unique_ptr<BddQueryEngine> bdd_engine =
-      std::make_unique<BddQueryEngine>(path_limit);
+      std::make_unique<BddQueryEngine>(complexity_limit);
   XLS_ASSERT_OK(bdd_engine->Populate(f));
   BinaryDecisionDiagram& bdd = bdd_engine->bdd();
 
@@ -826,13 +826,13 @@ TEST_F(VisibilityAnalysisTest, VisibilityFallbackToPostDominatorIfManyEdges) {
   auto p = CreatePackage();
   FunctionBuilder fb(TestName(), p.get());
 
-  // The necessary path count on the BDD to ensure edge pruning succeeds at
+  // The necessary complexity on the BDD to ensure edge pruning succeeds at
   // producing a conservative visibility expression more expressive than just
   // the post dominator's own visibility.
   int64_t num_selects = 10;
   int64_t max_edge_pruning = 5;
-  int64_t bdd_can_path_remaining_edges = 150;
-  int64_t bdd_cannot_path_remaining_edges = 100;
+  int64_t bdd_can_fit_remaining_edges = 150;
+  int64_t bdd_cannot_fit_remaining_edges = 100;
 
   BValue ops1 = fb.Param("op1", p->GetBitsType(num_selects));
   BValue ops2 = fb.Param("op2", p->GetBitsType(num_selects));
@@ -858,7 +858,7 @@ TEST_F(VisibilityAnalysisTest, VisibilityFallbackToPostDominatorIfManyEdges) {
   XLS_ASSERT_OK(post_dom.Attach(f));
 
   std::unique_ptr<BddQueryEngine> bdd_engine_large =
-      std::make_unique<BddQueryEngine>(bdd_can_path_remaining_edges);
+      std::make_unique<BddQueryEngine>(bdd_can_fit_remaining_edges);
   XLS_ASSERT_OK(bdd_engine_large->Populate(f));
   XLS_ASSERT_OK_AND_ASSIGN(
       auto operand_visibility_large,
@@ -880,7 +880,7 @@ TEST_F(VisibilityAnalysisTest, VisibilityFallbackToPostDominatorIfManyEdges) {
             bdd_engine_large->bdd().one());
 
   std::unique_ptr<BddQueryEngine> bdd_engine_small =
-      std::make_unique<BddQueryEngine>(bdd_cannot_path_remaining_edges);
+      std::make_unique<BddQueryEngine>(bdd_cannot_fit_remaining_edges);
   XLS_ASSERT_OK(bdd_engine_small->Populate(f));
   XLS_ASSERT_OK_AND_ASSIGN(
       auto operand_visibility_small,
@@ -1155,13 +1155,13 @@ TEST_F(VisibilityAnalysisTest, VisibilityThroughManyAndsSelects) {
       GetSaturatingNodeBits(lit103_16.node(), *analyses.bdd_engine));
   SaturatingBddNodeIndex op_is_103 =
       analyses.bdd_engine->evaluator().Equals(op_bits, lit103_16_bits);
-  ASSERT_FALSE(HasTooManyPaths(op_is_103));
+  ASSERT_FALSE(IsBddSaturated(op_is_103));
   XLS_ASSERT_OK_AND_ASSIGN(
       std::vector<SaturatingBddNodeIndex> lit1_4_bits,
       GetSaturatingNodeBits(lit1_4.node(), *analyses.bdd_engine));
   SaturatingBddNodeIndex other_op_is_1 =
       analyses.bdd_engine->evaluator().Equals(other_op_bits, lit1_4_bits);
-  ASSERT_FALSE(HasTooManyPaths(other_op_is_1));
+  ASSERT_FALSE(IsBddSaturated(other_op_is_1));
   EXPECT_EQ(bdd.Implies(ToBddNode(op_is_103), ToBddNode(other_op_is_1)),
             bdd.one());
 
@@ -1170,7 +1170,7 @@ TEST_F(VisibilityAnalysisTest, VisibilityThroughManyAndsSelects) {
       GetSaturatingNodeBits(lit105_16.node(), *analyses.bdd_engine));
   SaturatingBddNodeIndex op_is_105 =
       analyses.bdd_engine->evaluator().Equals(op_bits, lit105_16_bits);
-  ASSERT_FALSE(HasTooManyPaths(op_is_105));
+  ASSERT_FALSE(IsBddSaturated(op_is_105));
   EXPECT_EQ(bdd.Implies(bdd.And(bdd.Not(ToBddNode(op_is_103)),
                                 bdd.Not(ToBddNode(op_is_105))),
                         bdd.Not(ToBddNode(other_op_is_1))),
@@ -1354,9 +1354,9 @@ TEST_F(VisibilityAnalysisTest, ContractedDagSaturation) {
   BValue b1 = fb.Not(x);
   BValue b2 = fb.Identity(x);
 
-  // Each branch fits within `path_limit = 6`, while OR-ing `b1` and `b2`
+  // Each branch fits within `complexity_limit = 6`, while OR-ing `b1` and `b2`
   // saturates. Once `cond1` is pruned, `s2 | cond2` fits in the BDD.
-  int64_t path_limit = 6;
+  int64_t complexity_limit = 6;
   BValue cond1 = fb.Or(fb.BitSlice(sel, 0, 1), fb.BitSlice(sel, 1, 1));
   BValue s2 = fb.BitSlice(sel, 2, 1);
   BValue cond2 = fb.BitSlice(sel, 3, 1);
@@ -1369,7 +1369,7 @@ TEST_F(VisibilityAnalysisTest, ContractedDagSaturation) {
   XLS_ASSERT_OK(nda.Attach(f));
   LazyPostDominatorAnalysis post_dom;
   XLS_ASSERT_OK(post_dom.Attach(f));
-  auto bdd_engine = std::make_unique<BddQueryEngine>(path_limit);
+  auto bdd_engine = std::make_unique<BddQueryEngine>(complexity_limit);
   XLS_ASSERT_OK(bdd_engine->Populate(f));
   BinaryDecisionDiagram& bdd = bdd_engine->bdd();
   XLS_ASSERT_OK_AND_ASSIGN(
@@ -1532,11 +1532,12 @@ TEST_F(VisibilityAnalysisTest, UnboundedBddQueryEngineDoesNotFalselySaturate) {
   XLS_ASSERT_OK(nda.Attach(f));
   LazyPostDominatorAnalysis post_dom;
   XLS_ASSERT_OK(post_dom.Attach(f));
-  BddQueryEngine unbounded_engine(/*path_limit=*/0);
+  BddQueryEngine unbounded_engine(/*complexity_limit=*/0);
   XLS_ASSERT_OK(unbounded_engine.Populate(f));
-  XLS_ASSERT_OK_AND_ASSIGN(auto operand_vis, OperandVisibilityAnalysis::Create(
-                                                 unbounded_engine.path_limit(),
-                                                 &nda, &unbounded_engine));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      auto operand_vis,
+      OperandVisibilityAnalysis::Create(unbounded_engine.complexity_limit(),
+                                        &nda, &unbounded_engine));
   XLS_ASSERT_OK_AND_ASSIGN(
       auto visibility,
       VisibilityAnalysis::Create(&operand_vis, &unbounded_engine, &post_dom));

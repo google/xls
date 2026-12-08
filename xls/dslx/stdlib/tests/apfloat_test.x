@@ -13,74 +13,56 @@
 // limitations under the License.
 
 import apfloat;
+import bfloat16;
+import float32;
+import float64;
+import hfloat16;
 import std;
+
+type BF16 = bfloat16::BF16;
+type F32 = float32::F32;
+type F64 = float64::F64;
+type HF16 = hfloat16::HF16;
 
 #[test]
 fn qnan_test() {
-    let expected = apfloat::APFloat<8, 23> { sign: 0, bexp: 0xff, fraction: 0x400000 };
-    let actual = apfloat::qnan<8, 23>();
-    assert_eq(actual, expected);
-
-    let expected = apfloat::APFloat<4, 2> { sign: 0, bexp: 0xf, fraction: 0x2 };
-    let actual = apfloat::qnan<4, 2>();
-    assert_eq(actual, expected);
+    assert_eq(apfloat::qnan<8, 23>(), F32 { sign: 0, bexp: 0xff, fraction: 0x400000 });
+    assert_eq(apfloat::qnan<4, 2>(), apfloat::APFloat<4, 2> { sign: 0, bexp: 0xf, fraction: 0x2 });
 }
 
 #[test]
 fn inf_test() {
-    let expected = apfloat::APFloat<8, 23> { sign: 0, bexp: 0xff, fraction: 0x0 };
-    let actual = apfloat::inf<8, 23>(0);
-    assert_eq(actual, expected);
-
-    let expected = apfloat::APFloat<4, 2> { sign: 0, bexp: 0xf, fraction: 0x0 };
-    let actual = apfloat::inf<4, 2>(0);
-    assert_eq(actual, expected);
+    assert_eq(apfloat::inf<8, 23>(0), F32 { sign: 0, bexp: 0xff, fraction: 0x0 });
+    assert_eq(apfloat::inf<4, 2>(0), apfloat::APFloat<4, 2> { sign: 0, bexp: 0xf, fraction: 0x0 });
 }
 
 #[test]
 fn abs_test() {
-    let expected = apfloat::APFloat<8, 23> { sign: 0, bexp: 0x7f, fraction: 0x0 };
-    let actual =
-        apfloat::abs<8, 23>(apfloat::APFloat<8, 23> { sign: 1, bexp: 0x7f, fraction: 0x0 });
-    assert_eq(actual, expected);
-
-    let expected = apfloat::APFloat<8, 23> { sign: 0, bexp: 0xff, fraction: 0x3645A2 };
-    let actual =
-        apfloat::abs<8, 23>(apfloat::APFloat<8, 23> { sign: 1, bexp: 0xff, fraction: 0x3645A2 });
-    assert_eq(actual, expected);
+    assert_eq(
+        apfloat::abs<8, 23>(F32 { sign: 1, bexp: 0x7f, fraction: 0x0 }),
+        F32 { sign: 0, bexp: 0x7f, fraction: 0x0 });
+    assert_eq(
+        apfloat::abs<8, 23>(F32 { sign: 1, bexp: 0xff, fraction: 0x3645A2 }),
+        F32 { sign: 0, bexp: 0xff, fraction: 0x3645A2 });
 }
 
 #[test]
 fn zero_test() {
-    let expected = apfloat::APFloat<8, 23> { sign: 0, bexp: 0x0, fraction: 0x0 };
-    let actual = apfloat::zero<8, 23>(0);
-    assert_eq(actual, expected);
-
-    let expected = apfloat::APFloat<4, 2> { sign: 1, bexp: 0x0, fraction: 0x0 };
-    let actual = apfloat::zero<4, 2>(1);
-    assert_eq(actual, expected);
+    assert_eq(apfloat::zero<8, 23>(0), F32 { sign: 0, bexp: 0x0, fraction: 0x0 });
+    assert_eq(apfloat::zero<4, 2>(1), apfloat::APFloat<4, 2> { sign: 1, bexp: 0x0, fraction: 0x0 });
 }
 
 #[test]
 fn one_test() {
-    let expected = apfloat::APFloat<8, 23> { sign: 0, bexp: 0x7f, fraction: 0x0 };
-    let actual = apfloat::one<8, 23>(0);
-    assert_eq(actual, expected);
-
-    let expected = apfloat::APFloat<4, 2> { sign: 0, bexp: 0x7, fraction: 0x0 };
-    let actual = apfloat::one<4, 2>(0);
-    assert_eq(actual, expected);
+    assert_eq(apfloat::one<8, 23>(0), F32 { sign: 0, bexp: 0x7f, fraction: 0x0 });
+    assert_eq(apfloat::one<4, 2>(0), apfloat::APFloat<4, 2> { sign: 0, bexp: 0x7, fraction: 0x0 });
 }
 
 #[test]
 fn max_normal_test() {
-    let expected = apfloat::APFloat<8, 23> { sign: 0, bexp: 0xfe, fraction: 0x7fffff };
-    let actual = apfloat::max_normal<8, 23>(0);
-    assert_eq(actual, expected);
-
-    let expected = apfloat::APFloat<4, 2> { sign: 1, bexp: 0xe, fraction: 0x3 };
-    let actual = apfloat::max_normal<4, 2>(1);
-    assert_eq(actual, expected);
+    assert_eq(apfloat::max_normal<8, 23>(0), F32 { sign: 0, bexp: 0xfe, fraction: 0x7fffff });
+    assert_eq(
+        apfloat::max_normal<4, 2>(1), apfloat::APFloat<4, 2> { sign: 1, bexp: 0xe, fraction: 0x3 });
 }
 
 #[test]
@@ -99,118 +81,78 @@ fn test_min_normal_exp() {
 fn exponent_bias_test() {
     const F32_EXP_SZ = u32:8;
     const F32_FRACTION_SZ = u32:23;
-    let expected = s8:127;
-    let input = apfloat::one<F32_EXP_SZ, F32_FRACTION_SZ>(false);
-    let actual = apfloat::exponent_bias(input);
-    assert_eq(actual, expected);
+    assert_eq(apfloat::exponent_bias(apfloat::one<F32_EXP_SZ, F32_FRACTION_SZ>(false)), s8:127);
 
     const BF19_EXP_SZ = u32:8;
     const BF19_FRACTION_SZ = u32:10;
-    let expected = s8:127;
-    let input = apfloat::one<BF19_EXP_SZ, BF19_FRACTION_SZ>(false);
-    let actual = apfloat::exponent_bias(input);
-    assert_eq(actual, expected);
+    assert_eq(apfloat::exponent_bias(apfloat::one<BF19_EXP_SZ, BF19_FRACTION_SZ>(false)), s8:127);
 
     const BF16_EXP_SZ = u32:8;
     const BF16_FRACTION_SZ = u32:7;
-    let expected = s8:127;
-    let input = apfloat::one<BF16_EXP_SZ, BF16_FRACTION_SZ>(false);
-    let actual = apfloat::exponent_bias(input);
-    assert_eq(actual, expected);
+    assert_eq(apfloat::exponent_bias(apfloat::one<BF16_EXP_SZ, BF16_FRACTION_SZ>(false)), s8:127);
 
     const FP16_EXP_SZ = u32:5;
     const FP16_FRACTION_SZ = u32:10;
-    let expected = s5:15;
-    let input = apfloat::one<FP16_EXP_SZ, FP16_FRACTION_SZ>(false);
-    let actual = apfloat::exponent_bias(input);
-    assert_eq(actual, expected);
+    assert_eq(apfloat::exponent_bias(apfloat::one<FP16_EXP_SZ, FP16_FRACTION_SZ>(false)), s5:15);
 }
 
 #[test]
 fn unbiased_exponent_zero_test() {
-    let expected = s8:-127;
-    let actual = apfloat::unbiased_exponent<8, 23>(apfloat::zero<8, 23>(false));
-    assert_eq(actual, expected);
-
-    let actual = apfloat::unbiased_exponent<8, 23>(apfloat::zero<8, 23>(true));
-    assert_eq(actual, expected);
+    assert_eq(apfloat::unbiased_exponent<8, 23>(apfloat::zero<8, 23>(false)), s8:-127);
+    assert_eq(apfloat::unbiased_exponent<8, 23>(apfloat::zero<8, 23>(true)), s8:-127);
 }
 
 #[test]
 fn unbiased_exponent_one_test() {
-    let expected = s8:0;
-    let actual = apfloat::unbiased_exponent<8, 23>(apfloat::one<8, 23>(false));
-    assert_eq(actual, expected);
-
-    let actual = apfloat::unbiased_exponent<8, 23>(apfloat::one<8, 23>(true));
-    assert_eq(actual, expected);
+    assert_eq(apfloat::unbiased_exponent<8, 23>(apfloat::one<8, 23>(false)), s8:0);
+    assert_eq(apfloat::unbiased_exponent<8, 23>(apfloat::one<8, 23>(true)), s8:0);
 }
 
 #[test]
 fn unbiased_exponent_two_test() {
-    let expected = s8:1;
-    let two = apfloat::APFloat<8, 23> { sign: 0, bexp: 128, fraction: 0 };
-    let actual = apfloat::unbiased_exponent<8, 23>(two);
-    assert_eq(actual, expected);
+    let two = F32 { sign: 0, bexp: 128, fraction: 0 };
+    assert_eq(apfloat::unbiased_exponent<8, 23>(two), s8:1);
 
-    let minus_two = apfloat::APFloat<8, 23> { sign: 1, bexp: 128, fraction: 0 };
-    let actual = apfloat::unbiased_exponent<8, 23>(minus_two);
-    assert_eq(actual, expected);
+    let minus_two = F32 { sign: 1, bexp: 128, fraction: 0 };
+    assert_eq(apfloat::unbiased_exponent<8, 23>(minus_two), s8:1);
 }
 
 #[test]
 fn unbiased_exponent_half_test() {
-    let half = apfloat::APFloat<8, 23> { sign: 0, bexp: 126, fraction: 0 };
-    let expected = s8:-1;
-    let actual = apfloat::unbiased_exponent<8, 23>(half);
-    assert_eq(actual, expected);
+    let half = F32 { sign: 0, bexp: 126, fraction: 0 };
+    assert_eq(apfloat::unbiased_exponent<8, 23>(half), s8:-1);
 
-    let minus_half = apfloat::APFloat<8, 23> { sign: 0, bexp: 126, fraction: 0 };
-    let actual = apfloat::unbiased_exponent<8, 23>(minus_half);
-    assert_eq(actual, expected);
+    let minus_half = F32 { sign: 0, bexp: 126, fraction: 0 };
+    assert_eq(apfloat::unbiased_exponent<8, 23>(minus_half), s8:-1);
 }
 
 #[test]
 fn unbiased_exponent_subnormal_test() {
-    let expected = s8:-127;
-    let actual = apfloat::unbiased_exponent<8, 23>(
-        apfloat::APFloat<8, 23> { sign: 0, bexp: 0, fraction: 42 });
-    assert_eq(actual, expected);
+    assert_eq(apfloat::unbiased_exponent<8, 23>(F32 { sign: 0, bexp: 0, fraction: 42 }), s8:-127);
 }
 
 #[test]
 fn unbiased_exponent_inf_nan_test() {
-    let expected = s8:-128;
-
     // inf
-    let actual = apfloat::unbiased_exponent(apfloat::inf<8, 23>(false));
-    assert_eq(actual, expected);
+    assert_eq(apfloat::unbiased_exponent(apfloat::inf<8, 23>(false)), s8:-128);
 
     // -inf
-    let actual = apfloat::unbiased_exponent(apfloat::inf<8, 23>(true));
-    assert_eq(actual, expected);
+    assert_eq(apfloat::unbiased_exponent(apfloat::inf<8, 23>(true)), s8:-128);
 
     // NaN
-    let actual = apfloat::unbiased_exponent(apfloat::qnan<8, 23>());
-    assert_eq(actual, expected);
+    assert_eq(apfloat::unbiased_exponent(apfloat::qnan<8, 23>()), s8:-128);
 }
 
 #[test]
 fn bias_test() {
     // Normal.
-    let expected = u8:127;
-    let actual = apfloat::bias<8>(0);
-    assert_eq(expected, actual);
+    assert_eq(u8:127, apfloat::bias<8>(0));
 
     // Inf or NaN.
-    let expected = u8:255;
-    let actual = apfloat::bias<8>(-128);
-    assert_eq(expected, actual);
+    assert_eq(u8:255, apfloat::bias<8>(-128));
 
     // Zero or subnormal.
-    let expected = u8:0;
-    let actual = apfloat::bias<8>(-127);
-    assert_eq(expected, actual);
+    assert_eq(u8:0, apfloat::bias<8>(-127));
 }
 
 #[test]
@@ -460,14 +402,8 @@ fn upcast_with_denorms_test() {
 
     let one_bf16 = apfloat::one<BF16_EXP_SZ, BF16_FRACTION_SZ>(0);
     let one_f64 = apfloat::one<F64_EXP_SZ, F64_FRACTION_SZ>(0);
-    let one_dot_5_bf16 = apfloat::APFloat<BF16_EXP_SZ, BF16_FRACTION_SZ> {
-        fraction: u7:1 << (BF16_FRACTION_SZ - 1),
-        ..one_bf16
-    };
-    let one_dot_5_f64 = apfloat::APFloat<F64_EXP_SZ, F64_FRACTION_SZ> {
-        fraction: u52:1 << (F64_FRACTION_SZ - 1),
-        ..one_f64
-    };
+    let one_dot_5_bf16 = BF16 { fraction: u7:1 << (BF16_FRACTION_SZ - 1), ..one_bf16 };
+    let one_dot_5_f64 = F64 { fraction: u52:1 << (F64_FRACTION_SZ - 1), ..one_f64 };
     let zero_f64 = apfloat::zero<F64_EXP_SZ, F64_FRACTION_SZ>(0);
     let neg_zero_f64 = apfloat::zero<F64_EXP_SZ, F64_FRACTION_SZ>(1);
     let zero_bf16 = apfloat::zero<BF16_EXP_SZ, BF16_FRACTION_SZ>(0);
@@ -605,14 +541,8 @@ fn upcast_daz_test() {
 
     let one_bf16 = apfloat::one<BF16_EXP_SZ, BF16_FRACTION_SZ>(0);
     let one_f64 = apfloat::one<F64_EXP_SZ, F64_FRACTION_SZ>(0);
-    let one_dot_5_bf16 = apfloat::APFloat<BF16_EXP_SZ, BF16_FRACTION_SZ> {
-        fraction: u7:1 << (BF16_FRACTION_SZ - 1),
-        ..one_bf16
-    };
-    let one_dot_5_f64 = apfloat::APFloat<F64_EXP_SZ, F64_FRACTION_SZ> {
-        fraction: u52:1 << (F64_FRACTION_SZ - 1),
-        ..one_f64
-    };
+    let one_dot_5_bf16 = BF16 { fraction: u7:1 << (BF16_FRACTION_SZ - 1), ..one_bf16 };
+    let one_dot_5_f64 = F64 { fraction: u52:1 << (F64_FRACTION_SZ - 1), ..one_f64 };
     let zero_f64 = apfloat::zero<F64_EXP_SZ, F64_FRACTION_SZ>(0);
     let neg_zero_f64 = apfloat::zero<F64_EXP_SZ, F64_FRACTION_SZ>(1);
     let zero_bf16 = apfloat::zero<BF16_EXP_SZ, BF16_FRACTION_SZ>(0);
@@ -702,7 +632,6 @@ fn upcast_daz_denormal_test() {
 
 #[quickcheck]
 fn does_downcast_stay_within_one_ulp_rounded(f: apfloat::APFloat<8, 13>) -> bool {
-    type HF16 = apfloat::APFloat<5, 10>;
     let to_away = apfloat::downcast<HF16::FRACTION_SIZE, HF16::EXP_SIZE>(
         f, apfloat::RoundStyle::TIES_TO_AWAY);
     let to_even = apfloat::downcast<HF16::FRACTION_SIZE, HF16::EXP_SIZE>(
@@ -787,7 +716,6 @@ fn downcast_special() {
             minus_zero_f32, apfloat::RoundStyle::TIES_TO_AWAY), minus_zero_fp16);
 
     // stays normalized
-    type F32 = apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ>;
     const SMALLER_EXP_SZ = F32_EXP_SZ - 4;
     type Smaller = apfloat::APFloat<SMALLER_EXP_SZ, F32_FRACTION_SZ>;
     let f = F32 {
@@ -831,12 +759,12 @@ fn downcast_generates_subnormal() {
         fraction: 0b0101_0000,
     };
     // 0b0.001010[10000]
-    let expected_to_even = E4F6 { sign: false, bexp: 0, fraction: 0b00_1010 };
-    let expected_to_away = E4F6 { sign: false, bexp: 0, fraction: 0b00_1011 };
     assert_eq(
-        apfloat::downcast<6, 4>(not_subnormal, apfloat::RoundStyle::TIES_TO_EVEN), expected_to_even);
+        apfloat::downcast<6, 4>(not_subnormal, apfloat::RoundStyle::TIES_TO_EVEN),
+        E4F6 { sign: false, bexp: 0, fraction: 0b00_1010 });
     assert_eq(
-        apfloat::downcast<6, 4>(not_subnormal, apfloat::RoundStyle::TIES_TO_AWAY), expected_to_away);
+        apfloat::downcast<6, 4>(not_subnormal, apfloat::RoundStyle::TIES_TO_AWAY),
+        E4F6 { sign: false, bexp: 0, fraction: 0b00_1011 });
 
     // always down.
     let not_subnormal = E6F8 {
@@ -874,8 +802,6 @@ fn downcast_generates_subnormal() {
     assert_eq(apfloat::downcast<6, 4>(not_subnormal, apfloat::RoundStyle::TIES_TO_EVEN), expected);
     assert_eq(apfloat::downcast<6, 4>(not_subnormal, apfloat::RoundStyle::TIES_TO_AWAY), expected);
 
-    type F32 = apfloat::APFloat<8, 23>;
-    type HF16 = apfloat::APFloat<5, 10>;
     let not_subnormal = F32 {
         sign: false,
         bexp: apfloat::bias<8>(apfloat::min_normal_exp<HF16::EXP_SIZE>() as s8 - 1),
@@ -926,12 +852,12 @@ fn downcast_generates_subnormal() {
         bexp: apfloat::bias<8>(apfloat::min_normal_exp<HF16::EXP_SIZE>() as s8 - 11),
         fraction: 0,
     };
-    let expected_away = HF16 { sign: false, bexp: 0, fraction: 0b00_0000_0001 };
-    let expected_even = HF16 { sign: false, bexp: 0, fraction: 0b00_0000_0000 };
     assert_eq(
-        apfloat::downcast<10, 5>(not_subnormal, apfloat::RoundStyle::TIES_TO_EVEN), expected_even);
+        apfloat::downcast<10, 5>(not_subnormal, apfloat::RoundStyle::TIES_TO_EVEN),
+        HF16 { sign: false, bexp: 0, fraction: 0b00_0000_0000 });
     assert_eq(
-        apfloat::downcast<10, 5>(not_subnormal, apfloat::RoundStyle::TIES_TO_AWAY), expected_away);
+        apfloat::downcast<10, 5>(not_subnormal, apfloat::RoundStyle::TIES_TO_AWAY),
+        HF16 { sign: false, bexp: 0, fraction: 0b00_0000_0001 });
 
     // Rounds up
     let not_subnormal = F32 {
@@ -939,12 +865,12 @@ fn downcast_generates_subnormal() {
         bexp: apfloat::bias<8>(apfloat::min_normal_exp<HF16::EXP_SIZE>() as s8 - 3),
         fraction: u10:0b00_0000_0110 ++ u13:0,
     };
-    let expected_away = HF16 { sign: false, bexp: 0, fraction: 0b00_1000_0001 };
-    let expected_even = HF16 { sign: false, bexp: 0, fraction: 0b00_1000_0001 };
     assert_eq(
-        apfloat::downcast<10, 5>(not_subnormal, apfloat::RoundStyle::TIES_TO_EVEN), expected_even);
+        apfloat::downcast<10, 5>(not_subnormal, apfloat::RoundStyle::TIES_TO_EVEN),
+        HF16 { sign: false, bexp: 0, fraction: 0b00_1000_0001 });
     assert_eq(
-        apfloat::downcast<10, 5>(not_subnormal, apfloat::RoundStyle::TIES_TO_AWAY), expected_away);
+        apfloat::downcast<10, 5>(not_subnormal, apfloat::RoundStyle::TIES_TO_AWAY),
+        HF16 { sign: false, bexp: 0, fraction: 0b00_1000_0001 });
 
     // Rounds down
     let not_subnormal = F32 {
@@ -952,50 +878,49 @@ fn downcast_generates_subnormal() {
         bexp: apfloat::bias<8>(apfloat::min_normal_exp<HF16::EXP_SIZE>() as s8 - 3),
         fraction: u10:0b00_0000_0011 ++ u13:0,
     };
-    let expected_away = HF16 { sign: false, bexp: 0, fraction: 0b00_1000_0000 };
-    let expected_even = HF16 { sign: false, bexp: 0, fraction: 0b00_1000_0000 };
     assert_eq(
-        apfloat::downcast<10, 5>(not_subnormal, apfloat::RoundStyle::TIES_TO_EVEN), expected_even);
+        apfloat::downcast<10, 5>(not_subnormal, apfloat::RoundStyle::TIES_TO_EVEN),
+        HF16 { sign: false, bexp: 0, fraction: 0b00_1000_0000 });
     assert_eq(
-        apfloat::downcast<10, 5>(not_subnormal, apfloat::RoundStyle::TIES_TO_AWAY), expected_away);
+        apfloat::downcast<10, 5>(not_subnormal, apfloat::RoundStyle::TIES_TO_AWAY),
+        HF16 { sign: false, bexp: 0, fraction: 0b00_1000_0000 });
 
     let not_subnormal = F32 {
         sign: false,
         bexp: apfloat::bias<8>(apfloat::min_normal_exp<HF16::EXP_SIZE>() as s8 - 3),
         fraction: u10:0b00_0000_0100 ++ u13:0,
     };
-    let expected_away = HF16 { sign: false, bexp: 0, fraction: 0b00_1000_0001 };
-    let expected_even = HF16 { sign: false, bexp: 0, fraction: 0b00_1000_0000 };
     assert_eq(
-        apfloat::downcast<10, 5>(not_subnormal, apfloat::RoundStyle::TIES_TO_EVEN), expected_even);
+        apfloat::downcast<10, 5>(not_subnormal, apfloat::RoundStyle::TIES_TO_EVEN),
+        HF16 { sign: false, bexp: 0, fraction: 0b00_1000_0000 });
     assert_eq(
-        apfloat::downcast<10, 5>(not_subnormal, apfloat::RoundStyle::TIES_TO_AWAY), expected_away);
+        apfloat::downcast<10, 5>(not_subnormal, apfloat::RoundStyle::TIES_TO_AWAY),
+        HF16 { sign: false, bexp: 0, fraction: 0b00_1000_0001 });
 
     let not_subnormal = F32 {
         sign: false,
         bexp: apfloat::bias<8>(apfloat::min_normal_exp<HF16::EXP_SIZE>() as s8 - 3),
         fraction: u10:0b00_0000_1100 ++ u13:0,
     };
-    let expected_away = HF16 { sign: false, bexp: 0, fraction: 0b00_1000_0010 };
-    let expected_even = HF16 { sign: false, bexp: 0, fraction: 0b00_1000_0010 };
     assert_eq(
-        apfloat::downcast<10, 5>(not_subnormal, apfloat::RoundStyle::TIES_TO_EVEN), expected_even);
+        apfloat::downcast<10, 5>(not_subnormal, apfloat::RoundStyle::TIES_TO_EVEN),
+        HF16 { sign: false, bexp: 0, fraction: 0b00_1000_0010 });
     assert_eq(
-        apfloat::downcast<10, 5>(not_subnormal, apfloat::RoundStyle::TIES_TO_AWAY), expected_away);
+        apfloat::downcast<10, 5>(not_subnormal, apfloat::RoundStyle::TIES_TO_AWAY),
+        HF16 { sign: false, bexp: 0, fraction: 0b00_1000_0010 });
 
     let not_subnormal = F32 {
         sign: false,
         bexp: apfloat::bias<8>(apfloat::min_normal_exp<HF16::EXP_SIZE>() as s8 - 3),
         fraction: 0b100_1001_0111_1011_1110_1001,
     };
-    let expected_away = HF16 { sign: false, bexp: 0, fraction: 0b00_1100_1001 };
-    let expected_even = HF16 { sign: false, bexp: 0, fraction: 0b00_1100_1001 };
     assert_eq(
-        apfloat::downcast<10, 5>(not_subnormal, apfloat::RoundStyle::TIES_TO_EVEN), expected_even);
+        apfloat::downcast<10, 5>(not_subnormal, apfloat::RoundStyle::TIES_TO_EVEN),
+        HF16 { sign: false, bexp: 0, fraction: 0b00_1100_1001 });
     assert_eq(
-        apfloat::downcast<10, 5>(not_subnormal, apfloat::RoundStyle::TIES_TO_AWAY), expected_away);
+        apfloat::downcast<10, 5>(not_subnormal, apfloat::RoundStyle::TIES_TO_AWAY),
+        HF16 { sign: false, bexp: 0, fraction: 0b00_1100_1001 });
 
-    type F64 = apfloat::APFloat<11, 52>;
     let not_subnormal = F64 {
         sign: false,
         bexp: apfloat::bias<F64::EXP_SIZE>(apfloat::min_normal_exp<F32::EXP_SIZE>() as s11 - 3),
@@ -1067,15 +992,13 @@ fn downcast_raz_fp32_to_fp16_test() {
                 minus_zero_f32, apfloat::RoundStyle::TIES_TO_AWAY)), minus_zero_fp16);
 
     // subnormals flushed to same-signed 0.0
-    let subnormal_f32 =
-        apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { sign: 0, bexp: 0, fraction: 0x7fffff };
+    let subnormal_f32 = F32 { sign: 0, bexp: 0, fraction: 0x7fffff };
     assert_eq(
         apfloat::subnormals_to_zero(
             apfloat::downcast<FP16_FRACTION_SZ, FP16_EXP_SZ>(
                 subnormal_f32, apfloat::RoundStyle::TIES_TO_AWAY)), zero_fp16);
 
-    let minus_subnormal_f32 =
-        apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { sign: 1, ..subnormal_f32 };
+    let minus_subnormal_f32 = F32 { sign: 1, ..subnormal_f32 };
     assert_eq(
         apfloat::subnormals_to_zero(
             apfloat::downcast<FP16_FRACTION_SZ, FP16_EXP_SZ>(
@@ -1089,73 +1012,61 @@ fn downcast_raz_fp32_to_fp16_test() {
             apfloat::downcast<FP16_FRACTION_SZ, FP16_EXP_SZ>(
                 one_f32, apfloat::RoundStyle::TIES_TO_AWAY)), one_fp16);
 
-    let minus_one_fp16 = apfloat::APFloat<FP16_EXP_SZ, FP16_FRACTION_SZ> { sign: 1, ..one_fp16 };
-    let minus_one_f32 = apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { sign: 1, ..one_f32 };
+    let minus_one_fp16 = HF16 { sign: 1, ..one_fp16 };
+    let minus_one_f32 = F32 { sign: 1, ..one_f32 };
     assert_eq(
         apfloat::subnormals_to_zero(
             apfloat::downcast<FP16_FRACTION_SZ, FP16_EXP_SZ>(
                 minus_one_f32, apfloat::RoundStyle::TIES_TO_AWAY)), minus_one_fp16);
 
     // fraction with no rounding necessary
-    let one_dot_5_f32 =
-        apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { fraction: 0x400000, ..one_f32 };
-    let one_dot_5_fp16 =
-        apfloat::APFloat<FP16_EXP_SZ, FP16_FRACTION_SZ> { fraction: 0x200, ..one_fp16 };
+    let one_dot_5_f32 = F32 { fraction: 0x400000, ..one_f32 };
+    let one_dot_5_fp16 = HF16 { fraction: 0x200, ..one_fp16 };
     assert_eq(
         apfloat::subnormals_to_zero(
             apfloat::downcast<FP16_FRACTION_SZ, FP16_EXP_SZ>(
                 one_dot_5_f32, apfloat::RoundStyle::TIES_TO_AWAY)), one_dot_5_fp16);
 
     // rounds down
-    let not_that_close_to_four_f32 =
-        apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { sign: 0, bexp: 0x80, fraction: 0x7fc000 };
-    let almost_four_fp16 =
-        apfloat::APFloat<FP16_EXP_SZ, FP16_FRACTION_SZ> { sign: 0, bexp: 0x10, fraction: 0x3fe };
+    let not_that_close_to_four_f32 = F32 { sign: 0, bexp: 0x80, fraction: 0x7fc000 };
+    let almost_four_fp16 = HF16 { sign: 0, bexp: 0x10, fraction: 0x3fe };
     assert_eq(
         apfloat::subnormals_to_zero(
             apfloat::downcast<FP16_FRACTION_SZ, FP16_EXP_SZ>(
                 not_that_close_to_four_f32, apfloat::RoundStyle::TIES_TO_AWAY)), almost_four_fp16);
 
     // rounds up tie to away
-    let getting_closer_to_four_f32 =
-        apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { sign: 0, bexp: 0x80, fraction: 0x7fe000 };
-    let four_fp16 =
-        apfloat::APFloat<FP16_EXP_SZ, FP16_FRACTION_SZ> { sign: 0, bexp: 0x10, fraction: 0x3ff };
+    let getting_closer_to_four_f32 = F32 { sign: 0, bexp: 0x80, fraction: 0x7fe000 };
+    let four_fp16 = HF16 { sign: 0, bexp: 0x10, fraction: 0x3ff };
     assert_eq(
         apfloat::subnormals_to_zero(
             apfloat::downcast<FP16_FRACTION_SZ, FP16_EXP_SZ>(
                 getting_closer_to_four_f32, apfloat::RoundStyle::TIES_TO_AWAY)), four_fp16);
 
     // rounds up tie to away.
-    let even_closer_to_four_f32 =
-        apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { sign: 0, bexp: 0x80, fraction: 0x7ff000 };
-    let four_fp16 =
-        apfloat::APFloat<FP16_EXP_SZ, FP16_FRACTION_SZ> { sign: 0, bexp: 0x11, fraction: 0x0 };
+    let even_closer_to_four_f32 = F32 { sign: 0, bexp: 0x80, fraction: 0x7ff000 };
+    let four_fp16 = HF16 { sign: 0, bexp: 0x11, fraction: 0x0 };
     assert_eq(
         apfloat::subnormals_to_zero(
             apfloat::downcast<FP16_FRACTION_SZ, FP16_EXP_SZ>(
                 even_closer_to_four_f32, apfloat::RoundStyle::TIES_TO_AWAY)), four_fp16);
 
     // rounds up
-    let soooo_close_to_four_f32 =
-        apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { sign: 0, bexp: 0x80, fraction: 0x7ff100 };
-    let four_fp16 =
-        apfloat::APFloat<FP16_EXP_SZ, FP16_FRACTION_SZ> { sign: 0, bexp: 0x11, fraction: 0x0 };
+    let soooo_close_to_four_f32 = F32 { sign: 0, bexp: 0x80, fraction: 0x7ff100 };
+    let four_fp16 = HF16 { sign: 0, bexp: 0x11, fraction: 0x0 };
     assert_eq(
         apfloat::subnormals_to_zero(
             apfloat::downcast<FP16_FRACTION_SZ, FP16_EXP_SZ>(
                 soooo_close_to_four_f32, apfloat::RoundStyle::TIES_TO_AWAY)), four_fp16);
 
     // round up to inf
-    let max_normal_f32 =
-        apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { sign: 0, bexp: 0xfe, fraction: 0x7fffff };
+    let max_normal_f32 = F32 { sign: 0, bexp: 0xfe, fraction: 0x7fffff };
     assert_eq(
         apfloat::subnormals_to_zero(
             apfloat::downcast<FP16_FRACTION_SZ, FP16_EXP_SZ>(
                 max_normal_f32, apfloat::RoundStyle::TIES_TO_AWAY)), inf_fp16);
 
-    let minus_max_normal_f32 =
-        apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { sign: 1, bexp: 0xfe, fraction: 0x7fffff };
+    let minus_max_normal_f32 = F32 { sign: 1, bexp: 0xfe, fraction: 0x7fffff };
     let minus_inf_fp16 = apfloat::inf<FP16_EXP_SZ, FP16_FRACTION_SZ>(1);
     assert_eq(
         apfloat::subnormals_to_zero(
@@ -1194,12 +1105,10 @@ fn downcast_rne_fp32_to_fp16_test() {
     assert_eq(apfloat::downcast_rne<FP16_FRACTION_SZ, FP16_EXP_SZ>(minus_zero_f32), minus_zero_fp16);
 
     // subnormals flushed to same-signed 0.0
-    let subnormal_f32 =
-        apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { sign: 0, bexp: 0, fraction: 0x7fffff };
+    let subnormal_f32 = F32 { sign: 0, bexp: 0, fraction: 0x7fffff };
     assert_eq(apfloat::downcast_rne<FP16_FRACTION_SZ, FP16_EXP_SZ>(subnormal_f32), zero_fp16);
 
-    let minus_subnormal_f32 =
-        apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { sign: 1, ..subnormal_f32 };
+    let minus_subnormal_f32 = F32 { sign: 1, ..subnormal_f32 };
     assert_eq(
         apfloat::downcast_rne<FP16_FRACTION_SZ, FP16_EXP_SZ>(minus_subnormal_f32), minus_zero_fp16);
 
@@ -1208,58 +1117,46 @@ fn downcast_rne_fp32_to_fp16_test() {
     let one_f32 = apfloat::one<F32_EXP_SZ, F32_FRACTION_SZ>(0);
     assert_eq(apfloat::downcast_rne<FP16_FRACTION_SZ, FP16_EXP_SZ>(one_f32), one_fp16);
 
-    let minus_one_fp16 = apfloat::APFloat<FP16_EXP_SZ, FP16_FRACTION_SZ> { sign: 1, ..one_fp16 };
-    let minus_one_f32 = apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { sign: 1, ..one_f32 };
+    let minus_one_fp16 = HF16 { sign: 1, ..one_fp16 };
+    let minus_one_f32 = F32 { sign: 1, ..one_f32 };
     assert_eq(apfloat::downcast_rne<FP16_FRACTION_SZ, FP16_EXP_SZ>(minus_one_f32), minus_one_fp16);
 
     // fraction with no rounding necessary
-    let one_dot_5_f32 =
-        apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { fraction: 0x400000, ..one_f32 };
-    let one_dot_5_fp16 =
-        apfloat::APFloat<FP16_EXP_SZ, FP16_FRACTION_SZ> { fraction: 0x200, ..one_fp16 };
+    let one_dot_5_f32 = F32 { fraction: 0x400000, ..one_f32 };
+    let one_dot_5_fp16 = HF16 { fraction: 0x200, ..one_fp16 };
     assert_eq(apfloat::downcast_rne<FP16_FRACTION_SZ, FP16_EXP_SZ>(one_dot_5_f32), one_dot_5_fp16);
 
     // rounds down
-    let not_that_close_to_four_f32 =
-        apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { sign: 0, bexp: 0x80, fraction: 0x7fc000 };
-    let almost_four_fp16 =
-        apfloat::APFloat<FP16_EXP_SZ, FP16_FRACTION_SZ> { sign: 0, bexp: 0x10, fraction: 0x3fe };
+    let not_that_close_to_four_f32 = F32 { sign: 0, bexp: 0x80, fraction: 0x7fc000 };
+    let almost_four_fp16 = HF16 { sign: 0, bexp: 0x10, fraction: 0x3fe };
     assert_eq(
         apfloat::downcast_rne<FP16_FRACTION_SZ, FP16_EXP_SZ>(not_that_close_to_four_f32),
         almost_four_fp16);
 
     // rounds down tie to even
-    let getting_closer_to_four_f32 =
-        apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { sign: 0, bexp: 0x80, fraction: 0x7fe000 };
-    let almost_four_fp16 =
-        apfloat::APFloat<FP16_EXP_SZ, FP16_FRACTION_SZ> { sign: 0, bexp: 0x10, fraction: 0x3ff };
+    let getting_closer_to_four_f32 = F32 { sign: 0, bexp: 0x80, fraction: 0x7fe000 };
+    let almost_four_fp16 = HF16 { sign: 0, bexp: 0x10, fraction: 0x3ff };
     assert_eq(
         apfloat::downcast_rne<FP16_FRACTION_SZ, FP16_EXP_SZ>(getting_closer_to_four_f32),
         almost_four_fp16);
 
     // rounds up tie to even.
-    let even_closer_to_four_f32 =
-        apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { sign: 0, bexp: 0x80, fraction: 0x7ff000 };
-    let four_fp16 =
-        apfloat::APFloat<FP16_EXP_SZ, FP16_FRACTION_SZ> { sign: 0, bexp: 0x11, fraction: 0x0 };
+    let even_closer_to_four_f32 = F32 { sign: 0, bexp: 0x80, fraction: 0x7ff000 };
+    let four_fp16 = HF16 { sign: 0, bexp: 0x11, fraction: 0x0 };
     assert_eq(
         apfloat::downcast_rne<FP16_FRACTION_SZ, FP16_EXP_SZ>(even_closer_to_four_f32), four_fp16);
 
     // rounds up
-    let soooo_close_to_four_f32 =
-        apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { sign: 0, bexp: 0x80, fraction: 0x7ff100 };
-    let four_fp16 =
-        apfloat::APFloat<FP16_EXP_SZ, FP16_FRACTION_SZ> { sign: 0, bexp: 0x11, fraction: 0x0 };
+    let soooo_close_to_four_f32 = F32 { sign: 0, bexp: 0x80, fraction: 0x7ff100 };
+    let four_fp16 = HF16 { sign: 0, bexp: 0x11, fraction: 0x0 };
     assert_eq(
         apfloat::downcast_rne<FP16_FRACTION_SZ, FP16_EXP_SZ>(soooo_close_to_four_f32), four_fp16);
 
     // round up to inf
-    let max_normal_f32 =
-        apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { sign: 0, bexp: 0xfe, fraction: 0x7fffff };
+    let max_normal_f32 = F32 { sign: 0, bexp: 0xfe, fraction: 0x7fffff };
     assert_eq(apfloat::downcast_rne<FP16_FRACTION_SZ, FP16_EXP_SZ>(max_normal_f32), inf_fp16);
 
-    let minus_max_normal_f32 =
-        apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { sign: 1, bexp: 0xfe, fraction: 0x7fffff };
+    let minus_max_normal_f32 = F32 { sign: 1, bexp: 0xfe, fraction: 0x7fffff };
     let minus_inf_fp16 = apfloat::inf<FP16_EXP_SZ, FP16_FRACTION_SZ>(1);
     assert_eq(
         apfloat::downcast_rne<FP16_FRACTION_SZ, FP16_EXP_SZ>(minus_max_normal_f32), minus_inf_fp16);
@@ -1296,12 +1193,10 @@ fn downcast_rne_fp32_to_bf16_test() {
     assert_eq(apfloat::downcast_rne<BF16_FRACTION_SZ, BF16_EXP_SZ>(minus_zero_f32), minus_zero_fp16);
 
     // subnormals flushed to same-signed 0.0
-    let subnormal_f32 =
-        apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { sign: 0, bexp: 0, fraction: 0x7fffff };
+    let subnormal_f32 = F32 { sign: 0, bexp: 0, fraction: 0x7fffff };
     assert_eq(apfloat::downcast_rne<BF16_FRACTION_SZ, BF16_EXP_SZ>(subnormal_f32), zero_fp16);
 
-    let minus_subnormal_f32 =
-        apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { sign: 1, ..subnormal_f32 };
+    let minus_subnormal_f32 = F32 { sign: 1, ..subnormal_f32 };
     assert_eq(
         apfloat::downcast_rne<BF16_FRACTION_SZ, BF16_EXP_SZ>(minus_subnormal_f32), minus_zero_fp16);
 
@@ -1310,66 +1205,52 @@ fn downcast_rne_fp32_to_bf16_test() {
     let one_f32 = apfloat::one<F32_EXP_SZ, F32_FRACTION_SZ>(0);
     assert_eq(apfloat::downcast_rne<BF16_FRACTION_SZ, BF16_EXP_SZ>(one_f32), one_bf16);
 
-    let minus_one_bf16 = apfloat::APFloat<BF16_EXP_SZ, BF16_FRACTION_SZ> { sign: 1, ..one_bf16 };
-    let minus_one_f32 = apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { sign: 1, ..one_f32 };
+    let minus_one_bf16 = BF16 { sign: 1, ..one_bf16 };
+    let minus_one_f32 = F32 { sign: 1, ..one_f32 };
     assert_eq(apfloat::downcast_rne<BF16_FRACTION_SZ, BF16_EXP_SZ>(minus_one_f32), minus_one_bf16);
 
     // fraction with no rounding necessary
-    let one_dot_5_f32 =
-        apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { fraction: 0x400000, ..one_f32 };
-    let one_dot_5_bf16 =
-        apfloat::APFloat<BF16_EXP_SZ, BF16_FRACTION_SZ> { fraction: 0x40, ..one_bf16 };
+    let one_dot_5_f32 = F32 { fraction: 0x400000, ..one_f32 };
+    let one_dot_5_bf16 = BF16 { fraction: 0x40, ..one_bf16 };
     assert_eq(apfloat::downcast_rne<BF16_FRACTION_SZ, BF16_EXP_SZ>(one_dot_5_f32), one_dot_5_bf16);
 
     // rounds down
-    let pi_f32 =
-        apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { sign: 0, bexp: 0x80, fraction: 0x490fdb };
-    let pi_bf16 =
-        apfloat::APFloat<BF16_EXP_SZ, BF16_FRACTION_SZ> { sign: 0, bexp: 0x80, fraction: 0x49 };
+    let pi_f32 = F32 { sign: 0, bexp: 0x80, fraction: 0x490fdb };
+    let pi_bf16 = BF16 { sign: 0, bexp: 0x80, fraction: 0x49 };
     assert_eq(apfloat::downcast_rne<BF16_FRACTION_SZ, BF16_EXP_SZ>(pi_f32), pi_bf16);
 
     // rounds up
-    let one_third_f32 =
-        apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { sign: 0, bexp: 0x7d, fraction: 0x2aaaab };
-    let one_third_bf16 =
-        apfloat::APFloat<BF16_EXP_SZ, BF16_FRACTION_SZ> { sign: 0, bexp: 0x7d, fraction: 0x2b };
+    let one_third_f32 = F32 { sign: 0, bexp: 0x7d, fraction: 0x2aaaab };
+    let one_third_bf16 = BF16 { sign: 0, bexp: 0x7d, fraction: 0x2b };
     assert_eq(apfloat::downcast_rne<BF16_FRACTION_SZ, BF16_EXP_SZ>(one_third_f32), one_third_bf16);
 
     // rounds down, tie to even
-    let rne_down_f32 =
-        apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { sign: 0, bexp: 0x80, fraction: 0x408000 };
-    let rne_down_bf16 =
-        apfloat::APFloat<BF16_EXP_SZ, BF16_FRACTION_SZ> { sign: 0, bexp: 0x80, fraction: 0x40 };
+    let rne_down_f32 = F32 { sign: 0, bexp: 0x80, fraction: 0x408000 };
+    let rne_down_bf16 = BF16 { sign: 0, bexp: 0x80, fraction: 0x40 };
     assert_eq(apfloat::downcast_rne<BF16_FRACTION_SZ, BF16_EXP_SZ>(rne_down_f32), rne_down_bf16);
 
     // rounds up, tie to even
-    let rne_up_f32 =
-        apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { sign: 0, bexp: 0x80, fraction: 0x418000 };
-    let rne_up_bf16 =
-        apfloat::APFloat<BF16_EXP_SZ, BF16_FRACTION_SZ> { sign: 0, bexp: 0x80, fraction: 0x42 };
+    let rne_up_f32 = F32 { sign: 0, bexp: 0x80, fraction: 0x418000 };
+    let rne_up_bf16 = BF16 { sign: 0, bexp: 0x80, fraction: 0x42 };
     assert_eq(apfloat::downcast_rne<BF16_FRACTION_SZ, BF16_EXP_SZ>(rne_up_f32), rne_up_bf16);
 
     // round up to inf
     let inf_bf16 = apfloat::inf<BF16_EXP_SZ, BF16_FRACTION_SZ>(0);
-    let just_above_max_normal_bf16 =
-        apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { sign: 0, bexp: 0xfe, fraction: 0x7fe000 };
+    let just_above_max_normal_bf16 = F32 { sign: 0, bexp: 0xfe, fraction: 0x7fe000 };
     assert_eq(
         apfloat::downcast_rne<BF16_FRACTION_SZ, BF16_EXP_SZ>(just_above_max_normal_bf16), inf_bf16);
 
-    let just_below_max_normal_bf16 =
-        apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { sign: 1, bexp: 0xfe, fraction: 0x7fe000 };
+    let just_below_max_normal_bf16 = F32 { sign: 1, bexp: 0xfe, fraction: 0x7fe000 };
     let minus_inf_bf16 = apfloat::inf<BF16_EXP_SZ, BF16_FRACTION_SZ>(1);
     assert_eq(
         apfloat::downcast_rne<BF16_FRACTION_SZ, BF16_EXP_SZ>(just_below_max_normal_bf16),
         minus_inf_bf16);
 
     // round up to inf
-    let max_normal_f32 =
-        apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { sign: 0, bexp: 0xfe, fraction: 0x7fffff };
+    let max_normal_f32 = F32 { sign: 0, bexp: 0xfe, fraction: 0x7fffff };
     assert_eq(apfloat::downcast_rne<BF16_FRACTION_SZ, BF16_EXP_SZ>(max_normal_f32), inf_bf16);
 
-    let minus_max_normal_f32 =
-        apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { sign: 1, bexp: 0xfe, fraction: 0x7fffff };
+    let minus_max_normal_f32 = F32 { sign: 1, bexp: 0xfe, fraction: 0x7fffff };
     let minus_inf_bf16 = apfloat::inf<BF16_EXP_SZ, BF16_FRACTION_SZ>(1);
     assert_eq(
         apfloat::downcast_rne<BF16_FRACTION_SZ, BF16_EXP_SZ>(minus_max_normal_f32), minus_inf_bf16);
@@ -1395,53 +1276,41 @@ fn ldexp_test() {
 
     // Subnormal result rounds up to normal number.
     let frac = apfloat::APFloat { sign: u1:0, bexp: u8:10, fraction: u23:0x7fffff };
-    let expected = apfloat::APFloat { sign: u1:0, bexp: u8:1, fraction: u23:0 };
-    assert_eq(apfloat::ldexp(frac, s32:-10), expected);
+    assert_eq(
+        apfloat::ldexp(frac, s32:-10), apfloat::APFloat { sign: u1:0, bexp: u8:1, fraction: u23:0 });
     let frac = apfloat::APFloat { sign: u1:1, bexp: u8:10, fraction: u23:0x7fffff };
-    let expected = apfloat::APFloat { sign: u1:1, bexp: u8:1, fraction: u23:0 };
-    assert_eq(apfloat::ldexp(frac, s32:-10), expected);
+    assert_eq(
+        apfloat::ldexp(frac, s32:-10), apfloat::APFloat { sign: u1:1, bexp: u8:1, fraction: u23:0 });
 
     // Large positive input exponents.
     let frac = apfloat::APFloat { sign: u1:0, bexp: u8:128, fraction: u23:0x0 };
-    let expected = apfloat::inf<8, 23>(0);
-    assert_eq(apfloat::ldexp(frac, s32:0x7FFFFFFF - 1), expected);
+    assert_eq(apfloat::ldexp(frac, s32:0x7FFFFFFF - 1), apfloat::inf<8, 23>(0));
     let frac = apfloat::APFloat { sign: u1:0, bexp: u8:128, fraction: u23:0x0 };
-    let expected = apfloat::inf<8, 23>(0);
-    assert_eq(apfloat::ldexp(frac, s32:0x7FFFFFFF), expected);
+    assert_eq(apfloat::ldexp(frac, s32:0x7FFFFFFF), apfloat::inf<8, 23>(0));
     let frac = apfloat::APFloat { sign: u1:1, bexp: u8:128, fraction: u23:0x0 };
-    let expected = apfloat::inf<8, 23>(1);
-    assert_eq(apfloat::ldexp(frac, s32:0x7FFFFFFF - 1), expected);
+    assert_eq(apfloat::ldexp(frac, s32:0x7FFFFFFF - 1), apfloat::inf<8, 23>(1));
     let frac = apfloat::APFloat { sign: u1:1, bexp: u8:128, fraction: u23:0x0 };
-    let expected = apfloat::inf<8, 23>(1);
-    assert_eq(apfloat::ldexp(frac, s32:0x7FFFFFFF), expected);
+    assert_eq(apfloat::ldexp(frac, s32:0x7FFFFFFF), apfloat::inf<8, 23>(1));
 
     // Large negative input exponents.
     let frac = apfloat::APFloat { sign: u1:0, bexp: u8:126, fraction: u23:0x0 };
-    let expected = apfloat::zero<8, 23>(0);
-    assert_eq(apfloat::ldexp(frac, s32:0x80000000 + 0x1), expected);
+    assert_eq(apfloat::ldexp(frac, s32:0x80000000 + 0x1), apfloat::zero<8, 23>(0));
     let frac = apfloat::APFloat { sign: u1:0, bexp: u8:126, fraction: u23:0x0 };
-    let expected = apfloat::zero<8, 23>(0);
-    assert_eq(apfloat::ldexp(frac, s32:0x80000000), expected);
+    assert_eq(apfloat::ldexp(frac, s32:0x80000000), apfloat::zero<8, 23>(0));
     let frac = apfloat::APFloat { sign: u1:1, bexp: u8:126, fraction: u23:0x0 };
-    let expected = apfloat::zero<8, 23>(1);
-    assert_eq(apfloat::ldexp(frac, s32:0x80000000 + 0x1), expected);
+    assert_eq(apfloat::ldexp(frac, s32:0x80000000 + 0x1), apfloat::zero<8, 23>(1));
     let frac = apfloat::APFloat { sign: u1:1, bexp: u8:126, fraction: u23:0x0 };
-    let expected = apfloat::zero<8, 23>(1);
-    assert_eq(apfloat::ldexp(frac, s32:0x80000000), expected);
+    assert_eq(apfloat::ldexp(frac, s32:0x80000000), apfloat::zero<8, 23>(1));
 
     // Other large exponents from reported bug #462.
     let frac = apfloat::unflatten<8, 23>(u32:0xd3fefd2b);
-    let expected = apfloat::inf<8, 23>(1);
-    assert_eq(apfloat::ldexp(frac, s32:0x7ffffffd), expected);
+    assert_eq(apfloat::ldexp(frac, s32:0x7ffffffd), apfloat::inf<8, 23>(1));
     let frac = apfloat::unflatten<8, 23>(u32:0x36eba93e);
-    let expected = apfloat::zero<8, 23>(0);
-    assert_eq(apfloat::ldexp(frac, s32:0x80000010), expected);
+    assert_eq(apfloat::ldexp(frac, s32:0x80000010), apfloat::zero<8, 23>(0));
     let frac = apfloat::unflatten<8, 23>(u32:0x8a87c096);
-    let expected = apfloat::zero<8, 23>(1);
-    assert_eq(apfloat::ldexp(frac, s32:0x80000013), expected);
+    assert_eq(apfloat::ldexp(frac, s32:0x80000013), apfloat::zero<8, 23>(1));
     let frac = apfloat::unflatten<8, 23>(u32:0x71694e37);
-    let expected = apfloat::inf<8, 23>(0);
-    assert_eq(apfloat::ldexp(frac, s32:0x7fffffbe), expected);
+    assert_eq(apfloat::ldexp(frac, s32:0x7fffffbe), apfloat::inf<8, 23>(0));
 }
 
 #[test]
@@ -1455,9 +1324,9 @@ fn cast_to_fixed_test() {
     assert_eq(apfloat::cast_to_fixed<32>(apfloat::one<8, 23>(1)), s32:-1);
 
     // Cast +/-1.5 --> +/- 1
-    let one_point_five = apfloat::APFloat<8, 23> { sign: 0, bexp: 0x7f, fraction: u1:1 ++ u22:0 };
+    let one_point_five = F32 { sign: 0, bexp: 0x7f, fraction: u1:1 ++ u22:0 };
     assert_eq(apfloat::cast_to_fixed<32>(one_point_five), s32:1);
-    let n_one_point_five = apfloat::APFloat<8, 23> { sign: 1, bexp: 0x7f, fraction: u1:1 ++ u22:0 };
+    let n_one_point_five = F32 { sign: 1, bexp: 0x7f, fraction: u1:1 ++ u22:0 };
     assert_eq(apfloat::cast_to_fixed<32>(n_one_point_five), s32:-1);
 
     // Cast +/-4.0
@@ -1476,22 +1345,22 @@ fn cast_to_fixed_test() {
     assert_eq(apfloat::cast_to_fixed<32>(fp_big_num), big_num);
 
     // Cast large, non-overflowing numbers.
-    let big_fit = apfloat::APFloat<8, 23> { sign: 0, bexp: 127 + 30, fraction: 0x7fffff };
+    let big_fit = F32 { sign: 0, bexp: 127 + 30, fraction: 0x7fffff };
     assert_eq(apfloat::cast_to_fixed<32>(big_fit), (u1:0 ++ u24:0xffffff ++ u7:0) as s32);
-    let big_fit = apfloat::APFloat<8, 23> { sign: 1, bexp: 127 + 30, fraction: 0x7fffff };
+    let big_fit = F32 { sign: 1, bexp: 127 + 30, fraction: 0x7fffff };
     assert_eq(apfloat::cast_to_fixed<32>(big_fit), (0 - (u1:0 ++ u24:0xffffff ++ u7:0) as s32));
 
     // Cast barely overflowing postive number.
-    let big_overflow = apfloat::APFloat<8, 23> { sign: 0, bexp: 127 + 31, fraction: 0x0 };
+    let big_overflow = F32 { sign: 0, bexp: 127 + 31, fraction: 0x0 };
     assert_eq(apfloat::cast_to_fixed<32>(big_overflow), (u1:1 ++ u31:0) as s32);
 
     // This produces the largest negative int, but doesn't actually
     // overflow
-    let max_negative = apfloat::APFloat<8, 23> { sign: 1, bexp: 127 + 31, fraction: 0x0 };
+    let max_negative = F32 { sign: 1, bexp: 127 + 31, fraction: 0x0 };
     assert_eq(apfloat::cast_to_fixed<32>(max_negative), (u1:1 ++ u31:0) as s32);
 
     // Negative overflow.
-    let negative_overflow = apfloat::APFloat<8, 23> { sign: 1, bexp: 127 + 31, fraction: 0x1 };
+    let negative_overflow = F32 { sign: 1, bexp: 127 + 31, fraction: 0x1 };
     assert_eq(apfloat::cast_to_fixed<32>(negative_overflow), (u1:1 ++ u31:0) as s32);
 
     // NaN input.
@@ -1504,7 +1373,7 @@ fn test_fp_eq_2() {
     let zero = apfloat::zero<8, 23>(0);
     let neg_one = apfloat::one<8, 23>(1);
     let one = apfloat::one<8, 23>(0);
-    let two = apfloat::APFloat<8, 23> { bexp: one.bexp + 1, ..one };
+    let two = F32 { bexp: one.bexp + 1, ..one };
     let neg_inf = apfloat::inf<8, 23>(1);
     let inf = apfloat::inf<8, 23>(0);
     let nan = apfloat::qnan<8, 23>();
@@ -1550,8 +1419,8 @@ fn test_fp_gt_2() {
     let zero = apfloat::zero<8, 23>(0);
     let neg_one = apfloat::one<8, 23>(1);
     let one = apfloat::one<8, 23>(0);
-    let two = apfloat::APFloat<8, 23> { bexp: one.bexp + 1, ..one };
-    let neg_two = apfloat::APFloat<8, 23> { bexp: neg_one.bexp + 1, ..neg_one };
+    let two = F32 { bexp: one.bexp + 1, ..one };
+    let neg_two = F32 { bexp: neg_one.bexp + 1, ..neg_one };
     let neg_inf = apfloat::inf<8, 23>(1);
     let inf = apfloat::inf<8, 23>(0);
     let nan = apfloat::qnan<8, 23>();
@@ -1604,8 +1473,8 @@ fn test_fp_gte_2() {
     let zero = apfloat::zero<8, 23>(0);
     let neg_one = apfloat::one<8, 23>(1);
     let one = apfloat::one<8, 23>(0);
-    let two = apfloat::APFloat<8, 23> { bexp: one.bexp + 1, ..one };
-    let neg_two = apfloat::APFloat<8, 23> { bexp: neg_one.bexp + 1, ..neg_one };
+    let two = F32 { bexp: one.bexp + 1, ..one };
+    let neg_two = F32 { bexp: neg_one.bexp + 1, ..neg_one };
     let neg_inf = apfloat::inf<8, 23>(1);
     let inf = apfloat::inf<8, 23>(0);
     let nan = apfloat::qnan<8, 23>();
@@ -1658,8 +1527,8 @@ fn test_fp_lte_2() {
     let zero = apfloat::zero<8, 23>(0);
     let neg_one = apfloat::one<8, 23>(1);
     let one = apfloat::one<8, 23>(0);
-    let two = apfloat::APFloat<8, 23> { bexp: one.bexp + 1, ..one };
-    let neg_two = apfloat::APFloat<8, 23> { bexp: neg_one.bexp + 1, ..neg_one };
+    let two = F32 { bexp: one.bexp + 1, ..one };
+    let neg_two = F32 { bexp: neg_one.bexp + 1, ..neg_one };
     let neg_inf = apfloat::inf<8, 23>(1);
     let inf = apfloat::inf<8, 23>(0);
     let nan = apfloat::qnan<8, 23>();
@@ -1712,8 +1581,8 @@ fn test_fp_lt_2() {
     let zero = apfloat::zero<8, 23>(0);
     let neg_one = apfloat::one<8, 23>(1);
     let one = apfloat::one<8, 23>(0);
-    let two = apfloat::APFloat<8, 23> { bexp: one.bexp + 1, ..one };
-    let neg_two = apfloat::APFloat<8, 23> { bexp: neg_one.bexp + 1, ..neg_one };
+    let two = F32 { bexp: one.bexp + 1, ..one };
+    let neg_two = F32 { bexp: neg_one.bexp + 1, ..neg_one };
     let neg_inf = apfloat::inf<8, 23>(1);
     let inf = apfloat::inf<8, 23>(0);
     let nan = apfloat::qnan<8, 23>();
@@ -1764,244 +1633,129 @@ fn test_fp_lt_2() {
 #[test]
 fn to_int_test() {
     // +0
-    let expected = s32:0;
-    let actual =
-        apfloat::to_int<8, 23, 32>(apfloat::APFloat<8, 23> { sign: 0, bexp: 0x0, fraction: 0x0 });
-    assert_eq(expected, actual);
+    assert_eq(s32:0, apfloat::to_int<8, 23, 32>(F32 { sign: 0, bexp: 0x0, fraction: 0x0 }));
 
     // smallest positive subnormal
-    let expected = s32:0;
-    let actual =
-        apfloat::to_int<8, 23, 32>(apfloat::APFloat<8, 23> { sign: 0, bexp: 0x0, fraction: 0x1 });
-    assert_eq(expected, actual);
+    assert_eq(s32:0, apfloat::to_int<8, 23, 32>(F32 { sign: 0, bexp: 0x0, fraction: 0x1 }));
 
     // largest subnormal
-    let expected = s32:0;
-    let actual = apfloat::to_int<8, 23, 32>(
-        apfloat::APFloat<8, 23> { sign: 0, bexp: 0x0, fraction: 0x7fffff });
-    assert_eq(expected, actual);
+    assert_eq(s32:0, apfloat::to_int<8, 23, 32>(F32 { sign: 0, bexp: 0x0, fraction: 0x7fffff }));
 
     // smallest positive normal
-    let expected = s32:0;
-    let actual =
-        apfloat::to_int<8, 23, 32>(apfloat::APFloat<8, 23> { sign: 0, bexp: 0x1, fraction: 0x0 });
-    assert_eq(expected, actual);
+    assert_eq(s32:0, apfloat::to_int<8, 23, 32>(F32 { sign: 0, bexp: 0x1, fraction: 0x0 }));
 
     // largest < 1
-    let expected = s32:0;
-    let actual = apfloat::to_int<8, 23, 32>(
-        apfloat::APFloat<8, 23> { sign: 0, bexp: 0x7e, fraction: 0x7fffff });
-    assert_eq(expected, actual);
+    assert_eq(s32:0, apfloat::to_int<8, 23, 32>(F32 { sign: 0, bexp: 0x7e, fraction: 0x7fffff }));
 
     // 1
-    let expected = s32:1;
-    let actual =
-        apfloat::to_int<8, 23, 32>(apfloat::APFloat<8, 23> { sign: 0, bexp: 0x7f, fraction: 0x0 });
-    assert_eq(expected, actual);
-
-    let expected = s32:1;
-    let actual = apfloat::to_int<8, 23, 32>(
-        apfloat::APFloat<8, 23> { sign: 0, bexp: 0x7f, fraction: 0xa5a5 });
-    assert_eq(expected, actual);
+    assert_eq(s32:1, apfloat::to_int<8, 23, 32>(F32 { sign: 0, bexp: 0x7f, fraction: 0x0 }));
+    assert_eq(s32:1, apfloat::to_int<8, 23, 32>(F32 { sign: 0, bexp: 0x7f, fraction: 0xa5a5 }));
 
     // 2
-    let expected = s32:2;
-    let actual =
-        apfloat::to_int<8, 23, 32>(apfloat::APFloat<8, 23> { sign: 0, bexp: 0x80, fraction: 0x0 });
-    assert_eq(expected, actual);
-
-    let expected = s32:2;
-    let actual = apfloat::to_int<8, 23, 32>(
-        apfloat::APFloat<8, 23> { sign: 0, bexp: 0x80, fraction: 0xa5a5 });
-    assert_eq(expected, actual);
-
-    let expected = s32:0xa5a5;
-    let actual = apfloat::to_int<8, 23, 32>(
-        apfloat::APFloat<8, 23> { sign: 0, bexp: 0x8e, fraction: 0x25a500 });
-    assert_eq(expected, actual);
-
-    let expected = s32:23;
-    let actual = apfloat::to_int<8, 23, 32>(
-        apfloat::APFloat<8, 23> { sign: 0, bexp: 0x83, fraction: 0x380000 });
-    assert_eq(expected, actual);
+    assert_eq(s32:2, apfloat::to_int<8, 23, 32>(F32 { sign: 0, bexp: 0x80, fraction: 0x0 }));
+    assert_eq(s32:2, apfloat::to_int<8, 23, 32>(F32 { sign: 0, bexp: 0x80, fraction: 0xa5a5 }));
+    assert_eq(
+        s32:0xa5a5, apfloat::to_int<8, 23, 32>(F32 { sign: 0, bexp: 0x8e, fraction: 0x25a500 }));
+    assert_eq(s32:23, apfloat::to_int<8, 23, 32>(F32 { sign: 0, bexp: 0x83, fraction: 0x380000 }));
 
     // unbiased exp == EXP_SZ = 23
-    let expected = s32:0xffffff;
-    let actual = apfloat::to_int<8, 23, 32>(
-        apfloat::APFloat<8, 23> { sign: 0, bexp: 0x96, fraction: 0x7fffff });
-    assert_eq(expected, actual);
-
-    let expected = s16:0xa5a;
-    let actual = apfloat::to_int<8, 23, 16>(
-        apfloat::APFloat<8, 23> { sign: 0, bexp: 0x8a, fraction: 0x25a5a5 });
-    assert_eq(expected, actual);
-
-    let expected = s16:0xa5;
-    let actual = apfloat::to_int<8, 23, 16>(
-        apfloat::APFloat<8, 23> { sign: 0, bexp: 0x86, fraction: 0x25a5a5 });
-    assert_eq(expected, actual);
-
-    let expected = s16:0x14b;
-    let actual = apfloat::to_int<8, 23, 16>(
-        apfloat::APFloat<8, 23> { sign: 0, bexp: 0x87, fraction: 0x25a5a5 });
-    assert_eq(expected, actual);
-
-    let expected = s16:0x296;
-    let actual = apfloat::to_int<8, 23, 16>(
-        apfloat::APFloat<8, 23> { sign: 0, bexp: 0x88, fraction: 0x25a5a5 });
-    assert_eq(expected, actual);
-
-    let expected = s16::MAX;
-    let actual = apfloat::to_int<8, 23, 16>(
-        apfloat::APFloat<8, 23> { sign: 0, bexp: 0x8f, fraction: 0x25a5a5 });
-    assert_eq(expected, actual);
-
-    let expected = s24:0x14b4b;
-    let actual = apfloat::to_int<8, 23, 24>(
-        apfloat::APFloat<8, 23> { sign: 0, bexp: 0x8f, fraction: 0x25a5a5 });
-    assert_eq(expected, actual);
-
-    let expected = s32:0x14b4b;
-    let actual = apfloat::to_int<8, 23, 32>(
-        apfloat::APFloat<8, 23> { sign: 0, bexp: 0x8f, fraction: 0x25a5a5 });
-    assert_eq(expected, actual);
-
-    let expected = s16:0xa;
-    let actual = apfloat::to_int<8, 23, 16>(
-        apfloat::APFloat<8, 23> { sign: 0, bexp: 0x82, fraction: 0x25a5a5 });
-    assert_eq(expected, actual);
-
-    let expected = s16:0x5;
-    let actual = apfloat::to_int<8, 23, 16>(
-        apfloat::APFloat<8, 23> { sign: 0, bexp: 0x81, fraction: 0x25a5a5 });
-    assert_eq(expected, actual);
+    assert_eq(
+        s32:0xffffff, apfloat::to_int<8, 23, 32>(F32 { sign: 0, bexp: 0x96, fraction: 0x7fffff }));
+    assert_eq(
+        s16:0xa5a, apfloat::to_int<8, 23, 16>(F32 { sign: 0, bexp: 0x8a, fraction: 0x25a5a5 }));
+    assert_eq(s16:0xa5, apfloat::to_int<8, 23, 16>(F32 { sign: 0, bexp: 0x86, fraction: 0x25a5a5 }));
+    assert_eq(
+        s16:0x14b, apfloat::to_int<8, 23, 16>(F32 { sign: 0, bexp: 0x87, fraction: 0x25a5a5 }));
+    assert_eq(
+        s16:0x296, apfloat::to_int<8, 23, 16>(F32 { sign: 0, bexp: 0x88, fraction: 0x25a5a5 }));
+    assert_eq(s16::MAX, apfloat::to_int<8, 23, 16>(F32 { sign: 0, bexp: 0x8f, fraction: 0x25a5a5 }));
+    assert_eq(
+        s24:0x14b4b, apfloat::to_int<8, 23, 24>(F32 { sign: 0, bexp: 0x8f, fraction: 0x25a5a5 }));
+    assert_eq(
+        s32:0x14b4b, apfloat::to_int<8, 23, 32>(F32 { sign: 0, bexp: 0x8f, fraction: 0x25a5a5 }));
+    assert_eq(s16:0xa, apfloat::to_int<8, 23, 16>(F32 { sign: 0, bexp: 0x82, fraction: 0x25a5a5 }));
+    assert_eq(s16:0x5, apfloat::to_int<8, 23, 16>(F32 { sign: 0, bexp: 0x81, fraction: 0x25a5a5 }));
 
     // s32::MAX + 1.0
-    let expected = s32::MAX;
-    let actual =
-        apfloat::to_int<8, 23, 32>(apfloat::APFloat<8, 23> { sign: 0, bexp: 0x9e, fraction: 0x0 });
-    assert_eq(expected, actual);
+    assert_eq(s32::MAX, apfloat::to_int<8, 23, 32>(F32 { sign: 0, bexp: 0x9e, fraction: 0x0 }));
 
     // s32::MAX + 1.0, fits in s64 so no clamping
-    let expected = (s32::MAX as s64) + 1;
-    let actual =
-        apfloat::to_int<8, 23, 64>(apfloat::APFloat<8, 23> { sign: 0, bexp: 0x9e, fraction: 0x0 });
-    assert_eq(expected, actual);
+    assert_eq(
+        (s32::MAX as s64) + 1,
+        apfloat::to_int<8, 23, 64>(F32 { sign: 0, bexp: 0x9e, fraction: 0x0 }));
 
     // large s64 sized integer as exact float32
-    let expected = s64:0x1234_5000_0000_0000;
-    let actual = apfloat::to_int<8, 23, 64>(
-        apfloat::APFloat<8, 23> { sign: 0, bexp: 0xbb, fraction: 0x11a280 });
-    assert_eq(expected, actual);
+    assert_eq(
+        s64:0x1234_5000_0000_0000,
+        apfloat::to_int<8, 23, 64>(F32 { sign: 0, bexp: 0xbb, fraction: 0x11a280 }));
 
     // largest normal
-    let expected = s32::MAX;
-    let actual = apfloat::to_int<8, 23, 32>(
-        apfloat::APFloat<8, 23> { sign: 0, bexp: 0xfe, fraction: 0x7fffff });
-    assert_eq(expected, actual);
+    assert_eq(s32::MAX, apfloat::to_int<8, 23, 32>(F32 { sign: 0, bexp: 0xfe, fraction: 0x7fffff }));
 
     // inf
-    let expected = s32::MAX;
-    let actual =
-        apfloat::to_int<8, 23, 32>(apfloat::APFloat<8, 23> { sign: 0, bexp: 0xff, fraction: 0x0 });
-    assert_eq(expected, actual);
+    assert_eq(s32::MAX, apfloat::to_int<8, 23, 32>(F32 { sign: 0, bexp: 0xff, fraction: 0x0 }));
 
     // -0
-    let expected = s32:0;
-    let actual =
-        apfloat::to_int<8, 23, 32>(apfloat::APFloat<8, 23> { sign: 1, bexp: 0x0, fraction: 0x0 });
-    assert_eq(expected, actual);
+    assert_eq(s32:0, apfloat::to_int<8, 23, 32>(F32 { sign: 1, bexp: 0x0, fraction: 0x0 }));
 
     // negative subnormal
-    let expected = s32:0;
-    let actual = apfloat::to_int<8, 23, 32>(
-        apfloat::APFloat<8, 23> { sign: 1, bexp: 0x0, fraction: 0x7fffff });
-    assert_eq(expected, actual);
+    assert_eq(s32:0, apfloat::to_int<8, 23, 32>(F32 { sign: 1, bexp: 0x0, fraction: 0x7fffff }));
 
     // -2
-    let expected = s32:-2;
-    let actual =
-        apfloat::to_int<8, 23, 32>(apfloat::APFloat<8, 23> { sign: 1, bexp: 0x80, fraction: 0x0 });
-    assert_eq(expected, actual);
-
-    let expected = s32:-2;
-    let actual =
-        apfloat::to_int<8, 23, 32>(apfloat::APFloat<8, 23> { sign: 1, bexp: 0x80, fraction: 0x1 });
-    assert_eq(expected, actual);
+    assert_eq(s32:-2, apfloat::to_int<8, 23, 32>(F32 { sign: 1, bexp: 0x80, fraction: 0x0 }));
+    assert_eq(s32:-2, apfloat::to_int<8, 23, 32>(F32 { sign: 1, bexp: 0x80, fraction: 0x1 }));
 
     // -inf
     const S32_MIN = s32:1 << 31;
-    let expected = S32_MIN;
-    let actual =
-        apfloat::to_int<8, 23, 32>(apfloat::APFloat<8, 23> { sign: 1, bexp: 0xff, fraction: 0x0 });
-    assert_eq(expected, actual);
+    assert_eq(S32_MIN, apfloat::to_int<8, 23, 32>(F32 { sign: 1, bexp: 0xff, fraction: 0x0 }));
 
     // nan
-    let expected = s32:0;
-    let actual = apfloat::to_int<8, 23, 32>(apfloat::qnan<8, 23>());
-    assert_eq(expected, actual);
+    assert_eq(s32:0, apfloat::to_int<8, 23, 32>(apfloat::qnan<8, 23>()));
 }
 
 #[test]
 fn to_uint_test() {
     // +0
-    assert_eq(
-        u32:0, apfloat::to_uint<32>(apfloat::APFloat<8, 23> { sign: 0, bexp: 0x0, fraction: 0x0 }));
+    assert_eq(u32:0, apfloat::to_uint<32>(F32 { sign: 0, bexp: 0x0, fraction: 0x0 }));
 
     // smallest positive subnormal
-    assert_eq(
-        u32:0, apfloat::to_uint<32>(apfloat::APFloat<8, 23> { sign: 0, bexp: 0x0, fraction: 0x1 }));
+    assert_eq(u32:0, apfloat::to_uint<32>(F32 { sign: 0, bexp: 0x0, fraction: 0x1 }));
 
     // largest subnormal
-    assert_eq(
-        u32:0,
-        apfloat::to_uint<32>(apfloat::APFloat<8, 23> { sign: 0, bexp: 0x0, fraction: 0x7fffff }));
+    assert_eq(u32:0, apfloat::to_uint<32>(F32 { sign: 0, bexp: 0x0, fraction: 0x7fffff }));
 
     // smallest positive normal
-    assert_eq(
-        u32:0, apfloat::to_uint<32>(apfloat::APFloat<8, 23> { sign: 0, bexp: 0x1, fraction: 0x0 }));
+    assert_eq(u32:0, apfloat::to_uint<32>(F32 { sign: 0, bexp: 0x1, fraction: 0x0 }));
 
     // largest < 1
-    assert_eq(
-        u32:0,
-        apfloat::to_uint<32>(apfloat::APFloat<8, 23> { sign: 0, bexp: 0x7e, fraction: 0x7fffff }));
+    assert_eq(u32:0, apfloat::to_uint<32>(F32 { sign: 0, bexp: 0x7e, fraction: 0x7fffff }));
 
     // 1
-    assert_eq(
-        u32:1, apfloat::to_uint<32>(apfloat::APFloat<8, 23> { sign: 0, bexp: 0x7f, fraction: 0x0 }));
+    assert_eq(u32:1, apfloat::to_uint<32>(F32 { sign: 0, bexp: 0x7f, fraction: 0x0 }));
 
     // smallest > 1
-    assert_eq(
-        u32:1, apfloat::to_uint<32>(apfloat::APFloat<8, 23> { sign: 0, bexp: 0x7f, fraction: 0x1 }));
+    assert_eq(u32:1, apfloat::to_uint<32>(F32 { sign: 0, bexp: 0x7f, fraction: 0x1 }));
 
     // pi
-    assert_eq(
-        u32:3,
-        apfloat::to_uint<32>(apfloat::APFloat<8, 23> { sign: 0, bexp: 0x80, fraction: 0x490fdb }));
+    assert_eq(u32:3, apfloat::to_uint<32>(F32 { sign: 0, bexp: 0x80, fraction: 0x490fdb }));
 
     // largest normal
-    assert_eq(
-        u32::MAX,
-        apfloat::to_uint<32>(apfloat::APFloat<8, 23> { sign: 0, bexp: 0xfe, fraction: 0x7fffff }));
+    assert_eq(u32::MAX, apfloat::to_uint<32>(F32 { sign: 0, bexp: 0xfe, fraction: 0x7fffff }));
 
     // inf
     assert_eq(u32::MAX, apfloat::to_uint<32>(apfloat::inf<8, 23>(0)));
 
     // -0
-    assert_eq(
-        u32:0, apfloat::to_uint<32>(apfloat::APFloat<8, 23> { sign: 0, bexp: 0x0, fraction: 0x0 }));
+    assert_eq(u32:0, apfloat::to_uint<32>(F32 { sign: 0, bexp: 0x0, fraction: 0x0 }));
 
     // -2
-    assert_eq(
-        u32:0, apfloat::to_uint<32>(apfloat::APFloat<8, 23> { sign: 1, bexp: 0x80, fraction: 0x0 }));
+    assert_eq(u32:0, apfloat::to_uint<32>(F32 { sign: 1, bexp: 0x80, fraction: 0x0 }));
 
     // -2
-    assert_eq(
-        u32:0, apfloat::to_uint<32>(apfloat::APFloat<8, 23> { sign: 1, bexp: 0x80, fraction: 0x0 }));
+    assert_eq(u32:0, apfloat::to_uint<32>(F32 { sign: 1, bexp: 0x80, fraction: 0x0 }));
 
     // largest < -2
-    assert_eq(
-        u32:0, apfloat::to_uint<32>(apfloat::APFloat<8, 23> { sign: 1, bexp: 0x80, fraction: 0x1 }));
+    assert_eq(u32:0, apfloat::to_uint<32>(F32 { sign: 1, bexp: 0x80, fraction: 0x1 }));
 
     // -inf
     assert_eq(u32:0, apfloat::to_uint<32>(apfloat::inf<8, 23>(1)));
@@ -2010,23 +1764,17 @@ fn to_uint_test() {
     assert_eq(u32:0, apfloat::to_uint<32>(apfloat::qnan<8, 23>()));
 
     // s32::MAX + 1.0, should fit as uint32.
-    assert_eq(
-        u32:0x80000000,
-        apfloat::to_uint<32>(apfloat::APFloat<8, 23> { sign: 0, bexp: 0x9e, fraction: 0x0 }));
+    assert_eq(u32:0x80000000, apfloat::to_uint<32>(F32 { sign: 0, bexp: 0x9e, fraction: 0x0 }));
 
     // basic spot check with different format (bfloat16)
     // smallest > 1
-    assert_eq(
-        u16:1, apfloat::to_uint<16>(apfloat::APFloat<8, 7> { sign: 0, bexp: 0x7f, fraction: 0x1 }));
+    assert_eq(u16:1, apfloat::to_uint<16>(BF16 { sign: 0, bexp: 0x7f, fraction: 0x1 }));
 
     // largest normal
-    assert_eq(
-        u16::MAX,
-        apfloat::to_uint<16>(apfloat::APFloat<8, 7> { sign: 0, bexp: 0x0fe, fraction: 0x7f }));
+    assert_eq(u16::MAX, apfloat::to_uint<16>(BF16 { sign: 0, bexp: 0x0fe, fraction: 0x7f }));
 
     // -2
-    assert_eq(
-        u4:0, apfloat::to_uint<4>(apfloat::APFloat<8, 7> { sign: 1, bexp: 0x80, fraction: 0 }));
+    assert_eq(u4:0, apfloat::to_uint<4>(BF16 { sign: 1, bexp: 0x80, fraction: 0 }));
 }
 
 #[quickcheck(exhaustive)]
@@ -2035,7 +1783,7 @@ fn add_clz_lza_equivalence(a: apfloat::APFloat<3, 3>, b: apfloat::APFloat<3, 3>)
 }
 
 #[quickcheck]
-fn add_clz_lza_equivalence_f32(a: apfloat::APFloat<8, 23>, b: apfloat::APFloat<8, 23>) -> bool {
+fn add_clz_lza_equivalence_f32(a: F32, b: F32) -> bool {
     apfloat::add<8, 23, true>(a, b) == apfloat::add<8, 23, false>(a, b)
 }
 
@@ -2044,7 +1792,7 @@ fn add_clz_lza_equivalence_f32(a: apfloat::APFloat<8, 23>, b: apfloat::APFloat<8
 fn test_sub() {
     let one = apfloat::one<8, 23>(0);
     let two = apfloat::add<8, 23>(one, one);
-    let neg_two = apfloat::APFloat<8, 23> { sign: 1, ..two };
+    let neg_two = F32 { sign: 1, ..two };
     let three = apfloat::add<8, 23>(one, two);
     let four = apfloat::add<8, 23>(two, two);
 
@@ -2057,52 +1805,40 @@ fn test_sub() {
 
 #[test]
 fn smoke() {
-    type F32 = apfloat::APFloat<8, 23>;
     let zero = F32 { sign: 0, bexp: 0, fraction: 0 };
     let one_point_one = F32 { sign: 0, bexp: 127, fraction: 0xccccd };
     let twenty_seven_point_one = F32 { sign: 0, bexp: 131, fraction: 0x58cccd };
     let a = twenty_seven_point_one;
     let b = one_point_one;
     let c = zero;
-    let expected = F32 { sign: 0, bexp: 0x83, fraction: 0x6e7ae2 };
-    let actual = apfloat::fma<8, 23>(a, b, c);
-    assert_eq(expected, actual)
+    assert_eq(F32 { sign: 0, bexp: 0x83, fraction: 0x6e7ae2 }, apfloat::fma<8, 23>(a, b, c))
 }
 
 #[test]
 fn one_x_one_plus_one_f32() {
-    type F32 = apfloat::APFloat<8, 23>;
     let one_point_zero = F32 { sign: 0, bexp: 127, fraction: 0 };
     let a = one_point_zero;
     let b = one_point_zero;
     let c = one_point_zero;
-    let expected = F32 { sign: 0, bexp: 128, fraction: 0 };
-    let actual = apfloat::fma<8, 23>(a, b, c);
-    assert_eq(expected, actual)
+    assert_eq(F32 { sign: 0, bexp: 128, fraction: 0 }, apfloat::fma<8, 23>(a, b, c))
 }
 
 #[test]
 fn one_x_one_plus_one_f64() {
-    type F64 = apfloat::APFloat<11, 52>;
     let one_point_zero = F64 { sign: 0, bexp: 1023, fraction: 0 };
     let a = one_point_zero;
     let b = one_point_zero;
     let c = one_point_zero;
-    let expected = F64 { sign: 0, bexp: 1024, fraction: 0 };
-    let actual = apfloat::fma<11, 52>(a, b, c);
-    assert_eq(expected, actual)
+    assert_eq(F64 { sign: 0, bexp: 1024, fraction: 0 }, apfloat::fma<11, 52>(a, b, c))
 }
 
 #[test]
 fn one_x_one_plus_one_bf16() {
-    type BF16 = apfloat::APFloat<8, 7>;
     let one_point_zero = BF16 { sign: 0, bexp: 127, fraction: 0 };
     let a = one_point_zero;
     let b = one_point_zero;
     let c = one_point_zero;
-    let expected = BF16 { sign: 0, bexp: 128, fraction: 0 };
-    let actual = apfloat::fma<8, 7>(a, b, c);
-    assert_eq(expected, actual)
+    assert_eq(BF16 { sign: 0, bexp: 128, fraction: 0 }, apfloat::fma<8, 7>(a, b, c))
 }
 
 // Too complicated to be fully descriptive:
@@ -2110,376 +1846,277 @@ fn one_x_one_plus_one_bf16() {
 // This set of tests will use the same inputs (or as close as is possible).
 #[test]
 fn manual_case_a_f32() {
-    type F32 = apfloat::APFloat<8, 23>;
     let a = F32 { sign: 0, bexp: 0x97, fraction: 0x565d43 };
     let b = F32 { sign: 1, bexp: 0x77, fraction: 0x319a49 };
     let c = F32 { sign: 0, bexp: 0x87, fraction: 0x642891 };
-    let expected = F32 { sign: 1, bexp: 0x90, fraction: 0x144598 };
-    let actual = apfloat::fma<8, 23>(a, b, c);
-    assert_eq(expected, actual)
+    assert_eq(F32 { sign: 1, bexp: 0x90, fraction: 0x144598 }, apfloat::fma<8, 23>(a, b, c))
 }
 
 #[test]
 fn manual_case_a_f64() {
-    type F64 = apfloat::APFloat<11, 52>;
     let a = F64 { sign: 0, bexp: 0x417, fraction: 0x565d43 };
     let b = F64 { sign: 1, bexp: 0x3f7, fraction: 0x319a49 };
     let c = F64 { sign: 0, bexp: 0x407, fraction: 0x642891 };
-    let expected = F64 { sign: 1, bexp: 0x40e, fraction: 0xfe000010f26c7 };
-    let actual = apfloat::fma<11, 52>(a, b, c);
-    assert_eq(expected, actual)
+    assert_eq(
+        F64 { sign: 1, bexp: 0x40e, fraction: 0xfe000010f26c7 }, apfloat::fma<11, 52>(a, b, c))
 }
 
 #[test]
 fn manual_case_a_bf16() {
-    type BF16 = apfloat::APFloat<8, 7>;
     let a = BF16 { sign: 0, bexp: 0x97, fraction: 0x2b };
     let b = BF16 { sign: 1, bexp: 0x77, fraction: 0x18 };
     let c = BF16 { sign: 0, bexp: 0x87, fraction: 0x32 };
-    let expected = BF16 { sign: 1, bexp: 0x8f, fraction: 0x4a };
-    let actual = apfloat::fma<8, 7>(a, b, c);
-    assert_eq(expected, actual)
+    assert_eq(BF16 { sign: 1, bexp: 0x8f, fraction: 0x4a }, apfloat::fma<8, 7>(a, b, c))
 }
 
 #[test]
 fn twenty_seven_point_one_x_twenty_seven_point_one_plus_zero() {
-    type F32 = apfloat::APFloat<8, 23>;
     let zero = F32 { sign: 0, bexp: 0, fraction: 0 };
     let twenty_seven_point_one = F32 { sign: 0, bexp: 131, fraction: 0x58cccd };
     let a = twenty_seven_point_one;
     let b = twenty_seven_point_one;
     let c = zero;
-    let expected = F32 { sign: 0, bexp: 0x88, fraction: 0x379a3e };
-    let actual = apfloat::fma<8, 23>(a, b, c);
-    assert_eq(expected, actual)
+    assert_eq(F32 { sign: 0, bexp: 0x88, fraction: 0x379a3e }, apfloat::fma<8, 23>(a, b, c))
 }
 
 #[test]
 fn twenty_seven_point_one_x_twenty_seven_point_one_plus_one() {
-    type F32 = apfloat::APFloat<8, 23>;
     let one_point_zero = F32 { sign: 0, bexp: 127, fraction: 0 };
     let twenty_seven_point_one = F32 { sign: 0, bexp: 131, fraction: 0x58cccd };
     let a = twenty_seven_point_one;
     let b = twenty_seven_point_one;
     let c = one_point_zero;
-    let expected = F32 { sign: 0, bexp: 0x88, fraction: 0x37da3e };
-    let actual = apfloat::fma<8, 23>(a, b, c);
-    assert_eq(expected, actual)
+    assert_eq(F32 { sign: 0, bexp: 0x88, fraction: 0x37da3e }, apfloat::fma<8, 23>(a, b, c))
 }
 
 #[test]
 fn twenty_seven_point_one_x_twenty_seven_point_one_plus_one_point_one() {
-    type F32 = apfloat::APFloat<8, 23>;
     let one_point_one = F32 { sign: 0, bexp: 127, fraction: 0xccccd };
     let twenty_seven_point_one = F32 { sign: 0, bexp: 131, fraction: 0x58cccd };
     let a = twenty_seven_point_one;
     let b = twenty_seven_point_one;
     let c = one_point_one;
-    let expected = F32 { sign: 0, bexp: 0x88, fraction: 0x37e0a4 };
-    let actual = apfloat::fma<8, 23>(a, b, c);
-    assert_eq(expected, actual)
+    assert_eq(F32 { sign: 0, bexp: 0x88, fraction: 0x37e0a4 }, apfloat::fma<8, 23>(a, b, c))
 }
 
 #[test]
 fn fail_case_a() {
-    type F32 = apfloat::APFloat<8, 23>;
     let a = F32 { sign: 0x1, bexp: 0x50, fraction: 0x1a8ddc };
     let b = F32 { sign: 0x1, bexp: 0xcb, fraction: 0xee7ac };
     let c = F32 { sign: 0x1, bexp: 0xb7, fraction: 0x609f18 };
-    let expected = F32 { sign: 1, bexp: 0xb7, fraction: 0x609f18 };
-    let actual = apfloat::fma<8, 23>(a, b, c);
-    assert_eq(expected, actual)
+    assert_eq(F32 { sign: 1, bexp: 0xb7, fraction: 0x609f18 }, apfloat::fma<8, 23>(a, b, c))
 }
 
 #[test]
 fn fail_case_b() {
-    type F32 = apfloat::APFloat<8, 23>;
     let a = F32 { sign: 0x0, bexp: 0x23, fraction: 0x4d3a41 };
     let b = F32 { sign: 0x0, bexp: 0x30, fraction: 0x35a901 };
     let c = F32 { sign: 0x0, bexp: 0x96, fraction: 0x627c62 };
-    let expected = F32 { sign: 0, bexp: 0x96, fraction: 0x627c62 };
-    let actual = apfloat::fma<8, 23>(a, b, c);
-    assert_eq(expected, actual)
+    assert_eq(F32 { sign: 0, bexp: 0x96, fraction: 0x627c62 }, apfloat::fma<8, 23>(a, b, c))
 }
 
 #[test]
 fn fail_case_c() {
-    type F32 = apfloat::APFloat<8, 23>;
     let a = F32 { sign: 0x1, bexp: 0x71, fraction: 0x2f0932 };
     let b = F32 { sign: 0x0, bexp: 0xe5, fraction: 0x416b76 };
     let c = F32 { sign: 0x0, bexp: 0xcb, fraction: 0x5fd32a };
-    let expected = F32 { sign: 1, bexp: 0xd8, fraction: 0x4386a };
-    let actual = apfloat::fma<8, 23>(a, b, c);
-    assert_eq(expected, actual)
+    assert_eq(F32 { sign: 1, bexp: 0xd8, fraction: 0x4386a }, apfloat::fma<8, 23>(a, b, c))
 }
 
 #[test]
 fn fail_case_d() {
-    type F32 = apfloat::APFloat<8, 23>;
     let a = F32 { sign: 0x0, bexp: 0xac, fraction: 0x1d0d22 };
     let b = F32 { sign: 0x0, bexp: 0xdb, fraction: 0x2fe688 };
     let c = F32 { sign: 0x0, bexp: 0xa9, fraction: 0x2be1d2 };
-    let expected = F32 { sign: 0, bexp: 0xff, fraction: 0x0 };
-    let actual = apfloat::fma<8, 23>(a, b, c);
-    assert_eq(expected, actual)
+    assert_eq(F32 { sign: 0, bexp: 0xff, fraction: 0x0 }, apfloat::fma<8, 23>(a, b, c))
 }
 
 #[test]
 fn fail_case_e() {
-    type F32 = apfloat::APFloat<8, 23>;
     let a = F32 { sign: 0x0, bexp: 0x7b, fraction: 0x25e79f };
     let b = F32 { sign: 0x1, bexp: 0xff, fraction: 0x207370 };
     let c = F32 { sign: 0x1, bexp: 0x39, fraction: 0x6bb348 };
-    let expected = apfloat::qnan<8, 23>();
-    let actual = apfloat::fma<8, 23>(a, b, c);
-    assert_eq(expected, actual)
+    assert_eq(apfloat::qnan<8, 23>(), apfloat::fma<8, 23>(a, b, c))
 }
 
 #[test]
 fn fail_case_f() {
-    type F32 = apfloat::APFloat<8, 23>;
     let a = F32 { sign: 0x1, bexp: 0xe0, fraction: 0x3cdaa8 };
     let b = F32 { sign: 0x1, bexp: 0x96, fraction: 0x52549c };
     let c = F32 { sign: 0x0, bexp: 0x1c, fraction: 0x21e0fd };
-    let expected = F32 { sign: 0, bexp: 0xf8, fraction: 0x1b29c9 };
-    let actual = apfloat::fma<8, 23>(a, b, c);
-    assert_eq(expected, actual)
+    assert_eq(F32 { sign: 0, bexp: 0xf8, fraction: 0x1b29c9 }, apfloat::fma<8, 23>(a, b, c))
 }
 
 #[test]
 fn fail_case_g() {
-    type F32 = apfloat::APFloat<8, 23>;
     let a = F32 { sign: 0x1, bexp: 0xc4, fraction: 0x73b59a };
     let b = F32 { sign: 0x0, bexp: 0xa6, fraction: 0x1631c0 };
     let c = F32 { sign: 0x0, bexp: 0x29, fraction: 0x5b3d33 };
-    let expected = F32 { sign: 1, bexp: 0xec, fraction: 0xefbc5 };
-    let actual = apfloat::fma<8, 23>(a, b, c);
-    assert_eq(expected, actual)
+    assert_eq(F32 { sign: 1, bexp: 0xec, fraction: 0xefbc5 }, apfloat::fma<8, 23>(a, b, c))
 }
 
 #[test]
 fn fail_case_h() {
-    type F32 = apfloat::APFloat<8, 23>;
     let a = F32 { sign: 0x1, bexp: 0x9b, fraction: 0x3f50d4 };
     let b = F32 { sign: 0x0, bexp: 0x7b, fraction: 0x4beeb5 };
     let c = F32 { sign: 0x1, bexp: 0x37, fraction: 0x6ad17c };
-    let expected = F32 { sign: 1, bexp: 0x98, fraction: 0x18677d };
-    let actual = apfloat::fma<8, 23>(a, b, c);
-    assert_eq(expected, actual)
+    assert_eq(F32 { sign: 1, bexp: 0x98, fraction: 0x18677d }, apfloat::fma<8, 23>(a, b, c))
 }
 
 #[test]
 fn fail_case_i() {
-    type F32 = apfloat::APFloat<8, 23>;
     let a = F32 { sign: 0x0, bexp: 0x66, fraction: 0x36e592 };
     let b = F32 { sign: 0x0, bexp: 0xc8, fraction: 0x2b5bf1 };
     let c = F32 { sign: 0x0, bexp: 0x52, fraction: 0x12900b };
-    let expected = F32 { sign: 0, bexp: 0xaf, fraction: 0x74da11 };
-    let actual = apfloat::fma<8, 23>(a, b, c);
-    assert_eq(expected, actual)
+    assert_eq(F32 { sign: 0, bexp: 0xaf, fraction: 0x74da11 }, apfloat::fma<8, 23>(a, b, c))
 }
 
 #[test]
 fn fail_case_j() {
-    type F32 = apfloat::APFloat<8, 23>;
     let a = F32 { sign: 0x1, bexp: 0x88, fraction: 0x0f0e03 };
     let b = F32 { sign: 0x1, bexp: 0xb9, fraction: 0x36006d };
     let c = F32 { sign: 0x1, bexp: 0xaa, fraction: 0x358b6b };
-    let expected = F32 { sign: 0, bexp: 0xc2, fraction: 0x4b6865 };
-    let actual = apfloat::fma<8, 23>(a, b, c);
-    assert_eq(expected, actual)
+    assert_eq(F32 { sign: 0, bexp: 0xc2, fraction: 0x4b6865 }, apfloat::fma<8, 23>(a, b, c))
 }
 
 #[test]
 fn fail_case_k() {
-    type F32 = apfloat::APFloat<8, 23>;
     let a = F32 { sign: 0x1, bexp: 0x29, fraction: 0x2fd76d };
     let b = F32 { sign: 0x1, bexp: 0xce, fraction: 0x63eded };
     let c = F32 { sign: 0x0, bexp: 0xfd, fraction: 0x21adee };
-    let expected = F32 { sign: 0, bexp: 0xfd, fraction: 0x21adee };
-    let actual = apfloat::fma<8, 23>(a, b, c);
-    assert_eq(expected, actual)
+    assert_eq(F32 { sign: 0, bexp: 0xfd, fraction: 0x21adee }, apfloat::fma<8, 23>(a, b, c))
 }
 
 #[test]
 fn fail_case_l() {
-    type F32 = apfloat::APFloat<8, 23>;
     let a = F32 { sign: 0x0, bexp: 0x6a, fraction: 0x09c1b9 };
     let b = F32 { sign: 0x1, bexp: 0x7c, fraction: 0x666a52 };
     let c = F32 { sign: 0x1, bexp: 0x80, fraction: 0x626bcf };
-    let expected = F32 { sign: 1, bexp: 0x80, fraction: 0x626bcf };
-    let actual = apfloat::fma<8, 23>(a, b, c);
-    assert_eq(expected, actual)
+    assert_eq(F32 { sign: 1, bexp: 0x80, fraction: 0x626bcf }, apfloat::fma<8, 23>(a, b, c))
 }
 
 #[test]
 fn fail_case_m() {
-    type F32 = apfloat::APFloat<8, 23>;
     let a = F32 { sign: 0x1, bexp: 0x70, fraction: 0x41e2db };
     let b = F32 { sign: 0x1, bexp: 0xd1, fraction: 0x013c17 };
     let c = F32 { sign: 0x0, bexp: 0xb9, fraction: 0x30313f };
-    let expected = F32 { sign: 0, bexp: 0xc2, fraction: 0x4419bf };
-    let actual = apfloat::fma<8, 23>(a, b, c);
-    assert_eq(expected, actual)
+    assert_eq(F32 { sign: 0, bexp: 0xc2, fraction: 0x4419bf }, apfloat::fma<8, 23>(a, b, c))
 }
 
 #[test]
 fn fail_case_n() {
-    type F32 = apfloat::APFloat<8, 23>;
     let a = F32 { sign: 0x1, bexp: 0x33, fraction: 0x537374 };
     let b = F32 { sign: 0x0, bexp: 0x40, fraction: 0x78fa62 };
     let c = F32 { sign: 0x1, bexp: 0x09, fraction: 0x7cfb29 };
-    let expected = F32 { sign: 1, bexp: 0x09, fraction: 0x7cfb36 };
-    let actual = apfloat::fma<8, 23>(a, b, c);
-    assert_eq(expected, actual)
+    assert_eq(F32 { sign: 1, bexp: 0x09, fraction: 0x7cfb36 }, apfloat::fma<8, 23>(a, b, c))
 }
 
 #[test]
 fn fail_case_o() {
-    type F32 = apfloat::APFloat<8, 23>;
     let a = F32 { sign: 0x0, bexp: 0x94, fraction: 0x1aeb90 };
     let b = F32 { sign: 0x1, bexp: 0x88, fraction: 0x1ab376 };
     let c = F32 { sign: 0x1, bexp: 0x9d, fraction: 0x15dd1e };
-    let expected = F32 { sign: 1, bexp: 0x9e, fraction: 0x288cde };
-    let actual = apfloat::fma<8, 23>(a, b, c);
-    assert_eq(expected, actual)
+    assert_eq(F32 { sign: 1, bexp: 0x9e, fraction: 0x288cde }, apfloat::fma<8, 23>(a, b, c))
 }
 
 #[test]
 fn fail_case_p() {
-    type F32 = apfloat::APFloat<8, 23>;
     let a = F32 { sign: 0x0, bexp: 0x88, fraction: 0x1ebb00 };
     let b = F32 { sign: 0x1, bexp: 0xf6, fraction: 0x0950b6 };
     let c = F32 { sign: 0x0, bexp: 0xfd, fraction: 0x6c314b };
-    let expected = F32 { sign: 1, bexp: 0xfe, fraction: 0x5e77d4 };
-    let actual = apfloat::fma<8, 23>(a, b, c);
-    assert_eq(expected, actual)
+    assert_eq(F32 { sign: 1, bexp: 0xfe, fraction: 0x5e77d4 }, apfloat::fma<8, 23>(a, b, c))
 }
 
 #[test]
 fn fail_case_q() {
-    type F32 = apfloat::APFloat<8, 23>;
     let a = F32 { sign: 0x0, bexp: 0xda, fraction: 0x5b328f };
     let b = F32 { sign: 0x1, bexp: 0x74, fraction: 0x157da3 };
     let c = F32 { sign: 0x0, bexp: 0x1b, fraction: 0x6a3f25 };
-    let expected = F32 { sign: 1, bexp: 0xd0, fraction: 0x000000 };
-    let actual = apfloat::fma<8, 23>(a, b, c);
-    assert_eq(expected, actual)
+    assert_eq(F32 { sign: 1, bexp: 0xd0, fraction: 0x000000 }, apfloat::fma<8, 23>(a, b, c))
 }
 
 #[test]
 fn fail_case_r() {
-    type F32 = apfloat::APFloat<8, 23>;
     let a = F32 { sign: 0x1, bexp: 0x34, fraction: 0x4da000 };
     let b = F32 { sign: 0x0, bexp: 0xf4, fraction: 0x4bc400 };
     let c = F32 { sign: 0x1, bexp: 0x33, fraction: 0x54476d };
-    let expected = F32 { sign: 1, bexp: 0xaa, fraction: 0x23ab4f };
-    let actual = apfloat::fma<8, 23>(a, b, c);
-    assert_eq(expected, actual)
+    assert_eq(F32 { sign: 1, bexp: 0xaa, fraction: 0x23ab4f }, apfloat::fma<8, 23>(a, b, c))
 }
 
 #[test]
 fn fail_case_s() {
-    type F32 = apfloat::APFloat<8, 23>;
     let a = F32 { sign: 0x1, bexp: 0x27, fraction: 0x732d83 };
     let b = F32 { sign: 0x1, bexp: 0xbb, fraction: 0x4b2dcd };
     let c = F32 { sign: 0x0, bexp: 0x3a, fraction: 0x65e4bd };
-    let expected = F32 { sign: 0, bexp: 0x64, fraction: 0x410099 };
-    let actual = apfloat::fma<8, 23>(a, b, c);
-    assert_eq(expected, actual)
+    assert_eq(F32 { sign: 0, bexp: 0x64, fraction: 0x410099 }, apfloat::fma<8, 23>(a, b, c))
 }
 
 #[test]
 fn fail_case_t() {
-    type F32 = apfloat::APFloat<8, 23>;
     let a = F32 { sign: 0x0, bexp: 0x17, fraction: 0x070770 };
     let b = F32 { sign: 0x1, bexp: 0x86, fraction: 0x623b39 };
     let c = F32 { sign: 0x0, bexp: 0x1e, fraction: 0x6ea761 };
-    let expected = F32 { sign: 1, bexp: 0x0c, fraction: 0x693bc0 };
-    let actual = apfloat::fma<8, 23>(a, b, c);
-    assert_eq(expected, actual)
+    assert_eq(F32 { sign: 1, bexp: 0x0c, fraction: 0x693bc0 }, apfloat::fma<8, 23>(a, b, c))
 }
 
 #[test]
 fn fail_case_u() {
-    type F32 = apfloat::APFloat<8, 23>;
     let a = F32 { sign: 0x0, bexp: 0xb1, fraction: 0x0c8800 };
     let b = F32 { sign: 0x1, bexp: 0xc6, fraction: 0x2b3800 };
     let c = F32 { sign: 0x0, bexp: 0x22, fraction: 0x00c677 };
-    let expected = F32 { sign: 1, bexp: 0xf8, fraction: 0x3bfb2b };
-    let actual = apfloat::fma<8, 23>(a, b, c);
-    assert_eq(expected, actual)
+    assert_eq(F32 { sign: 1, bexp: 0xf8, fraction: 0x3bfb2b }, apfloat::fma<8, 23>(a, b, c))
 }
 
 #[test]
 fn fail_case_v() {
-    type F32 = apfloat::APFloat<8, 23>;
     let a = F32 { sign: 0x0, bexp: 0x90, fraction: 0x04a800 };
     let b = F32 { sign: 0x1, bexp: 0x1f, fraction: 0x099cb0 };
     let c = F32 { sign: 0x0, bexp: 0x28, fraction: 0x4d6497 };
-    let expected = F32 { sign: 1, bexp: 0x30, fraction: 0x0dd0cf };
-    let actual = apfloat::fma<8, 23>(a, b, c);
-    assert_eq(expected, actual)
+    assert_eq(F32 { sign: 1, bexp: 0x30, fraction: 0x0dd0cf }, apfloat::fma<8, 23>(a, b, c))
 }
 
 #[test]
 fn fail_case_w() {
-    type F32 = apfloat::APFloat<8, 23>;
     let a = F32 { sign: 0x0, bexp: 0x90, fraction: 0x0fdde1 };
     let b = F32 { sign: 0x0, bexp: 0xa8, fraction: 0x663085 };
     let c = F32 { sign: 0x0, bexp: 0x9b, fraction: 0x450d69 };
-    let expected = F32 { sign: 0, bexp: 0xba, fraction: 0x015c9c };
-    let actual = apfloat::fma<8, 23>(a, b, c);
-    assert_eq(expected, actual)
+    assert_eq(F32 { sign: 0, bexp: 0xba, fraction: 0x015c9c }, apfloat::fma<8, 23>(a, b, c))
 }
 
 #[test]
 fn fail_case_x() {
-    type F32 = apfloat::APFloat<8, 23>;
     let a = F32 { sign: 0x1, bexp: 0x4c, fraction: 0x5ca821 };
     let b = F32 { sign: 0x0, bexp: 0x87, fraction: 0x14808c };
     let c = F32 { sign: 0x0, bexp: 0x1c, fraction: 0x585ccf };
-    let expected = F32 { sign: 1, bexp: 0x55, fraction: 0x000000 };
-    let actual = apfloat::fma<8, 23>(a, b, c);
-    assert_eq(expected, actual)
+    assert_eq(F32 { sign: 1, bexp: 0x55, fraction: 0x000000 }, apfloat::fma<8, 23>(a, b, c))
 }
 
 #[test]
 fn fail_case_y() {
-    type F32 = apfloat::APFloat<8, 23>;
     let a = F32 { sign: 0x0, bexp: 0xc5, fraction: 0x3a123b };
     let b = F32 { sign: 0x1, bexp: 0x3b, fraction: 0x7ee4d9 };
     let c = F32 { sign: 0x0, bexp: 0x4f, fraction: 0x1d4ddc };
-    let expected = F32 { sign: 1, bexp: 0x82, fraction: 0x39446d };
-    let actual = apfloat::fma<8, 23>(a, b, c);
-    assert_eq(expected, actual)
+    assert_eq(F32 { sign: 1, bexp: 0x82, fraction: 0x39446d }, apfloat::fma<8, 23>(a, b, c))
 }
 
 #[test]
 fn fail_case_z() {
-    type F32 = apfloat::APFloat<8, 23>;
     let a = F32 { sign: 0x1, bexp: 0xd4, fraction: 0x1b858b };
     let b = F32 { sign: 0x1, bexp: 0x9e, fraction: 0x59fa23 };
     let c = F32 { sign: 0x1, bexp: 0xb5, fraction: 0x3520e4 };
-    let expected = F32 { sign: 0x0, bexp: 0xf4, fraction: 0x046c29 };
-    let actual = apfloat::fma<8, 23>(a, b, c);
-    assert_eq(expected, actual)
+    assert_eq(F32 { sign: 0x0, bexp: 0xf4, fraction: 0x046c29 }, apfloat::fma<8, 23>(a, b, c))
 }
 
 #[test]
 fn fail_case_aa() {
-    type F32 = apfloat::APFloat<8, 23>;
     let a = F32 { sign: 0x1, bexp: 0x9b, fraction: 0x3ac78d };
     let b = F32 { sign: 0x0, bexp: 0x3b, fraction: 0x542cbb };
     let c = F32 { sign: 0x1, bexp: 0x09, fraction: 0x0c609e };
-    let expected = F32 { sign: 0x1, bexp: 0x58, fraction: 0x1acde3 };
-    let actual = apfloat::fma<8, 23>(a, b, c);
-    assert_eq(expected, actual)
+    assert_eq(F32 { sign: 0x1, bexp: 0x58, fraction: 0x1acde3 }, apfloat::fma<8, 23>(a, b, c))
 }
 
 #[test]
 fn fma_subnormal_to_normal_rounding_test() {
-    type F32 = apfloat::APFloat<8, 23>;
     let pos_zero = apfloat::zero<8, 23>(false);
     let neg_zero = apfloat::zero<8, 23>(true);
     let min_normal = F32 { sign: 0, bexp: 1, fraction: 0 };
@@ -2506,7 +2143,6 @@ fn fma_subnormal_to_normal_rounding_test() {
     assert_eq(apfloat::fma<8, 23>(neg_2_m74, pos_2_m75, min_normal), pos_zero);
 
     // Same midpoint boundary for BF16: (2 - 2^-7) * 2^-64 * 2^-63 = 2^-126 - 2^-134 -> min_normal.
-    type BF16 = apfloat::APFloat<8, 7>;
     let bf_a = BF16 { sign: 0, bexp: 63, fraction: 0x7f };
     let bf_b = BF16 { sign: 0, bexp: 64, fraction: 0 };
     let bf_min_normal = BF16 { sign: 0, bexp: 1, fraction: 0 };
@@ -2515,13 +2151,10 @@ fn fma_subnormal_to_normal_rounding_test() {
 
 #[test]
 fn fma_subnormal_intermediate_rounding_test() {
-    type F32 = apfloat::APFloat<8, 23>;
     let a = F32 { sign: 0, bexp: 0x6d, fraction: 0x694e0d };
     let b = F32 { sign: 0, bexp: 0x0b, fraction: 0x6ffa53 };
     let c = F32 { sign: 0, bexp: 0x05, fraction: 0x04ee18 };
-    let expected = F32 { sign: 0, bexp: 0x05, fraction: 0x05096f };
-    let actual = apfloat::fma<8, 23>(a, b, c);
-    assert_eq(expected, actual);
+    assert_eq(F32 { sign: 0, bexp: 0x05, fraction: 0x05096f }, apfloat::fma<8, 23>(a, b, c));
 }
 
 #[quickcheck]
@@ -2535,35 +2168,30 @@ fn fma_precise_for_small_integers
     let b = if b_sign { apfloat::negate(b) } else { b };
     let c = apfloat::cast_from_fixed_using_rne<8, 23>((c_mag as u4) as s4);
     let c = if c_sign { apfloat::negate(c) } else { c };
-    let expected = apfloat::fma<8, 23>(a, b, c);
-    let actual = apfloat::add(apfloat::mul(a, b), c);
-    expected == actual
+    apfloat::fma<8, 23>(a, b, c) == apfloat::add(apfloat::mul(a, b), c)
 }
 
 #[test]
 fn has_fractional_part_test() {
     const F32_EXP_SZ = u32:8;
     const F32_FRACTION_SZ = u32:23;
-    type F32 = apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ>;
     let one_f32 = apfloat::one<F32_EXP_SZ, F32_FRACTION_SZ>(0);
     let big_f32 = F32 { sign: 0, bexp: apfloat::bias(sN[F32_EXP_SZ]:32), fraction: 0x123 };
     assert_eq(apfloat::has_fractional_part(one_f32), true);
     assert_eq(apfloat::has_fractional_part(big_f32), false);
 
-    const BF16_EXP_SZ = u32:5;
-    const BF16_FRACTION_SZ = u32:10;
-    type BF16 = apfloat::APFloat<BF16_EXP_SZ, BF16_FRACTION_SZ>;
-    let one_bf16 = apfloat::one<BF16_EXP_SZ, BF16_FRACTION_SZ>(0);
-    let big_bf16 = BF16 { sign: 0, bexp: apfloat::bias(sN[BF16_EXP_SZ]:10), fraction: 0x12 };
-    assert_eq(apfloat::has_fractional_part(one_bf16), true);
-    assert_eq(apfloat::has_fractional_part(big_bf16), false);
+    const HF16_EXP_SZ = u32:5;
+    const HF16_FRACTION_SZ = u32:10;
+    let one_hf16 = apfloat::one<HF16_EXP_SZ, HF16_FRACTION_SZ>(0);
+    let big_hf16 = HF16 { sign: 0, bexp: apfloat::bias(sN[HF16_EXP_SZ]:10), fraction: 0x12 };
+    assert_eq(apfloat::has_fractional_part(one_hf16), true);
+    assert_eq(apfloat::has_fractional_part(big_hf16), false);
 }
 
 #[test]
 fn has_negative_exponent_test() {
     const EXP_SZ = u32:8;
     const FRACTION_SZ = u32:23;
-    type F32 = apfloat::APFloat<EXP_SZ, FRACTION_SZ>;
     let zero_f32 = apfloat::zero<EXP_SZ, FRACTION_SZ>(0);
     let zero_dot_5_f32 = F32 { fraction: uN[FRACTION_SZ]:1 << (FRACTION_SZ - 1), ..zero_f32 };
     let one_f32 = apfloat::one<EXP_SZ, FRACTION_SZ>(0);
@@ -2575,7 +2203,6 @@ fn has_negative_exponent_test() {
 fn ceil_with_denorms_fractional_midpoint_test() {
     const EXP_SZ = u32:8;
     const FRACTION_SZ = u32:23;
-    type F32 = apfloat::APFloat<EXP_SZ, FRACTION_SZ>;
     let one_f32 = apfloat::one<EXP_SZ, FRACTION_SZ>(0);
     let two_f32 = apfloat::add(one_f32, one_f32);
     let minus_two_f32 = F32 { sign: 1, ..two_f32 };
@@ -2590,7 +2217,6 @@ fn ceil_with_denorms_fractional_midpoint_test() {
 fn ceil_with_denorms_fractional_test() {
     const EXP_SZ = u32:8;
     const FRACTION_SZ = u32:23;
-    type F32 = apfloat::APFloat<EXP_SZ, FRACTION_SZ>;
     let one_f32 = apfloat::one<EXP_SZ, FRACTION_SZ>(0);
     let two_f32 = apfloat::add(one_f32, one_f32);
     let minus_two_f32 = F32 { sign: 1, ..two_f32 };
@@ -2604,8 +2230,6 @@ fn ceil_with_denorms_fractional_test() {
 #[test]
 fn ceil_with_denorms_big_integral_test() {
     const EXP_SZ = u32:8;
-    const FRACTION_SZ = u32:23;
-    type F32 = apfloat::APFloat<EXP_SZ, FRACTION_SZ>;
     let big_f32 = F32 { sign: 0, bexp: apfloat::bias(sN[EXP_SZ]:32), fraction: 0x123 };
     assert_eq(apfloat::ceil_with_denorms(big_f32), big_f32);
 }
@@ -2622,7 +2246,6 @@ fn ceil_with_denorms_already_round_test() {
 fn ceil_with_denorms_special() {
     const EXP_SZ = u32:8;
     const FRACTION_SZ = u32:23;
-    type F32 = apfloat::APFloat<EXP_SZ, FRACTION_SZ>;
     let inf_f32 = apfloat::inf<EXP_SZ, FRACTION_SZ>(0);
     assert_eq(apfloat::ceil_with_denorms(inf_f32), inf_f32);
     let minus_inf_f32 = F32 { sign: 1, ..inf_f32 };
@@ -2639,7 +2262,6 @@ fn ceil_with_denorms_special() {
 fn ceil_with_denorms_denormal_test() {
     const EXP_SZ = u32:8;
     const FRACTION_SZ = u32:23;
-    type F32 = apfloat::APFloat<EXP_SZ, FRACTION_SZ>;
     let one_f32 = apfloat::one<EXP_SZ, FRACTION_SZ>(0);
     let denormal_f32 = F32 { sign: 0, bexp: 0, fraction: uN[FRACTION_SZ]:1 << (FRACTION_SZ - 1) };
     assert_eq(apfloat::ceil_with_denorms(denormal_f32), one_f32);
@@ -2652,7 +2274,6 @@ fn ceil_with_denorms_denormal_test() {
 fn ceil_daz_fractional_midpoint_test() {
     const EXP_SZ = u32:8;
     const FRACTION_SZ = u32:23;
-    type F32 = apfloat::APFloat<EXP_SZ, FRACTION_SZ>;
     let one_f32 = apfloat::one<EXP_SZ, FRACTION_SZ>(0);
     let two_f32 = apfloat::add(one_f32, one_f32);
     let minus_two_f32 = F32 { sign: 1, ..two_f32 };
@@ -2667,7 +2288,6 @@ fn ceil_daz_fractional_midpoint_test() {
 fn ceil_daz_fractional_test() {
     const EXP_SZ = u32:8;
     const FRACTION_SZ = u32:23;
-    type F32 = apfloat::APFloat<EXP_SZ, FRACTION_SZ>;
     let one_f32 = apfloat::one<EXP_SZ, FRACTION_SZ>(0);
     let two_f32 = apfloat::add(one_f32, one_f32);
     let minus_two_f32 = F32 { sign: 1, ..two_f32 };
@@ -2681,8 +2301,6 @@ fn ceil_daz_fractional_test() {
 #[test]
 fn ceil_daz_big_integral_test() {
     const EXP_SZ = u32:8;
-    const FRACTION_SZ = u32:23;
-    type F32 = apfloat::APFloat<EXP_SZ, FRACTION_SZ>;
     let big_f32 = F32 { sign: 0, bexp: apfloat::bias(sN[EXP_SZ]:32), fraction: 0x123 };
     assert_eq(apfloat::ceil_daz(big_f32), big_f32);
 }
@@ -2699,7 +2317,6 @@ fn ceil_daz_already_round_test() {
 fn ceil_daz_special() {
     const EXP_SZ = u32:8;
     const FRACTION_SZ = u32:23;
-    type F32 = apfloat::APFloat<EXP_SZ, FRACTION_SZ>;
     let inf_f32 = apfloat::inf<EXP_SZ, FRACTION_SZ>(0);
     assert_eq(apfloat::ceil_daz(inf_f32), inf_f32);
     let minus_inf_f32 = F32 { sign: 1, ..inf_f32 };
@@ -2716,7 +2333,6 @@ fn ceil_daz_special() {
 fn ceil_daz_denormal_test() {
     const EXP_SZ = u32:8;
     const FRACTION_SZ = u32:23;
-    type F32 = apfloat::APFloat<EXP_SZ, FRACTION_SZ>;
     let zero_f32 = apfloat::zero<EXP_SZ, FRACTION_SZ>(0);
     let denormal_f32 = F32 { sign: 0, bexp: 0, fraction: uN[FRACTION_SZ]:1 << (FRACTION_SZ - 1) };
     assert_eq(apfloat::ceil_daz(denormal_f32), zero_f32);
@@ -2726,7 +2342,7 @@ fn ceil_daz_denormal_test() {
 }
 
 #[quickcheck]
-fn ceil_daz_denorms_round_to_signed_zero(f: apfloat::APFloat<8, 7>) -> bool {
+fn ceil_daz_denorms_round_to_signed_zero(f: BF16) -> bool {
     !apfloat::is_zero_or_subnormal(f) || apfloat::ceil_daz(f) == apfloat::zero<8, 7>(f.sign)
 }
 
@@ -2734,7 +2350,6 @@ fn ceil_daz_denorms_round_to_signed_zero(f: apfloat::APFloat<8, 7>) -> bool {
 fn floor_with_denorms_fractional_midpoint_test() {
     const EXP_SZ = u32:8;
     const FRACTION_SZ = u32:23;
-    type F32 = apfloat::APFloat<EXP_SZ, FRACTION_SZ>;
     let one_f32 = apfloat::one<EXP_SZ, FRACTION_SZ>(0);
     let two_f32 = apfloat::add(one_f32, one_f32);
     let three_f32 = apfloat::add(one_f32, two_f32);
@@ -2749,7 +2364,6 @@ fn floor_with_denorms_fractional_midpoint_test() {
 fn floor_with_denorms_fractional_test() {
     const EXP_SZ = u32:8;
     const FRACTION_SZ = u32:23;
-    type F32 = apfloat::APFloat<EXP_SZ, FRACTION_SZ>;
     let one_f32 = apfloat::one<EXP_SZ, FRACTION_SZ>(0);
     let two_f32 = apfloat::add(one_f32, one_f32);
     let three_f32 = apfloat::add(one_f32, two_f32);
@@ -2764,8 +2378,6 @@ fn floor_with_denorms_fractional_test() {
 #[test]
 fn floor_with_denorms_big_integral_test() {
     const EXP_SZ = u32:8;
-    const FRACTION_SZ = u32:23;
-    type F32 = apfloat::APFloat<EXP_SZ, FRACTION_SZ>;
     let big_f32 = F32 { sign: 0, bexp: apfloat::bias(sN[EXP_SZ]:32), fraction: 0x123 };
     assert_eq(apfloat::floor_with_denorms(big_f32), big_f32);
 }
@@ -2782,7 +2394,6 @@ fn floor_with_denorms_already_round_test() {
 fn floor_with_denorms_special() {
     const EXP_SZ = u32:8;
     const FRACTION_SZ = u32:23;
-    type F32 = apfloat::APFloat<EXP_SZ, FRACTION_SZ>;
     let inf_f32 = apfloat::inf<EXP_SZ, FRACTION_SZ>(0);
     assert_eq(apfloat::floor_with_denorms(inf_f32), inf_f32);
     let minus_inf_f32 = F32 { sign: 1, ..inf_f32 };
@@ -2799,7 +2410,6 @@ fn floor_with_denorms_special() {
 fn floor_with_denorms_denormal_test() {
     const EXP_SZ = u32:8;
     const FRACTION_SZ = u32:23;
-    type F32 = apfloat::APFloat<EXP_SZ, FRACTION_SZ>;
     let zero_f32 = apfloat::zero<EXP_SZ, FRACTION_SZ>(0);
     let denormal_f32 = F32 { sign: 0, bexp: 0, fraction: uN[FRACTION_SZ]:1 << (FRACTION_SZ - 1) };
     assert_eq(apfloat::floor_with_denorms(denormal_f32), zero_f32);
@@ -2812,7 +2422,6 @@ fn floor_with_denorms_denormal_test() {
 fn floor_daz_fractional_midpoint_test() {
     const EXP_SZ = u32:8;
     const FRACTION_SZ = u32:23;
-    type F32 = apfloat::APFloat<EXP_SZ, FRACTION_SZ>;
     let one_f32 = apfloat::one<EXP_SZ, FRACTION_SZ>(0);
     let two_f32 = apfloat::add(one_f32, one_f32);
     let three_f32 = apfloat::add(one_f32, two_f32);
@@ -2827,7 +2436,6 @@ fn floor_daz_fractional_midpoint_test() {
 fn floor_daz_fractional_test() {
     const EXP_SZ = u32:8;
     const FRACTION_SZ = u32:23;
-    type F32 = apfloat::APFloat<EXP_SZ, FRACTION_SZ>;
     let one_f32 = apfloat::one<EXP_SZ, FRACTION_SZ>(0);
     let two_f32 = apfloat::add(one_f32, one_f32);
     let three_f32 = apfloat::add(one_f32, two_f32);
@@ -2842,8 +2450,6 @@ fn floor_daz_fractional_test() {
 #[test]
 fn floor_daz_big_integral_test() {
     const EXP_SZ = u32:8;
-    const FRACTION_SZ = u32:23;
-    type F32 = apfloat::APFloat<EXP_SZ, FRACTION_SZ>;
     let big_f32 = F32 { sign: 0, bexp: apfloat::bias(sN[EXP_SZ]:32), fraction: 0x123 };
     assert_eq(apfloat::floor_daz(big_f32), big_f32);
 }
@@ -2860,7 +2466,6 @@ fn floor_daz_already_round_test() {
 fn floor_daz_special() {
     const EXP_SZ = u32:8;
     const FRACTION_SZ = u32:23;
-    type F32 = apfloat::APFloat<EXP_SZ, FRACTION_SZ>;
     let inf_f32 = apfloat::inf<EXP_SZ, FRACTION_SZ>(0);
     assert_eq(apfloat::floor_daz(inf_f32), inf_f32);
     let minus_inf_f32 = F32 { sign: 1, ..inf_f32 };
@@ -2877,7 +2482,6 @@ fn floor_daz_special() {
 fn floor_daz_denormal_test() {
     const EXP_SZ = u32:8;
     const FRACTION_SZ = u32:23;
-    type F32 = apfloat::APFloat<EXP_SZ, FRACTION_SZ>;
     let zero_f32 = apfloat::zero<EXP_SZ, FRACTION_SZ>(0);
     let denormal_f32 = F32 { sign: 0, bexp: 0, fraction: uN[FRACTION_SZ]:1 << (FRACTION_SZ - 1) };
     assert_eq(apfloat::floor_daz(denormal_f32), zero_f32);
@@ -2887,7 +2491,7 @@ fn floor_daz_denormal_test() {
 }
 
 #[quickcheck]
-fn floor_daz_denorms_round_to_signed_zero(f: apfloat::APFloat<8, 7>) -> bool {
+fn floor_daz_denorms_round_to_signed_zero(f: BF16) -> bool {
     !apfloat::is_zero_or_subnormal(f) || apfloat::floor_daz(f) == apfloat::zero<8, 7>(f.sign)
 }
 
@@ -2895,7 +2499,6 @@ fn floor_daz_denorms_round_to_signed_zero(f: apfloat::APFloat<8, 7>) -> bool {
 fn trunc_fractional_midpoint_test() {
     const EXP_SZ = u32:8;
     const FRACTION_SZ = u32:23;
-    type F32 = apfloat::APFloat<EXP_SZ, FRACTION_SZ>;
     let one_f32 = apfloat::one<EXP_SZ, FRACTION_SZ>(0);
     let two_f32 = apfloat::add(one_f32, one_f32);
     let two_dot_5_f32 = F32 { fraction: uN[FRACTION_SZ]:1 << (FRACTION_SZ - 2), ..two_f32 };
@@ -2909,7 +2512,6 @@ fn trunc_fractional_midpoint_test() {
 fn trunc_fractional_test() {
     const EXP_SZ = u32:8;
     const FRACTION_SZ = u32:23;
-    type F32 = apfloat::APFloat<EXP_SZ, FRACTION_SZ>;
     let one_f32 = apfloat::one<EXP_SZ, FRACTION_SZ>(0);
     let two_f32 = apfloat::add(one_f32, one_f32);
     let two_dot_5000002_f32 =
@@ -2923,8 +2525,6 @@ fn trunc_fractional_test() {
 #[test]
 fn trunc_big_integral_test() {
     const EXP_SZ = u32:8;
-    const FRACTION_SZ = u32:23;
-    type F32 = apfloat::APFloat<EXP_SZ, FRACTION_SZ>;
     let big_f32 = F32 { sign: 0, bexp: apfloat::bias(sN[EXP_SZ]:32), fraction: 0x123 };
     assert_eq(apfloat::trunc(big_f32), big_f32);
 }
@@ -2941,7 +2541,6 @@ fn trunc_already_round_test() {
 fn trunc_special() {
     const EXP_SZ = u32:8;
     const FRACTION_SZ = u32:23;
-    type F32 = apfloat::APFloat<EXP_SZ, FRACTION_SZ>;
     let inf_f32 = apfloat::inf<EXP_SZ, FRACTION_SZ>(0);
     assert_eq(apfloat::trunc(inf_f32), inf_f32);
     let minus_inf_f32 = F32 { sign: 1, ..inf_f32 };
@@ -2958,7 +2557,6 @@ fn trunc_special() {
 fn trunc_zero_fractional_test() {
     const EXP_SZ = u32:8;
     const FRACTION_SZ = u32:23;
-    type F32 = apfloat::APFloat<EXP_SZ, FRACTION_SZ>;
     let zero_f32 = apfloat::zero<EXP_SZ, FRACTION_SZ>(0);
     let zero_dot_5_f32 = F32 { fraction: uN[FRACTION_SZ]:1 << (FRACTION_SZ - 1), ..zero_f32 };
     assert_eq(apfloat::trunc(zero_dot_5_f32), zero_f32);
@@ -2969,25 +2567,18 @@ fn trunc_zero_fractional_test() {
 
 #[test]
 fn round_fractional_test() {
-    const F32_EXP_SZ = u32:8;
-    const F32_FRACTION_SZ = u32:23;
-    let two_f32 =
-        apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { sign: 0, bexp: 0x80, fraction: 0 };
-    let minus_two_f32 = apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { sign: 1, ..two_f32 };
-    let three_f32 =
-        apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { sign: 0, bexp: 0x80, fraction: 0x400000 };
-    let minus_three_f32 = apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { sign: 1, ..three_f32 };
+    let two_f32 = F32 { sign: 0, bexp: 0x80, fraction: 0 };
+    let minus_two_f32 = F32 { sign: 1, ..two_f32 };
+    let three_f32 = F32 { sign: 0, bexp: 0x80, fraction: 0x400000 };
+    let minus_three_f32 = F32 { sign: 1, ..three_f32 };
     // round(2.0000002) == 2.0
-    assert_eq(apfloat::round(apfloat::APFloat<8, 23> { fraction: 0x1, ..two_f32 }), two_f32);
+    assert_eq(apfloat::round(F32 { fraction: 0x1, ..two_f32 }), two_f32);
     // round(-2.0000002) == -2.0
-    assert_eq(
-        apfloat::round(apfloat::APFloat<8, 23> { fraction: 0x1, ..minus_two_f32 }), minus_two_f32);
+    assert_eq(apfloat::round(F32 { fraction: 0x1, ..minus_two_f32 }), minus_two_f32);
     // round(2.9999997) == 3.0
-    assert_eq(apfloat::round(apfloat::APFloat<8, 23> { fraction: 0x3fffff, ..two_f32 }), three_f32);
+    assert_eq(apfloat::round(F32 { fraction: 0x3fffff, ..two_f32 }), three_f32);
     // round(-2.9999997) = -3.0
-    assert_eq(
-        apfloat::round(apfloat::APFloat<8, 23> { fraction: 0x3fffff, ..minus_two_f32 }),
-        minus_three_f32);
+    assert_eq(apfloat::round(F32 { fraction: 0x3fffff, ..minus_two_f32 }), minus_three_f32);
 }
 
 #[test]
@@ -2998,16 +2589,13 @@ fn round_fractional_subnormal_test() {
     let minus_zero_f32 = apfloat::zero<F32_EXP_SZ, F32_FRACTION_SZ>(1);
 
     // round(1e-45) == 0.0
-    assert_eq(apfloat::round(apfloat::APFloat<8, 23> { fraction: 0x1, ..zero_f32 }), zero_f32);
+    assert_eq(apfloat::round(F32 { fraction: 0x1, ..zero_f32 }), zero_f32);
     // round(-1e-45) == -0.0
-    assert_eq(
-        apfloat::round(apfloat::APFloat<8, 23> { fraction: 0x1, ..minus_zero_f32 }), minus_zero_f32);
+    assert_eq(apfloat::round(F32 { fraction: 0x1, ..minus_zero_f32 }), minus_zero_f32);
     // round(1.1754942e-38) == 0.0
-    assert_eq(apfloat::round(apfloat::APFloat<8, 23> { fraction: 0x7fffff, ..zero_f32 }), zero_f32);
+    assert_eq(apfloat::round(F32 { fraction: 0x7fffff, ..zero_f32 }), zero_f32);
     // round(-1.1754942e-38) == -0.0
-    assert_eq(
-        apfloat::round(apfloat::APFloat<8, 23> { fraction: 0x7fffff, ..minus_zero_f32 }),
-        minus_zero_f32);
+    assert_eq(apfloat::round(F32 { fraction: 0x7fffff, ..minus_zero_f32 }), minus_zero_f32);
 }
 
 #[test]
@@ -3020,38 +2608,25 @@ fn round_fractional_negative_exp_test() {
     let one_f32 = apfloat::one<F32_EXP_SZ, F32_FRACTION_SZ>(0);
     let minus_one_f32 = apfloat::one<F32_EXP_SZ, F32_FRACTION_SZ>(1);
     // round(1.1754945e-38) == 0.0
-    assert_eq(
-        apfloat::round(apfloat::APFloat<8, 23> { sign: 0, bexp: 0x1, fraction: 0x1 }), zero_f32);
+    assert_eq(apfloat::round(F32 { sign: 0, bexp: 0x1, fraction: 0x1 }), zero_f32);
     // round(-1.1754945e-38) == -0.0
-    assert_eq(
-        apfloat::round(apfloat::APFloat<8, 23> { sign: 1, bexp: 0x1, fraction: 0x1 }),
-        minus_zero_f32);
+    assert_eq(apfloat::round(F32 { sign: 1, bexp: 0x1, fraction: 0x1 }), minus_zero_f32);
     // round(0.49999997) == 0.0
-    assert_eq(
-        apfloat::round(apfloat::APFloat<8, 23> { sign: 0, bexp: 0x7d, fraction: 0x7fffff }),
-        zero_f32);
+    assert_eq(apfloat::round(F32 { sign: 0, bexp: 0x7d, fraction: 0x7fffff }), zero_f32);
     // round(-0.49999997) == -0.0
-    assert_eq(
-        apfloat::round(apfloat::APFloat<8, 23> { sign: 1, bexp: 0x7d, fraction: 0x7fffff }),
-        minus_zero_f32);
+    assert_eq(apfloat::round(F32 { sign: 1, bexp: 0x7d, fraction: 0x7fffff }), minus_zero_f32);
     // round(0.5) == 0.0
-    assert_eq(
-        apfloat::round(apfloat::APFloat<8, 23> { sign: 0, bexp: 0x7e, fraction: 0 }), zero_f32);
+    assert_eq(apfloat::round(F32 { sign: 0, bexp: 0x7e, fraction: 0 }), zero_f32);
     // round(-0.5) == -0.0
-    assert_eq(
-        apfloat::round(apfloat::APFloat<8, 23> { sign: 1, bexp: 0x7e, fraction: 0 }), minus_zero_f32);
+    assert_eq(apfloat::round(F32 { sign: 1, bexp: 0x7e, fraction: 0 }), minus_zero_f32);
     // round(0.50000006) == 1.0
-    assert_eq(apfloat::round(apfloat::APFloat<8, 23> { sign: 0, bexp: 0x7e, fraction: 1 }), one_f32);
+    assert_eq(apfloat::round(F32 { sign: 0, bexp: 0x7e, fraction: 1 }), one_f32);
     // round(-0.50000006) == -1.0
-    assert_eq(
-        apfloat::round(apfloat::APFloat<8, 23> { sign: 1, bexp: 0x7e, fraction: 1 }), minus_one_f32);
+    assert_eq(apfloat::round(F32 { sign: 1, bexp: 0x7e, fraction: 1 }), minus_one_f32);
     // round(0.9999999) == 1.0
-    assert_eq(
-        apfloat::round(apfloat::APFloat<8, 23> { sign: 0, bexp: 0x7e, fraction: 0x7ffffe }), one_f32);
+    assert_eq(apfloat::round(F32 { sign: 0, bexp: 0x7e, fraction: 0x7ffffe }), one_f32);
     // round(-0.9999999) == -1.0
-    assert_eq(
-        apfloat::round(apfloat::APFloat<8, 23> { sign: 1, bexp: 0x7e, fraction: 0x7ffffe }),
-        minus_one_f32);
+    assert_eq(apfloat::round(F32 { sign: 1, bexp: 0x7e, fraction: 0x7ffffe }), minus_one_f32);
 }
 
 #[test]
@@ -3060,47 +2635,34 @@ fn round_fractional_zero_exp_test() {
     const F32_FRACTION_SZ = u32:23;
     let one_f32 = apfloat::one<F32_EXP_SZ, F32_FRACTION_SZ>(0);
     let minus_one_f32 = apfloat::one<F32_EXP_SZ, F32_FRACTION_SZ>(1);
-    let two_f32 =
-        apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { sign: 0, bexp: 0x80, fraction: 0 };
-    let minus_two_f32 = apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { sign: 1, ..two_f32 };
+    let two_f32 = F32 { sign: 0, bexp: 0x80, fraction: 0 };
+    let minus_two_f32 = F32 { sign: 1, ..two_f32 };
     // round(1.0000001) == 1.0
-    assert_eq(apfloat::round(apfloat::APFloat<8, 23> { fraction: 0x1, ..one_f32 }), one_f32);
+    assert_eq(apfloat::round(F32 { fraction: 0x1, ..one_f32 }), one_f32);
     // round(-1.0000001) == -1.0
-    assert_eq(
-        apfloat::round(apfloat::APFloat<8, 23> { fraction: 0x1, ..minus_one_f32 }), minus_one_f32);
+    assert_eq(apfloat::round(F32 { fraction: 0x1, ..minus_one_f32 }), minus_one_f32);
     // round(1.9999999) == 2.0
-    assert_eq(apfloat::round(apfloat::APFloat<8, 23> { fraction: 0x7fffff, ..one_f32 }), two_f32);
+    assert_eq(apfloat::round(F32 { fraction: 0x7fffff, ..one_f32 }), two_f32);
     // round(-1.9999999) == -2.0
-    assert_eq(
-        apfloat::round(apfloat::APFloat<8, 23> { fraction: 0x7fffff, ..minus_one_f32 }),
-        minus_two_f32);
+    assert_eq(apfloat::round(F32 { fraction: 0x7fffff, ..minus_one_f32 }), minus_two_f32);
 }
 
 #[test]
 fn round_fractional_midpoint_test() {
-    const F32_EXP_SZ = u32:8;
-    const F32_FRACTION_SZ = u32:23;
-    let two_f32 =
-        apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { sign: 0, bexp: 0x80, fraction: 0 };
-    let minus_two_f32 = apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { sign: 1, ..two_f32 };
-    let three_f32 =
-        apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { sign: 0, bexp: 0x80, fraction: 0x400000 };
-    let minus_three_f32 = apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { sign: 1, ..three_f32 };
-    let four_f32 =
-        apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { sign: 0, bexp: 0x81, fraction: 0 };
-    let minus_four_f32 = apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { sign: 1, ..four_f32 };
+    let two_f32 = F32 { sign: 0, bexp: 0x80, fraction: 0 };
+    let minus_two_f32 = F32 { sign: 1, ..two_f32 };
+    let three_f32 = F32 { sign: 0, bexp: 0x80, fraction: 0x400000 };
+    let minus_three_f32 = F32 { sign: 1, ..three_f32 };
+    let four_f32 = F32 { sign: 0, bexp: 0x81, fraction: 0 };
+    let minus_four_f32 = F32 { sign: 1, ..four_f32 };
     // round(3.5) == 4.0
-    assert_eq(apfloat::round(apfloat::APFloat<8, 23> { fraction: 0x600000, ..three_f32 }), four_f32);
+    assert_eq(apfloat::round(F32 { fraction: 0x600000, ..three_f32 }), four_f32);
     // round(-3.5) = -4.0
-    assert_eq(
-        apfloat::round(apfloat::APFloat<8, 23> { fraction: 0x600000, ..minus_three_f32 }),
-        minus_four_f32);
+    assert_eq(apfloat::round(F32 { fraction: 0x600000, ..minus_three_f32 }), minus_four_f32);
     // round(2.5) == 2.0
-    assert_eq(apfloat::round(apfloat::APFloat<8, 23> { fraction: 0x200000, ..two_f32 }), two_f32);
+    assert_eq(apfloat::round(F32 { fraction: 0x200000, ..two_f32 }), two_f32);
     // round(-2.5) == -2.0
-    assert_eq(
-        apfloat::round(apfloat::APFloat<8, 23> { fraction: 0x200000, ..minus_two_f32 }),
-        minus_two_f32);
+    assert_eq(apfloat::round(F32 { fraction: 0x200000, ..minus_two_f32 }), minus_two_f32);
 }
 
 #[test]
@@ -3117,26 +2679,25 @@ fn round_special() {
     const F32_FRACTION_SZ = u32:23;
     let inf_f32 = apfloat::inf<F32_EXP_SZ, F32_FRACTION_SZ>(0);
     assert_eq(apfloat::round(inf_f32), inf_f32);
-    let minus_inf_f32 = apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { sign: 1, ..inf_f32 };
+    let minus_inf_f32 = F32 { sign: 1, ..inf_f32 };
     assert_eq(apfloat::round(minus_inf_f32), minus_inf_f32);
     let zero_f32 = apfloat::zero<F32_EXP_SZ, F32_FRACTION_SZ>(0);
     assert_eq(apfloat::round(zero_f32), zero_f32);
-    let minus_zero_f32 = apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ> { sign: 1, ..zero_f32 };
+    let minus_zero_f32 = F32 { sign: 1, ..zero_f32 };
     assert_eq(apfloat::round(minus_zero_f32), minus_zero_f32);
     let qnan_f32 = apfloat::qnan<F32_EXP_SZ, F32_FRACTION_SZ>();
     assert_eq(apfloat::round(qnan_f32), qnan_f32);
 }
 
 #[quickcheck]
-fn round_never_assert_fails(f: apfloat::APFloat<8, 23>) -> bool {
+fn round_never_assert_fails(f: F32) -> bool {
     // nb asserts are checked.
     apfloat::round(f);
     true
 }
 
 #[quickcheck]
-fn downcast_never_assert_fails
-    (f: apfloat::APFloat<8, 23>, round_style: apfloat::RoundStyle) -> bool {
+fn downcast_never_assert_fails(f: F32, round_style: apfloat::RoundStyle) -> bool {
     // nb asserts are checked.
     apfloat::downcast<10, 8>(f, round_style);
     apfloat::downcast<7, 8>(f, round_style);

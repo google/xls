@@ -15,8 +15,10 @@
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("@rules_python//python:py_binary.bzl", "py_binary")
+load("@rules_python//python:py_library.bzl", "py_library")
+load("@rules_python//python:py_test.bzl", "py_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//xls/build_rules:py_oss_defs.bzl", "pytype_strict_binary", "pytype_strict_contrib_test", "pytype_strict_library")
 load(
     "//xls/build_rules:xls_build_defs.bzl",
     "xls_dslx_ir",
@@ -80,11 +82,24 @@ sh_test(
     srcs = ["benchmark_main_test.sh"],
     data = [
         ":benchmark_main",
+        ":testdata/benchmark_main_multi_fn.ir",
         "//xls/examples:proc_network_opt_ir_benchmark",
     ],
 )
 
-pytype_strict_contrib_test(
+xls_dslx_library(
+    name = "benchmark_main_flags_test_dslx",
+    srcs = ["testdata/benchmark_main_flags_test.x"],
+)
+
+xls_dslx_ir(
+    name = "benchmark_main_multi_fn_ir",
+    dslx_top = "add_with_inv",
+    ir_file = "testdata/benchmark_main_multi_fn.ir",
+    library = ":benchmark_main_flags_test_dslx",
+)
+
+py_test(
     name = "tool_timeout_test",
     srcs = ["tool_timeout_test.py"],
     data = [":tool_timeout_test_main"],
@@ -94,7 +109,7 @@ pytype_strict_contrib_test(
     ],
 )
 
-pytype_strict_binary(
+py_binary(
     name = "package_bazel_build",
     srcs = ["package_bazel_build.py"],
     deps = [
@@ -197,7 +212,7 @@ cc_binary(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "extract_sample_points_from_ir_main_test",
     srcs = ["extract_sample_points_from_ir_main_test.py"],
     data = [":extract_sample_points_from_ir_main"],
@@ -253,7 +268,7 @@ cc_binary(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "extract_segment_main_test",
     srcs = ["extract_segment_main_test.py"],
     data = [":extract_segment_main"],
@@ -367,7 +382,7 @@ cc_binary(
     ],
 )
 
-pytype_strict_binary(
+py_binary(
     name = "dump_llvm_artifacts",
     srcs = ["dump_llvm_artifacts_main.py"],
     data = [
@@ -386,7 +401,7 @@ pytype_strict_binary(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "dump_llvm_artifacts_main_test",
     srcs = ["dump_llvm_artifacts_main_test.py"],
     data = [
@@ -509,7 +524,7 @@ cc_binary(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "check_ir_equivalence_main_test",
     srcs = ["check_ir_equivalence_main_test.py"],
     data = [
@@ -610,7 +625,7 @@ cc_binary(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "ir_minimizer_main_test",
     srcs = ["ir_minimizer_main_test.py"],
     data = ["ir_minimizer_main"],
@@ -675,9 +690,7 @@ cc_binary(
         "//xls/jit:proc_jit",
         "//xls/passes",
         "//xls/passes:bdd_query_engine",
-        "//xls/passes:optimization_pass",
-        "//xls/passes:optimization_pass_pipeline",
-        "//xls/passes:pass_base",
+        "//xls/passes:pass_metrics_cc_proto",
         "//xls/passes:query_engine",
         "//xls/scheduling:pipeline_schedule",
         "//xls/scheduling:schedule_graph",
@@ -687,6 +700,10 @@ cc_binary(
         "//xls/tools:codegen",
         "//xls/tools:codegen_flags",
         "//xls/tools:codegen_flags_cc_proto",
+        "//xls/tools:common_flags",
+        "//xls/tools:opt",
+        "//xls/tools:opt_flags",
+        "//xls/tools:opt_flags_cc_proto",
         "//xls/tools:schedule",
         "//xls/tools:scheduling_options_flags",
         "//xls/tools:scheduling_options_flags_cc_proto",
@@ -741,7 +758,7 @@ cc_binary(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "benchmark_codegen_main_test",
     srcs = ["benchmark_codegen_main_test.py"],
     data = [
@@ -954,7 +971,7 @@ filegroup(
     visibility = ["//xls:xls_users"],
 )
 
-pytype_strict_library(
+py_library(
     name = "check_cpp_includes",
     srcs = ["check_cpp_includes.py"],
 )
@@ -978,7 +995,7 @@ cc_binary(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "dump_call_trace_test",
     srcs = ["dump_call_trace_test.py"],
     data = [
@@ -1090,7 +1107,7 @@ xls_dslx_ir(
     library = ":constancy_test_dslx",
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "proc_constancy_checker_main_test",
     srcs = ["proc_constancy_checker_main_test.py"],
     data = [
@@ -1166,7 +1183,7 @@ cc_binary(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "annotate_types_main_test",
     srcs = ["annotate_types_main_test.py"],
     data = [
@@ -1209,7 +1226,7 @@ cc_binary(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "symex_main_test",
     srcs = ["symex_main_test.py"],
     data = [":symex_main"],

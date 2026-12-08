@@ -660,5 +660,58 @@ TEST_F(NodeTest, ReplaceUsesWithNewInStage) {
   EXPECT_THAT(proc->GetStageIndex(original_lit), absl_testing::IsOkAndHolds(0));
 }
 
+TEST_F(NodeTest, ArrayIsDefinitelyEqualToAcrossPackages) {
+  auto p1 = CreatePackage();
+  FunctionBuilder fb1("f1", p1.get());
+  BValue x1 = fb1.Param("x", p1->GetBitsType(8));
+  BValue y1 = fb1.Param("y", p1->GetBitsType(8));
+  BValue arr1 = fb1.Array({x1, y1}, p1->GetBitsType(8));
+  XLS_ASSERT_OK(fb1.Build().status());
+
+  auto p2 = CreatePackage();
+  FunctionBuilder fb2("f2", p2.get());
+  BValue x2 = fb2.Param("x", p2->GetBitsType(8));
+  BValue y2 = fb2.Param("y", p2->GetBitsType(8));
+  BValue z2 = fb2.Param("z", p2->GetBitsType(16));
+  BValue arr2 = fb2.Array({x2, y2}, p2->GetBitsType(8));
+  BValue arr2_wide = fb2.Array({z2, z2}, p2->GetBitsType(16));
+  XLS_ASSERT_OK(fb2.Build().status());
+
+  EXPECT_TRUE(arr1.node()->IsDefinitelyEqualTo(arr2.node()));
+  EXPECT_FALSE(arr1.node()->IsDefinitelyEqualTo(arr2_wide.node()));
+}
+
+TEST_F(NodeTest, CloneArrayUpdatePreservesAssumedInBounds) {
+  auto p = CreatePackage();
+  FunctionBuilder fb_src("src", p.get());
+  BValue arr = fb_src.Param("arr", p->GetArrayType(2, p->GetBitsType(8)));
+  BValue val = fb_src.Param("val", p->GetBitsType(8));
+  BValue idx = fb_src.Param("idx", p->GetBitsType(1));
+  BValue upd_assumed =
+      fb_src.ArrayUpdate(arr, val, {idx}, /*assumed_in_bounds=*/true);
+  BValue upd_checked =
+      fb_src.ArrayUpdate(arr, val, {idx}, /*assumed_in_bounds=*/false);
+  XLS_ASSERT_OK(fb_src.Build().status());
+
+  FunctionBuilder fb_dst("dst", p.get());
+  BValue dst_arr = fb_dst.Param("arr", p->GetArrayType(2, p->GetBitsType(8)));
+  BValue dst_val = fb_dst.Param("val", p->GetBitsType(8));
+  BValue dst_idx = fb_dst.Param("idx", p->GetBitsType(1));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * dst_fn,
+                           fb_dst.BuildWithReturnValue(dst_arr));
+
+  std::vector<Node*> new_operands = {dst_arr.node(), dst_val.node(),
+                                     dst_idx.node()};
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Node * cloned_assumed,
+      upd_assumed.node()->CloneInNewFunction(new_operands, dst_fn));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Node * cloned_checked,
+      upd_checked.node()->CloneInNewFunction(new_operands, dst_fn));
+
+  EXPECT_TRUE(cloned_assumed->As<ArrayUpdate>()->assumed_in_bounds());
+  EXPECT_FALSE(cloned_checked->As<ArrayUpdate>()->assumed_in_bounds());
+}
+
 }  // namespace
 }  // namespace xls

@@ -18,7 +18,8 @@ load("@protobuf//bazel:py_proto_library.bzl", "py_proto_library")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
-load("//xls/build_rules:py_oss_defs.bzl", "pytype_strict_binary", "pytype_strict_contrib_test")
+load("@rules_python//python:py_binary.bzl", "py_binary")
+load("@rules_python//python:py_test.bzl", "py_test")
 
 package(
     default_applicable_licenses = ["//:license"],
@@ -568,12 +569,25 @@ cc_test(
 )
 
 cc_library(
+    name = "common_flags",
+    srcs = ["common_flags.cc"],
+    hdrs = ["common_flags.h"],
+    visibility = ["//xls:xls_internal"],
+    deps = [
+        "//xls/passes:optimization_pass",
+        "@abseil-cpp//absl/flags:flag",
+        "@abseil-cpp//absl/strings:str_format",
+    ],
+)
+
+cc_library(
     name = "opt_flags",
     srcs = ["opt_flags.cc"],
     hdrs = ["opt_flags.h"],
     visibility = ["//xls:xls_users"],
     deps = [
         ":area_model_flags",
+        ":common_flags",
         ":delay_model_flags",
         ":opt_flags_cc_proto",
         ":opt_flags_handler_registry",
@@ -581,11 +595,29 @@ cc_library(
         ":pass_pipeline_flags",
         "//xls/common/file:filesystem",
         "//xls/common/status:status_macros",
-        "//xls/passes:optimization_pass",
         "@abseil-cpp//absl/flags:flag",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:statusor",
-        "@abseil-cpp//absl/strings:str_format",
+    ],
+)
+
+cc_test(
+    name = "opt_flags_test",
+    srcs = ["opt_flags_test.cc"],
+    deps = [
+        ":opt_flags",
+        ":opt_flags_cc_proto",
+        "//xls/common:xls_gunit_main",
+        "//xls/common/file:temp_file",
+        "//xls/common/status:matchers",
+        "//xls/passes:optimization_pass",
+        "@abseil-cpp//absl/flags:commandlineflag",
+        "@abseil-cpp//absl/flags:parse",
+        "@abseil-cpp//absl/flags:reflection",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@abseil-cpp//absl/strings",
+        "@googletest//:gtest",
     ],
 )
 
@@ -631,7 +663,7 @@ cc_binary(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "opt_main_test",
     srcs = ["opt_main_test.py"],
     data = [
@@ -650,7 +682,7 @@ pytype_strict_contrib_test(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "mul_folding_overlarge",
     srcs = ["run_opt_main.py"],
     args = ["xls/tools/testdata/mul_folding_overlarge.ir"],
@@ -666,7 +698,7 @@ pytype_strict_contrib_test(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "sub_folding_overlarge",
     srcs = ["run_opt_main.py"],
     args = ["xls/tools/testdata/sub_folding_overlarge.ir"],
@@ -682,7 +714,7 @@ pytype_strict_contrib_test(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "sub_add_folding_overlarge",
     srcs = ["run_opt_main.py"],
     args = ["xls/tools/testdata/sub_add_folding_overlarge.ir"],
@@ -698,7 +730,7 @@ pytype_strict_contrib_test(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "shll_folding_overlarge",
     srcs = ["run_opt_main.py"],
     args = ["xls/tools/testdata/shll_folding_overlarge.ir"],
@@ -714,7 +746,7 @@ pytype_strict_contrib_test(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "add_folding_overlarge",
     srcs = ["run_opt_main.py"],
     args = ["xls/tools/testdata/add_folding_overlarge.ir"],
@@ -825,11 +857,11 @@ cc_library(
     srcs = ["scheduling_options_flags.cc"],
     hdrs = ["scheduling_options_flags.h"],
     deps = [
+        ":common_flags",
         ":delay_model_flags",
         ":scheduling_options_flags_cc_proto",
         "//xls/common/file:filesystem",
         "//xls/common/status:status_macros",
-        "//xls/passes:optimization_pass",
         "//xls/scheduling:scheduling_options",
         "@abseil-cpp//absl/container:flat_hash_map",
         "@abseil-cpp//absl/flags:flag",
@@ -887,6 +919,7 @@ cc_library(
     deps = [
         ":codegen_flags_cc_proto",
         ":codegen_flags_handler_registry",
+        ":common_flags",
         "//xls/codegen:codegen_residual_data_cc_proto",
         "//xls/common/file:filesystem",
         "//xls/common/status:ret_check",
@@ -1160,7 +1193,7 @@ cc_binary(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "simulate_module_main_test",
     srcs = ["simulate_module_main_test.py"],
     data = [
@@ -1178,7 +1211,7 @@ pytype_strict_contrib_test(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "block_to_verilog_main_test",
     srcs = ["block_to_verilog_main_test.py"],
     data = [
@@ -1194,7 +1227,7 @@ pytype_strict_contrib_test(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "codegen_main_test",
     srcs = ["codegen_main_test.py"],
     data = [
@@ -1218,7 +1251,7 @@ pytype_strict_contrib_test(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "eval_dslx_main_test",
     srcs = ["eval_dslx_main_test.py"],
     data = [":eval_dslx_main"],
@@ -1229,7 +1262,7 @@ pytype_strict_contrib_test(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "eval_ir_main_test",
     srcs = ["eval_ir_main_test.py"],
     data = [
@@ -1248,7 +1281,7 @@ pytype_strict_contrib_test(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "eval_ir_main_llvm_test",
     srcs = ["eval_ir_main_llvm_test.py"],
     data = [
@@ -1265,7 +1298,7 @@ pytype_strict_contrib_test(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "eval_proc_main_proc_scoped_test",
     srcs = ["eval_proc_main_proc_scoped_test.py"],
     data = [
@@ -1302,7 +1335,7 @@ pytype_strict_contrib_test(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "eval_proc_main_test",
     srcs = ["eval_proc_main_test.py"],
     data = [
@@ -1399,7 +1432,7 @@ cc_binary(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "print_bom_test",
     srcs = ["print_bom_test.py"],
     data = [
@@ -1432,6 +1465,7 @@ cc_library(
     hdrs = ["delay_info_flags.h"],
     visibility = ["//xls:xls_users"],
     deps = [
+        ":common_flags",
         ":delay_info_flags_cc_proto",
         "@abseil-cpp//absl/flags:flag",
     ],
@@ -1523,7 +1557,7 @@ cc_binary(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "delay_info_main_test",
     srcs = ["delay_info_main_test.py"],
     data = [
@@ -1551,7 +1585,7 @@ py_proto_library(
     deps = [":design_stats_proto"],
 )
 
-pytype_strict_binary(
+py_binary(
     name = "gather_design_stats",
     srcs = ["gather_design_stats.py"],
     visibility = [
@@ -1567,7 +1601,7 @@ pytype_strict_binary(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "gather_design_stats_test",
     srcs = ["gather_design_stats_test.py"],
     data = [

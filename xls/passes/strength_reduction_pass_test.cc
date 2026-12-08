@@ -361,6 +361,44 @@ TEST_F(StrengthReductionPassTest, SignExtMuxNegated) {
   EXPECT_THAT(f->return_value(), m::SignExt(m::Not(m::Param("s"))));
 }
 
+TEST_F(StrengthReductionPassTest, SignExtMuxPrioritySel) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue s = fb.Param("s", p->GetBitsType(1));
+  fb.PrioritySelect(s, {fb.Literal(Bits::AllOnes(16))},
+                    fb.Literal(UBits(0, 16)));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  ScopedVerifyEquivalence sve(f);
+
+  EXPECT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(), m::SignExt(m::Param("s")));
+}
+
+TEST_F(StrengthReductionPassTest, SignExtMuxPrioritySelNegated) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue s = fb.Param("s", p->GetBitsType(1));
+  fb.PrioritySelect(s, {fb.Literal(UBits(0, 16))},
+                    fb.Literal(Bits::AllOnes(16)));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  ScopedVerifyEquivalence sve(f);
+
+  EXPECT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(), m::SignExt(m::Not(m::Param("s"))));
+}
+
+TEST_F(StrengthReductionPassTest, SignExtMuxPrioritySelMultiBitUnchanged) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue s = fb.Param("s", p->GetBitsType(2));
+  fb.PrioritySelect(s,
+                    {fb.Literal(Bits::AllOnes(16)), fb.Literal(UBits(0, 16))},
+                    fb.Literal(UBits(0, 16)));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  EXPECT_THAT(Run(f), IsOkAndHolds(false));
+}
+
 TEST_F(StrengthReductionPassTest, GateKnownZero) {
   auto p = CreatePackage();
   XLS_ASSERT_OK_AND_ASSIGN(Function * f, ParseFunction(R"(

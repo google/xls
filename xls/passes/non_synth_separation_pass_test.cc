@@ -376,20 +376,50 @@ TEST_F(NonSynthSeparationPassTest, NonSynthNodesAreRemovedWithDCE) {
 TEST_F(NonSynthSeparationPassTest, GateNodesAreReplacedWithSelects) {
   auto p = CreatePackage();
   FunctionBuilder fb("f", p.get());
-  fb.Assert(fb.Literal(Value::Token()), fb.Literal(UBits(0, 1)), "");
   BValue gate_condition = fb.Literal(UBits(0, 1));
-  BValue gate_data = fb.Literal(UBits(0, 2));
+  BValue gate_data = fb.Literal(UBits(3, 2));
   BValue gate = fb.Gate(gate_condition, gate_data);
-  fb.Identity(gate);
+  fb.Assert(fb.Literal(Value::Token()),
+            fb.Eq(fb.Identity(gate), fb.Literal(UBits(0, 2))), "");
   fb.Literal(UBits(0, 3));
   XLS_ASSERT_OK(fb.Build());
   ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
   XLS_ASSERT_OK_AND_ASSIGN(Function * non_synth_f,
                            p->GetFunction("non_synth_f"));
-  XLS_ASSERT_OK_AND_ASSIGN(Node * select_node, non_synth_f->GetNode("sel.20"));
-  EXPECT_THAT(select_node,
-              m::Select(m::Literal(UBits(0, 1)), {m::Literal(UBits(0, 2))},
-                        m::Literal(UBits(0, 2))));
+  EXPECT_THAT(non_synth_f->nodes(),
+              testing::Contains(m::Select(
+                  m::Literal(UBits(0, 1)),
+                  {m::Literal(UBits(0, 2)), m::Literal(UBits(3, 2))})));
+}
+
+TEST_F(NonSynthSeparationPassTest, GateReplacementPreservesSemantics) {
+  auto p = CreatePackage();
+  ProcBuilder pb("proc1", p.get());
+  BValue cond = pb.ReadStateElement("cond", UBits(0, 1));
+  BValue gated = pb.Gate(cond, pb.Literal(UBits(5, 8)));
+  pb.Trace(pb.Literal(Value::Token()), pb.Literal(UBits(1, 1)), {gated},
+           "gated={}");
+  pb.Assert(pb.Literal(Value::Token()), pb.Ne(gated, pb.Literal(UBits(5, 8))),
+            "gate_passed");
+  pb.Next(cond, pb.Not(cond));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+
+  ScopedRecordIr sri(p.get());
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * non_synth_proc1,
+                           p->GetFunction("non_synth_proc1"));
+  EXPECT_THAT(non_synth_proc1->nodes(),
+              testing::Not(testing::Contains(m::Gate())));
+
+  XLS_ASSERT_OK_AND_ASSIGN(auto eval,
+                           CreateInterpreterSerialProcRuntime(p.get()));
+  // Tick 0: cond=0 -> gate evaluates to 0, trace records 0, assert passes.
+  XLS_ASSERT_OK(eval->Tick());
+  EXPECT_THAT(eval->GetInterpreterEvents(proc).GetTraceMessageStrings(),
+              testing::ElementsAre("gated=0"));
+  // Tick 1: cond=1 -> gate evaluates to 5, assert fires.
+  ASSERT_THAT(eval->Tick(),
+              StatusIs(absl::StatusCode::kAborted, "gate_passed"));
 }
 
 TEST_F(NonSynthSeparationPassTest, ProcHasSameAssertBehavior) {

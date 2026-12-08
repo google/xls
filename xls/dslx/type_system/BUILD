@@ -19,7 +19,7 @@ load("@protobuf//bazel:proto_library.bzl", "proto_library")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
-load("//xls/build_rules:py_oss_defs.bzl", "pytype_strict_contrib_test")
+load("@rules_python//python:py_test.bzl", "py_test")
 
 package(
     default_applicable_licenses = ["//:license"],
@@ -272,6 +272,8 @@ cc_library(
     srcs = ["channel_manager.cc"],
     hdrs = ["channel_manager.h"],
     deps = [
+        "//xls/common/status:status_macros",
+        "//xls/dslx:channel_direction",
         "//xls/dslx:errors",
         "//xls/dslx:interp_value",
         "//xls/dslx:interp_value_utils",
@@ -389,7 +391,7 @@ cc_binary(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "typecheck_main_test",
     srcs = ["typecheck_main_test.py"],
     data = [

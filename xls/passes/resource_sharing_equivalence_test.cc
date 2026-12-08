@@ -27,6 +27,7 @@
 #include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/str_cat.h"
 #include "absl/types/span.h"
 #include "xls/common/status/matchers.h"
 #include "xls/common/status/ret_check.h"
@@ -78,7 +79,13 @@ class FakeAreaEstimator : public AreaEstimator {
     if (node->op() == Op::kXor) {
       return 5.0 * node->BitCountOrDie();
     }
-    if (node->op() == Op::kSub) {
+    if (node->op() == Op::kNot) {
+      return 1.0 * node->BitCountOrDie();
+    }
+    if (node->OpIn({Op::kOrReduce, Op::kAndReduce})) {
+      return 2.0 * node->operand(0)->BitCountOrDie();
+    }
+    if (node->OpIn({Op::kAdd, Op::kSub})) {
       return 100.0 * node->BitCountOrDie();
     }
     if (node->OpIn({Op::kUMul, Op::kSMul})) {
@@ -98,6 +105,42 @@ absl::StatusOr<Node*> VerifyEquivalence(Function* f, Node* src,
   XLS_ASSIGN_OR_RETURN(Node * mapped, CloneWithMapping(src, mapping));
   XLS_RETURN_IF_ERROR(f->set_return_value(mapped));
   return mapped;
+}
+
+// Computes the single-source mapping `src -> dst` (where `dst` is not widened),
+// verifies `EstimateAreaOverhead`, `RequiresOperandTransformation`,
+// `RequiresOutputTransformation`, and Z3 functional equivalence, and returns
+// the mapped output node.
+absl::StatusOr<Node*> VerifySingleSourceMapping(
+    Function* f, Node* src, Node* dst, const AreaEstimator& area_estimator,
+    double expected_overhead) {
+  SCOPED_TRACE(absl::StrCat(src->GetName(), " -> ", dst->GetName()));
+  XLS_ASSIGN_OR_RETURN(std::optional<NodeToMappings> mappings,
+                       GetNodeEquivalenceMapper().ComputeMappings({src}, dst));
+  XLS_RET_CHECK(mappings.has_value());
+  const std::unique_ptr<EquivalenceMapping>& mapping = mappings->at(src);
+
+  XLS_ASSIGN_OR_RETURN(
+      double overhead,
+      mapping->EstimateAreaOverhead(area_estimator, src->operands(), src));
+  EXPECT_EQ(overhead, expected_overhead);
+
+  XLS_RETURN_IF_ERROR(f->set_return_value(src));
+  ScopedVerifyEquivalence sve(f);
+  absl::Span<Node* const> src_ops = src->operands();
+  XLS_ASSIGN_OR_RETURN(std::vector<Node*> coerced,
+                       mapping->ApplyToOperands(f, src_ops));
+  XLS_RET_CHECK_EQ(coerced.size(), src_ops.size());
+  XLS_ASSIGN_OR_RETURN(bool requires_transform,
+                       mapping->RequiresOperandTransformation());
+  EXPECT_EQ(absl::MakeConstSpan(coerced) != src_ops, requires_transform);
+  XLS_ASSIGN_OR_RETURN(Node * new_dst, dst->CloneInNewFunction(coerced, f));
+  XLS_ASSIGN_OR_RETURN(Node * output, mapping->ApplyToOutput(f, new_dst));
+  XLS_ASSIGN_OR_RETURN(bool requires_output_transform,
+                       mapping->RequiresOutputTransformation());
+  EXPECT_EQ(output != new_dst, requires_output_transform);
+  XLS_RETURN_IF_ERROR(f->set_return_value(output));
+  return output;
 }
 
 TEST_F(ResourceSharingEquivalenceTest, IdentityEquivalenceMapping) {
@@ -957,9 +1000,7 @@ TEST_F(ResourceSharingEquivalenceTest, CompareToArithEquivalenceMapping) {
   BValue a16 = fb.Param("a16", p->GetBitsType(16));
   BValue b16 = fb.Param("b16", p->GetBitsType(16));
 
-  // Subtraction destinations
   BValue sub32 = fb.Subtract(a, b);
-  BValue add32 = fb.Add(a, b);
 
   // 32-bit inequalities
   BValue ult32 = fb.ULt(a, b);
@@ -981,49 +1022,8 @@ TEST_F(ResourceSharingEquivalenceTest, CompareToArithEquivalenceMapping) {
   BValue sle16 = fb.SLe(a16, b16);
   BValue sge16 = fb.SGe(a16, b16);
 
-  // 16-bit equalities
-  BValue eq16 = fb.Eq(a16, b16);
-  BValue ne16 = fb.Ne(a16, b16);
-
-  // Default return value to be overwritten by each test case.
-  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(eq16));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(ult16));
   FakeAreaEstimator area_estimator;
-
-  // Helper to test swapping comparator nodes mapped to subtraction.
-  auto test_swap = [&](Node* src, Node* dst,
-                       double expected_overhead) -> absl::StatusOr<Node*> {
-    XLS_ASSIGN_OR_RETURN(
-        std::optional<NodeToMappings> mappings,
-        GetNodeEquivalenceMapper().ComputeMappings({src}, dst));
-    XLS_RET_CHECK(mappings.has_value());
-    const std::unique_ptr<EquivalenceMapping>& mapping = mappings->at(src);
-
-    XLS_ASSIGN_OR_RETURN(
-        double overhead,
-        mapping->EstimateAreaOverhead(area_estimator, src->operands(), src));
-    EXPECT_EQ(overhead, expected_overhead);
-
-    XLS_RETURN_IF_ERROR(f->set_return_value(src));
-    ScopedVerifyEquivalence sve(f);
-    absl::Span<Node* const> src_ops = src->operands();
-    XLS_ASSIGN_OR_RETURN(std::vector<Node*> coerced,
-                         mapping->ApplyToOperands(f, src_ops));
-    // Confirm the mapping knows when it has to transform operands.
-    XLS_RET_CHECK_EQ(coerced.size(), src_ops.size());
-    for (int i = 0; i < coerced.size(); ++i) {
-      XLS_ASSIGN_OR_RETURN(bool requires_transform,
-                           mapping->RequiresOperandTransformation());
-      EXPECT_EQ(coerced[i] != src_ops[i], requires_transform);
-    }
-    XLS_ASSIGN_OR_RETURN(Node * new_dst, dst->CloneInNewFunction(coerced, f));
-    XLS_ASSIGN_OR_RETURN(Node * output, mapping->ApplyToOutput(f, new_dst));
-    // Confirm the mapping knows when it has to transform the output.
-    XLS_ASSIGN_OR_RETURN(bool requires_output_transform,
-                         mapping->RequiresOutputTransformation());
-    EXPECT_EQ(output != new_dst, requires_output_transform);
-    XLS_RETURN_IF_ERROR(f->set_return_value(output));
-    return output;
-  };
 
   auto msb = [](auto node_matcher, int64_t width = 32) {
     return m::BitSlice(node_matcher, width - 1, 1);
@@ -1036,31 +1036,47 @@ TEST_F(ResourceSharingEquivalenceTest, CompareToArithEquivalenceMapping) {
 
   // 32-bit unsigned compares mapped into 32-bit sub
   // overhead: 5.0 xor + 1.0 sel = 6.0, + 1.0 if inverted = 7.0
-  XLS_ASSERT_OK_AND_ASSIGN(output, test_swap(ult32.node(), sub32.node(), 6.0));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, ult32.node(), sub32.node(),
+                                        area_estimator, 6.0));
   EXPECT_THAT(output,
               m::Select(m::Xor(msb_a, msb_b), /*cases=*/{msb_a_sub_b, msb_b}));
-  XLS_ASSERT_OK_AND_ASSIGN(output, test_swap(ugt32.node(), sub32.node(), 6.0));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, ugt32.node(), sub32.node(),
+                                        area_estimator, 6.0));
   EXPECT_THAT(output,
               m::Select(m::Xor(msb_b, msb_a), /*cases=*/{msb_b_sub_a, msb_a}));
-  XLS_ASSERT_OK_AND_ASSIGN(output, test_swap(ule32.node(), sub32.node(), 7.0));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, ule32.node(), sub32.node(),
+                                        area_estimator, 7.0));
   EXPECT_THAT(output, m::Not(m::Select(m::Xor(msb_b, msb_a),
                                        /*cases=*/{msb_b_sub_a, msb_a})));
-  XLS_ASSERT_OK_AND_ASSIGN(output, test_swap(uge32.node(), sub32.node(), 7.0));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, uge32.node(), sub32.node(),
+                                        area_estimator, 7.0));
   EXPECT_THAT(output, m::Not(m::Select(m::Xor(msb_a, msb_b),
                                        /*cases=*/{msb_a_sub_b, msb_b})));
 
   // 32-bit signed compares mapped into 32-bit sub
   // overhead: 6.0, or 7.0 if inverted
-  XLS_ASSERT_OK_AND_ASSIGN(output, test_swap(slt32.node(), sub32.node(), 6.0));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, slt32.node(), sub32.node(),
+                                        area_estimator, 6.0));
   EXPECT_THAT(output,
               m::Select(m::Xor(msb_a, msb_b), /*cases=*/{msb_a_sub_b, msb_a}));
-  XLS_ASSERT_OK_AND_ASSIGN(output, test_swap(sgt32.node(), sub32.node(), 6.0));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, sgt32.node(), sub32.node(),
+                                        area_estimator, 6.0));
   EXPECT_THAT(output,
               m::Select(m::Xor(msb_b, msb_a), /*cases=*/{msb_b_sub_a, msb_b}));
-  XLS_ASSERT_OK_AND_ASSIGN(output, test_swap(sle32.node(), sub32.node(), 7.0));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, sle32.node(), sub32.node(),
+                                        area_estimator, 7.0));
   EXPECT_THAT(output, m::Not(m::Select(m::Xor(msb_b, msb_a),
                                        /*cases=*/{msb_b_sub_a, msb_b})));
-  XLS_ASSERT_OK_AND_ASSIGN(output, test_swap(sge32.node(), sub32.node(), 7.0));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, sge32.node(), sub32.node(),
+                                        area_estimator, 7.0));
   EXPECT_THAT(output, m::Not(m::Select(m::Xor(msb_a, msb_b),
                                        /*cases=*/{msb_a_sub_b, msb_a})));
 
@@ -1068,26 +1084,42 @@ TEST_F(ResourceSharingEquivalenceTest, CompareToArithEquivalenceMapping) {
   auto b16_m = m::Param("b16");
 
   // 16-bit unsigned inequality mappings to 32-bit subtraction (with zeroext):
-  XLS_ASSERT_OK_AND_ASSIGN(output, test_swap(ult16.node(), sub32.node(), 0.0));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, ult16.node(), sub32.node(),
+                                        area_estimator, 0.0));
   EXPECT_THAT(output, msb(m::Sub(m::ZeroExt(a16_m), m::ZeroExt(b16_m))));
-  XLS_ASSERT_OK_AND_ASSIGN(output, test_swap(ugt16.node(), sub32.node(), 0.0));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, ugt16.node(), sub32.node(),
+                                        area_estimator, 0.0));
   EXPECT_THAT(output, msb(m::Sub(m::ZeroExt(b16_m), m::ZeroExt(a16_m))));
-  XLS_ASSERT_OK_AND_ASSIGN(output, test_swap(ule16.node(), sub32.node(), 1.0));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, ule16.node(), sub32.node(),
+                                        area_estimator, 1.0));
   EXPECT_THAT(output,
               m::Not(msb(m::Sub(m::ZeroExt(b16_m), m::ZeroExt(a16_m)))));
-  XLS_ASSERT_OK_AND_ASSIGN(output, test_swap(uge16.node(), sub32.node(), 1.0));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, uge16.node(), sub32.node(),
+                                        area_estimator, 1.0));
   EXPECT_THAT(output,
               m::Not(msb(m::Sub(m::ZeroExt(a16_m), m::ZeroExt(b16_m)))));
 
   // 16-bit signed inequality mappings to 32-bit subtraction (with signext):
-  XLS_ASSERT_OK_AND_ASSIGN(output, test_swap(slt16.node(), sub32.node(), 0.0));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, slt16.node(), sub32.node(),
+                                        area_estimator, 0.0));
   EXPECT_THAT(output, msb(m::Sub(m::SignExt(a16_m), m::SignExt(b16_m))));
-  XLS_ASSERT_OK_AND_ASSIGN(output, test_swap(sgt16.node(), sub32.node(), 0.0));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, sgt16.node(), sub32.node(),
+                                        area_estimator, 0.0));
   EXPECT_THAT(output, msb(m::Sub(m::SignExt(b16_m), m::SignExt(a16_m))));
-  XLS_ASSERT_OK_AND_ASSIGN(output, test_swap(sle16.node(), sub32.node(), 1.0));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, sle16.node(), sub32.node(),
+                                        area_estimator, 1.0));
   EXPECT_THAT(output,
               m::Not(msb(m::Sub(m::SignExt(b16_m), m::SignExt(a16_m)))));
-  XLS_ASSERT_OK_AND_ASSIGN(output, test_swap(sge16.node(), sub32.node(), 1.0));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, sge16.node(), sub32.node(),
+                                        area_estimator, 1.0));
   EXPECT_THAT(output,
               m::Not(msb(m::Sub(m::SignExt(a16_m), m::SignExt(b16_m)))));
 
@@ -1106,27 +1138,323 @@ TEST_F(ResourceSharingEquivalenceTest, CompareToArithEquivalenceMapping) {
         VerifyEquivalence(f, slt32.node(), *mappings->at(slt32.node()))
             .status());
   }
+}
 
-  // Incompatible compare-to-arith mappings
-  {
-    // Equality -> Subtraction
-    XLS_ASSERT_OK_AND_ASSIGN(std::optional<NodeToMappings> eq_sub,
-                             GetNodeEquivalenceMapper().ComputeMappings(
-                                 {eq16.node()}, sub32.node()));
-    EXPECT_FALSE(eq_sub.has_value());
+TEST_F(ResourceSharingEquivalenceTest, CompareToArithEqualitiesIntoSub) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue a = fb.Param("a", p->GetBitsType(32));
+  BValue b = fb.Param("b", p->GetBitsType(32));
+  BValue a16 = fb.Param("a16", p->GetBitsType(16));
+  BValue b16 = fb.Param("b16", p->GetBitsType(16));
+  BValue sub32 = fb.Subtract(a, b);
+  BValue eq16 = fb.Eq(a16, b16);
+  BValue ne16 = fb.Ne(a16, b16);
+  BValue eq32 = fb.Eq(a, b);
+  BValue ne32 = fb.Ne(a, b);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(eq16));
+  FakeAreaEstimator area_estimator;
 
-    // Inequality (!=) -> Subtraction
-    XLS_ASSERT_OK_AND_ASSIGN(std::optional<NodeToMappings> ne_sub,
-                             GetNodeEquivalenceMapper().ComputeMappings(
-                                 {ne16.node()}, sub32.node()));
-    EXPECT_FALSE(ne_sub.has_value());
+  auto a16_m = m::Param("a16");
+  auto b16_m = m::Param("b16");
+  Node* output = nullptr;
 
-    // Comparison -> Addition
-    XLS_ASSERT_OK_AND_ASSIGN(std::optional<NodeToMappings> ult_add,
-                             GetNodeEquivalenceMapper().ComputeMappings(
-                                 {ult16.node()}, add32.node()));
-    EXPECT_FALSE(ult_add.has_value());
+  // Equalities mapped into 32-bit sub (or_reduce == ne; not(or_reduce) == eq):
+  // 16-bit overhead: 2.0 * 16 = 32.0 (ne), + 1.0 = 33.0 (eq)
+  // 32-bit overhead: 2.0 * 32 = 64.0 (ne), + 1.0 = 65.0 (eq)
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, ne16.node(), sub32.node(),
+                                        area_estimator, 32.0));
+  EXPECT_THAT(output,
+              m::OrReduce(m::BitSlice(
+                  m::Sub(m::ZeroExt(a16_m), m::ZeroExt(b16_m)), 0, 16)));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, eq16.node(), sub32.node(),
+                                        area_estimator, 33.0));
+  EXPECT_THAT(output,
+              m::Not(m::OrReduce(m::BitSlice(
+                  m::Sub(m::ZeroExt(a16_m), m::ZeroExt(b16_m)), 0, 16))));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, ne32.node(), sub32.node(),
+                                        area_estimator, 64.0));
+  EXPECT_THAT(output, m::OrReduce(m::Sub(m::Param("a"), m::Param("b"))));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, eq32.node(), sub32.node(),
+                                        area_estimator, 65.0));
+  EXPECT_THAT(output,
+              m::Not(m::OrReduce(m::Sub(m::Param("a"), m::Param("b")))));
+}
+
+TEST_F(ResourceSharingEquivalenceTest,
+       CompareToArithSameWidthInequalitiesIntoAdd) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue a = fb.Param("a", p->GetBitsType(32));
+  BValue b = fb.Param("b", p->GetBitsType(32));
+  BValue add32 = fb.Add(a, b);
+  BValue ult32 = fb.ULt(a, b);
+  BValue ugt32 = fb.UGt(a, b);
+  BValue ule32 = fb.ULe(a, b);
+  BValue uge32 = fb.UGe(a, b);
+  BValue slt32 = fb.SLt(a, b);
+  BValue sgt32 = fb.SGt(a, b);
+  BValue sle32 = fb.SLe(a, b);
+  BValue sge32 = fb.SGe(a, b);
+  BValue ult32_not_a = fb.ULt(fb.Not(a), b);
+  BValue ugt32_not_b = fb.UGt(a, fb.Not(b));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(ult32));
+  FakeAreaEstimator area_estimator;
+
+  auto msb = [](auto node_matcher) {
+    return m::BitSlice(node_matcher, /*start=*/31, /*width=*/1);
+  };
+  auto msb_a = msb(m::Param("a"));
+  auto msb_b = msb(m::Param("b"));
+  auto msb_b_add_not_a = msb(m::Add(m::Param("b"), m::Not(m::Param("a"))));
+  auto msb_a_add_not_b = msb(m::Add(m::Param("a"), m::Not(m::Param("b"))));
+  Node* output = nullptr;
+
+  // 32-bit ordering compares mapped into 32-bit add via q + ~p == ~(p - q):
+  // overhead: 32.0 input not + 5.0 xor + 1.0 sel + 1.0 1-bit not = 39.0
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, ult32.node(), add32.node(),
+                                        area_estimator, 39.0));
+  EXPECT_THAT(output, m::Select(m::Xor(msb_a, msb_b),
+                                /*cases=*/{m::Not(msb_b_add_not_a), msb_b}));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, ugt32.node(), add32.node(),
+                                        area_estimator, 39.0));
+  EXPECT_THAT(output, m::Select(m::Xor(msb_b, msb_a),
+                                /*cases=*/{m::Not(msb_a_add_not_b), msb_a}));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, ule32.node(), add32.node(),
+                                        area_estimator, 39.0));
+  EXPECT_THAT(output, m::Select(m::Xor(msb_b, msb_a),
+                                /*cases=*/{msb_a_add_not_b, m::Not(msb_a)}));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, uge32.node(), add32.node(),
+                                        area_estimator, 39.0));
+  EXPECT_THAT(output, m::Select(m::Xor(msb_a, msb_b),
+                                /*cases=*/{msb_b_add_not_a, m::Not(msb_b)}));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, slt32.node(), add32.node(),
+                                        area_estimator, 39.0));
+  EXPECT_THAT(output, m::Select(m::Xor(msb_a, msb_b),
+                                /*cases=*/{m::Not(msb_b_add_not_a), msb_a}));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, sgt32.node(), add32.node(),
+                                        area_estimator, 39.0));
+  EXPECT_THAT(output, m::Select(m::Xor(msb_b, msb_a),
+                                /*cases=*/{m::Not(msb_a_add_not_b), msb_b}));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, sle32.node(), add32.node(),
+                                        area_estimator, 39.0));
+  EXPECT_THAT(output, m::Select(m::Xor(msb_b, msb_a),
+                                /*cases=*/{msb_a_add_not_b, m::Not(msb_b)}));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, sge32.node(), add32.node(),
+                                        area_estimator, 39.0));
+  EXPECT_THAT(output, m::Select(m::Xor(msb_a, msb_b),
+                                /*cases=*/{msb_b_add_not_a, m::Not(msb_a)}));
+
+  // Pre-inverted operands unwrap Op::kNot with zero input-inversion overhead:
+  auto msb_b_add_a = msb(m::Add(m::Param("b"), m::Param("a")));
+  auto msb_a_add_b = msb(m::Add(m::Param("a"), m::Param("b")));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, ult32_not_a.node(), add32.node(),
+                                        area_estimator, 7.0));
+  EXPECT_THAT(output, m::Select(m::Xor(msb(m::Not(m::Param("a"))), msb_b),
+                                /*cases=*/{m::Not(msb_b_add_a), msb_b}));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, ugt32_not_b.node(), add32.node(),
+                                        area_estimator, 7.0));
+  EXPECT_THAT(output, m::Select(m::Xor(msb(m::Not(m::Param("b"))), msb_a),
+                                /*cases=*/{m::Not(msb_a_add_b), msb_a}));
+}
+
+TEST_F(ResourceSharingEquivalenceTest,
+       CompareToArithNarrowInequalitiesIntoAdd) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue a = fb.Param("a", p->GetBitsType(32));
+  BValue b = fb.Param("b", p->GetBitsType(32));
+  BValue a16 = fb.Param("a16", p->GetBitsType(16));
+  BValue b16 = fb.Param("b16", p->GetBitsType(16));
+  BValue add32 = fb.Add(a, b);
+  BValue ult16 = fb.ULt(a16, b16);
+  BValue ugt16 = fb.UGt(a16, b16);
+  BValue ule16 = fb.ULe(a16, b16);
+  BValue uge16 = fb.UGe(a16, b16);
+  BValue slt16 = fb.SLt(a16, b16);
+  BValue sgt16 = fb.SGt(a16, b16);
+  BValue sle16 = fb.SLe(a16, b16);
+  BValue sge16 = fb.SGe(a16, b16);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(ult16));
+  FakeAreaEstimator area_estimator;
+
+  auto msb32 = [](auto node_matcher) {
+    return m::BitSlice(node_matcher, /*start=*/31, /*width=*/1);
+  };
+  auto a16_m = m::Param("a16");
+  auto b16_m = m::Param("b16");
+  Node* output = nullptr;
+
+  // Unsigned w < W: carry-out at bit 16 (16.0 input not, + 1.0 if inverted).
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, ult16.node(), add32.node(),
+                                        area_estimator, 16.0));
+  EXPECT_THAT(output,
+              m::BitSlice(m::Add(m::ZeroExt(b16_m), m::ZeroExt(m::Not(a16_m))),
+                          /*start=*/16, /*width=*/1));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, ugt16.node(), add32.node(),
+                                        area_estimator, 16.0));
+  EXPECT_THAT(output,
+              m::BitSlice(m::Add(m::ZeroExt(a16_m), m::ZeroExt(m::Not(b16_m))),
+                          /*start=*/16, /*width=*/1));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, ule16.node(), add32.node(),
+                                        area_estimator, 17.0));
+  EXPECT_THAT(output, m::Not(m::BitSlice(
+                          m::Add(m::ZeroExt(a16_m), m::ZeroExt(m::Not(b16_m))),
+                          /*start=*/16, /*width=*/1)));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, uge16.node(), add32.node(),
+                                        area_estimator, 17.0));
+  EXPECT_THAT(output, m::Not(m::BitSlice(
+                          m::Add(m::ZeroExt(b16_m), m::ZeroExt(m::Not(a16_m))),
+                          /*start=*/16, /*width=*/1)));
+
+  // Signed w < W: msb(S) == !slt(p, q), so slt/sgt invert output (+1.0 -> 17.0)
+  // while sle/sge cancel double inversion (16.0).
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, slt16.node(), add32.node(),
+                                        area_estimator, 17.0));
+  EXPECT_THAT(
+      output,
+      m::Not(msb32(m::Add(m::SignExt(b16_m), m::SignExt(m::Not(a16_m))))));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, sgt16.node(), add32.node(),
+                                        area_estimator, 17.0));
+  EXPECT_THAT(
+      output,
+      m::Not(msb32(m::Add(m::SignExt(a16_m), m::SignExt(m::Not(b16_m))))));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, sle16.node(), add32.node(),
+                                        area_estimator, 16.0));
+  EXPECT_THAT(output,
+              msb32(m::Add(m::SignExt(a16_m), m::SignExt(m::Not(b16_m)))));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, sge16.node(), add32.node(),
+                                        area_estimator, 16.0));
+  EXPECT_THAT(output,
+              msb32(m::Add(m::SignExt(b16_m), m::SignExt(m::Not(a16_m)))));
+}
+
+TEST_F(ResourceSharingEquivalenceTest, CompareToArithEqualitiesIntoAdd) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue a = fb.Param("a", p->GetBitsType(32));
+  BValue b = fb.Param("b", p->GetBitsType(32));
+  BValue a16 = fb.Param("a16", p->GetBitsType(16));
+  BValue b16 = fb.Param("b16", p->GetBitsType(16));
+  BValue add32 = fb.Add(a, b);
+  BValue eq16 = fb.Eq(a16, b16);
+  BValue ne16 = fb.Ne(a16, b16);
+  BValue eq32 = fb.Eq(a, b);
+  BValue ne32 = fb.Ne(a, b);
+  BValue eq16_not_a = fb.Eq(fb.Not(a16), b16);
+  BValue eq16_not_b = fb.Eq(a16, fb.Not(b16));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(eq16));
+  FakeAreaEstimator area_estimator;
+
+  auto a16_m = m::Param("a16");
+  auto b16_m = m::Param("b16");
+  Node* output = nullptr;
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, eq16.node(), add32.node(),
+                                        area_estimator, 48.0));
+  EXPECT_THAT(output, m::AndReduce(m::BitSlice(
+                          m::Add(m::ZeroExt(a16_m), m::ZeroExt(m::Not(b16_m))),
+                          0, 16)));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, ne16.node(), add32.node(),
+                                        area_estimator, 49.0));
+  EXPECT_THAT(
+      output,
+      m::Not(m::AndReduce(m::BitSlice(
+          m::Add(m::ZeroExt(a16_m), m::ZeroExt(m::Not(b16_m))), 0, 16))));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, eq32.node(), add32.node(),
+                                        area_estimator, 96.0));
+  EXPECT_THAT(output,
+              m::AndReduce(m::Add(m::Param("a"), m::Not(m::Param("b")))));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, ne32.node(), add32.node(),
+                                        area_estimator, 97.0));
+  EXPECT_THAT(
+      output,
+      m::Not(m::AndReduce(m::Add(m::Param("a"), m::Not(m::Param("b"))))));
+
+  // Pre-inverted operands unwrap Op::kNot with zero input-inversion overhead:
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, eq16_not_a.node(), add32.node(),
+                                        area_estimator, 32.0));
+  EXPECT_THAT(output,
+              m::AndReduce(m::BitSlice(
+                  m::Add(m::ZeroExt(a16_m), m::ZeroExt(b16_m)), 0, 16)));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      output, VerifySingleSourceMapping(f, eq16_not_b.node(), add32.node(),
+                                        area_estimator, 32.0));
+  EXPECT_THAT(output,
+              m::AndReduce(m::BitSlice(
+                  m::Add(m::ZeroExt(a16_m), m::ZeroExt(b16_m)), 0, 16)));
+}
+
+TEST_F(ResourceSharingEquivalenceTest, CompareToArithRejectsIncompatibleNodes) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue a = fb.Param("a", p->GetBitsType(32));
+  BValue b = fb.Param("b", p->GetBitsType(32));
+  BValue a16 = fb.Param("a16", p->GetBitsType(16));
+  BValue b16 = fb.Param("b16", p->GetBitsType(16));
+  BValue a0 = fb.Param("a0", p->GetBitsType(0));
+  BValue b0 = fb.Param("b0", p->GetBitsType(0));
+
+  BValue sub32 = fb.Subtract(a, b);
+  BValue add32 = fb.Add(a, b);
+  BValue sub16 = fb.Subtract(a16, b16);
+  BValue ult16 = fb.ULt(a16, b16);
+  BValue mul16 = fb.UMul(a16, b16);
+  BValue ult0 = fb.ULt(a0, b0);
+  BValue slt0 = fb.SLt(a0, b0);
+  BValue eq0 = fb.Eq(a0, b0);
+  BValue eq_tuple = fb.Eq(fb.Tuple({a16, b16}), fb.Tuple({b16, a16}));
+  XLS_ASSERT_OK(fb.BuildWithReturnValue(sub32).status());
+
+  auto expect_rejected = [&](absl::Span<Node* const> srcs, Node* dst) {
+    XLS_ASSERT_OK_AND_ASSIGN(
+        std::optional<NodeToMappings> mappings,
+        GetNodeEquivalenceMapper().ComputeMappings(srcs, dst));
+    EXPECT_FALSE(mappings.has_value());
+  };
+
+  // Zero-width comparisons cannot extract MSBs or sign-extend.
+  for (Node* zero_cmp : {ult0.node(), slt0.node(), eq0.node()}) {
+    SCOPED_TRACE(zero_cmp->GetName());
+    expect_rejected({zero_cmp}, sub32.node());
+    expect_rejected({zero_cmp}, add32.node());
   }
+
+  // Non-bits tuple equality cannot fold into add/sub.
+  expect_rejected({eq_tuple.node()}, sub32.node());
+
+  // Narrowing arithmetic source in a mixed group is rejected (subset-closure).
+  expect_rejected({add32.node(), ult16.node()}, sub16.node());
+
+  // Non-arith/compare source is rejected.
+  expect_rejected({mul16.node()}, sub32.node());
 }
 
 TEST_F(ResourceSharingEquivalenceTest,
@@ -1139,6 +1467,7 @@ TEST_F(ResourceSharingEquivalenceTest,
   BValue b16 = fb.Param("b16", p->GetBitsType(16));
 
   BValue sub16 = fb.Subtract(a16, b16);
+  BValue add16 = fb.Add(a16, b16);
 
   // 32-bit unsigned inequalities
   BValue ult32 = fb.ULt(a, b);
@@ -1151,6 +1480,9 @@ TEST_F(ResourceSharingEquivalenceTest,
   BValue sgt32 = fb.SGt(a, b);
   BValue sle32 = fb.SLe(a, b);
   BValue sge32 = fb.SGe(a, b);
+
+  // 32-bit equality
+  BValue eq32 = fb.Eq(a, b);
 
   // 16-bit unsigned inequality
   BValue ult16 = fb.ULt(a16, b16);
@@ -1212,6 +1544,14 @@ TEST_F(ResourceSharingEquivalenceTest,
                        /*expected_overhead=*/1607.0);
   test_widened_mapping(sge32.node(), sub16.node(), /*expected_target_width=*/32,
                        /*expected_overhead=*/1607.0);
+
+  // 32-bit compares and equalities mapped into 16-bit sub/add (widened to 32):
+  test_widened_mapping(ult32.node(), add16.node(), /*expected_target_width=*/32,
+                       /*expected_overhead=*/1639.0);
+  test_widened_mapping(eq32.node(), sub16.node(), /*expected_target_width=*/32,
+                       /*expected_overhead=*/1665.0);
+  test_widened_mapping(eq32.node(), add16.node(), /*expected_target_width=*/32,
+                       /*expected_overhead=*/1696.0);
 
   // Multi-source mapping with widening: {ult16, slt32} -> sub16 (widened to 32
   // bits)
@@ -1363,6 +1703,54 @@ TEST_F(ResourceSharingEquivalenceTest, CloneEquivalenceMapping) {
   eq_mapping_clone(smul_17_16.node(), smul_16_17.node());
 }
 
+TEST_F(ResourceSharingEquivalenceTest, CloneCompareToArithEquivalenceMapping) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue a = fb.Param("a", p->GetBitsType(32));
+  BValue b = fb.Param("b", p->GetBitsType(32));
+  BValue a16 = fb.Param("a16", p->GetBitsType(16));
+  BValue b16 = fb.Param("b16", p->GetBitsType(16));
+  BValue add0 = fb.Add(a, b);
+  BValue sub0 = fb.Subtract(a, b);
+  BValue sub16 = fb.Subtract(a16, b16);
+  BValue add16 = fb.Add(a16, b16);
+  BValue eq0 = fb.Eq(a, b);
+  BValue ult0 = fb.ULt(a, b);
+  BValue ult16 = fb.ULt(a16, b16);
+  XLS_ASSERT_OK(fb.BuildWithReturnValue(add0).status());
+
+  for (auto [src, dst] : std::vector<std::pair<Node*, Node*>>{
+           {ult16.node(), add0.node()},
+           {eq0.node(), sub0.node()},
+           {eq0.node(), add0.node()},
+           {ult0.node(), sub16.node()},
+           {ult0.node(), add16.node()},
+       }) {
+    SCOPED_TRACE(absl::StrCat(src->GetName(), " -> ", dst->GetName()));
+    XLS_ASSERT_OK_AND_ASSIGN(
+        std::optional<NodeToMappings> mappings,
+        GetNodeEquivalenceMapper().ComputeMappings({src}, dst));
+    ASSERT_TRUE(mappings.has_value());
+    XLS_ASSERT_OK_AND_ASSIGN(std::unique_ptr<EquivalenceMapping> clone_same,
+                             mappings->at(src)->Clone(std::nullopt));
+    EXPECT_EQ(clone_same->src(), src);
+    EXPECT_EQ(clone_same->dst(), mappings->at(src)->dst());
+
+    absl::flat_hash_map<Node*, Node*> remapping = {{src, dst}, {dst, src}};
+    XLS_ASSERT_OK_AND_ASSIGN(std::unique_ptr<EquivalenceMapping> clone_remapped,
+                             mappings->at(src)->Clone(remapping));
+    EXPECT_EQ(clone_remapped->src(), dst);
+    Node* expected_dst =
+        (mappings->at(src)->dst() == dst) ? src : mappings->at(src)->dst();
+    EXPECT_EQ(clone_remapped->dst(), expected_dst);
+
+    // Omitting `orig_dst_` (even when `dst()` lives in `tmp_package_`) fails.
+    absl::flat_hash_map<Node*, Node*> missing_orig_dst = {{src, dst}};
+    EXPECT_THAT(mappings->at(src)->Clone(missing_orig_dst),
+                StatusIs(absl::StatusCode::kInternal));
+  }
+}
+
 TEST_F(ResourceSharingEquivalenceTest, CloneMultiplySplitter) {
   auto p = CreatePackage();
   FunctionBuilder fb(TestName(), p.get());
@@ -1394,10 +1782,12 @@ TEST_F(ResourceSharingEquivalenceTest, ApplyToOperandsReusesExistingNodes) {
   BValue b32 = fb.Param("b32", p->GetBitsType(32));
 
   BValue add16 = fb.Add(a16, b16);
+  BValue add32 = fb.Add(a32, b32);
   BValue sub32 = fb.Subtract(a32, b32);
   BValue shll16 = fb.Shll(a16, b16);
   BValue shra32 = fb.Shra(a32, b32);
   BValue shrl32 = fb.Shrl(a32, b32);
+  BValue ult16 = fb.ULt(a16, b16);
   BValue ult32 = fb.ULt(a32, b32);
   BValue slt32 = fb.SLt(a32, b32);
   BValue smul16 = fb.SMul(a16, b16);
@@ -1427,6 +1817,8 @@ TEST_F(ResourceSharingEquivalenceTest, ApplyToOperandsReusesExistingNodes) {
 
   // neg, zero_ext
   expect_reuse(add16.node(), sub32.node());
+  // not, zero_ext
+  expect_reuse(ult16.node(), add32.node());
   // reverse, zero_ext
   expect_reuse(shll16.node(), shra32.node());
   // bit_slice, sign_ext mask, xor
@@ -1949,6 +2341,7 @@ TEST_P(ShiftEquivalenceMappingNaryTest, FoldsAndPreservesEquivalence) {
             tc.expected_dst.shift_width);
 
   for (const auto& [node, mapping] : *mappings) {
+    SCOPED_TRACE(node->GetName());
     EXPECT_EQ(mapping->dst(), unified_dst);
     XLS_ASSERT_OK(VerifyEquivalence(f, node, *mapping).status());
   }
@@ -2027,6 +2420,250 @@ INSTANTIATE_TEST_SUITE_P(
     }),
     [](const ::testing::TestParamInfo<ShiftNaryCase>& info) {
       return info.param.test_name;
+    });
+
+TEST_F(ResourceSharingEquivalenceTest,
+       CompareToArithMixedNaryDelegatesArithSources) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue a8 = fb.Param("a8", p->GetBitsType(8));
+  BValue b8 = fb.Param("b8", p->GetBitsType(8));
+  BValue a16 = fb.Param("a16", p->GetBitsType(16));
+  BValue b16 = fb.Param("b16", p->GetBitsType(16));
+  BValue sub8 = fb.Subtract(a8, b8);
+  BValue add8 = fb.Add(a8, b8);
+  BValue ult8 = fb.ULt(a8, b8);
+  BValue sub16 = fb.Subtract(a16, b16);
+  BValue add16 = fb.Add(a16, b16);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(sub16));
+  FakeAreaEstimator area_estimator;
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      std::optional<NodeToMappings> mappings,
+      GetNodeEquivalenceMapper().ComputeMappings(
+          {sub8.node(), add8.node(), ult8.node()}, sub16.node()));
+  ASSERT_TRUE(mappings.has_value());
+  EXPECT_FALSE(mappings->contains(sub16.node()));
+
+  // Same-op sub8 delegates to BitwidthExtendingEquivalenceMapping (0 overhead).
+  EXPECT_THAT(mappings->at(sub8.node())
+                  ->EstimateAreaOverhead(area_estimator,
+                                         sub8.node()->operands(), sub8.node()),
+              IsOkAndHolds(0.0));
+  // Cross-op add8 delegates to AddSubEquivalenceMapping (Neg(b8) == 80.0).
+  EXPECT_THAT(mappings->at(add8.node())
+                  ->EstimateAreaOverhead(area_estimator,
+                                         add8.node()->operands(), add8.node()),
+              IsOkAndHolds(80.0));
+  // Comparison ult8 uses CompareToArithEquivalenceMapping (w < W == 0.0).
+  EXPECT_THAT(mappings->at(ult8.node())
+                  ->EstimateAreaOverhead(area_estimator,
+                                         ult8.node()->operands(), ult8.node()),
+              IsOkAndHolds(0.0));
+
+  for (Node* src : {sub8.node(), add8.node(), ult8.node()}) {
+    SCOPED_TRACE(src->GetName());
+    XLS_ASSERT_OK(VerifyEquivalence(f, src, *mappings->at(src)).status());
+  }
+
+  // Symmetric delegation into add16:
+  XLS_ASSERT_OK_AND_ASSIGN(
+      std::optional<NodeToMappings> add_mappings,
+      GetNodeEquivalenceMapper().ComputeMappings(
+          {add8.node(), sub8.node(), ult8.node()}, add16.node()));
+  ASSERT_TRUE(add_mappings.has_value());
+  EXPECT_FALSE(add_mappings->contains(add16.node()));
+  EXPECT_THAT(add_mappings->at(add8.node())
+                  ->EstimateAreaOverhead(area_estimator,
+                                         add8.node()->operands(), add8.node()),
+              IsOkAndHolds(0.0));
+  EXPECT_THAT(add_mappings->at(sub8.node())
+                  ->EstimateAreaOverhead(area_estimator,
+                                         sub8.node()->operands(), sub8.node()),
+              IsOkAndHolds(80.0));
+  EXPECT_THAT(add_mappings->at(ult8.node())
+                  ->EstimateAreaOverhead(area_estimator,
+                                         ult8.node()->operands(), ult8.node()),
+              IsOkAndHolds(8.0));
+  for (Node* src : {add8.node(), sub8.node(), ult8.node()}) {
+    SCOPED_TRACE(src->GetName());
+    XLS_ASSERT_OK(VerifyEquivalence(f, src, *add_mappings->at(src)).status());
+  }
+}
+
+struct ArithOrCmpSpec {
+  Op op;
+  int64_t operand_width;
+};
+
+struct CompareToArithNaryCase {
+  std::string test_name;
+  std::vector<ArithOrCmpSpec> sources;
+  ArithOrCmpSpec dst;
+  Op expected_dst_op;
+  int64_t expected_dst_width;
+  bool expect_dst_modified;
+};
+
+class CompareToArithNaryTest
+    : public ResourceSharingEquivalenceTest,
+      public ::testing::WithParamInterface<CompareToArithNaryCase> {};
+
+TEST_P(CompareToArithNaryTest, FoldsMixedGroupsAndPreservesEquivalence) {
+  const CompareToArithNaryCase& tc = GetParam();
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  int64_t param_idx = 0;
+  auto build_op = [&](const ArithOrCmpSpec& spec) -> Node* {
+    BValue lhs = fb.Param(absl::StrCat("lhs_", param_idx),
+                          p->GetBitsType(spec.operand_width));
+    BValue rhs = fb.Param(absl::StrCat("rhs_", param_idx),
+                          p->GetBitsType(spec.operand_width));
+    ++param_idx;
+    if (OpIsCompare(spec.op)) {
+      return fb.AddCompareOp(spec.op, lhs, rhs).node();
+    }
+    return fb.AddBinOp(spec.op, lhs, rhs).node();
+  };
+
+  std::vector<Node*> sources;
+  sources.reserve(tc.sources.size());
+  for (const ArithOrCmpSpec& src_spec : tc.sources) {
+    sources.push_back(build_op(src_spec));
+  }
+  Node* dst = build_op(tc.dst);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      std::optional<NodeToMappings> mappings,
+      GetNodeEquivalenceMapper().ComputeMappings(sources, dst));
+  ASSERT_TRUE(mappings.has_value());
+  EXPECT_EQ(mappings->size(),
+            sources.size() + (tc.expect_dst_modified ? 1 : 0));
+  EXPECT_EQ(mappings->contains(dst), tc.expect_dst_modified);
+
+  Node* unified_dst = mappings->at(sources.front())->dst();
+  EXPECT_EQ(unified_dst->op(), tc.expected_dst_op);
+  EXPECT_EQ(unified_dst->BitCountOrDie(), tc.expected_dst_width);
+
+  for (const auto& [node, mapping] : *mappings) {
+    SCOPED_TRACE(node->GetName());
+    EXPECT_EQ(mapping->dst(), unified_dst);
+    XLS_ASSERT_OK(VerifyEquivalence(f, node, *mapping).status());
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    CompareToArithNaryTests, CompareToArithNaryTest,
+    ::testing::ValuesIn<CompareToArithNaryCase>({
+        {
+            .test_name = "MixedAddSubCmpEqIntoSubNoWidening",
+            .sources = {{Op::kAdd, 8},
+                        {Op::kSub, 4},
+                        {Op::kULt, 8},
+                        {Op::kSLt, 4},
+                        {Op::kEq, 8},
+                        {Op::kNe, 4}},
+            .dst = {Op::kSub, 8},
+            .expected_dst_op = Op::kSub,
+            .expected_dst_width = 8,
+            .expect_dst_modified = false,
+        },
+        {
+            .test_name = "MixedAddSubCmpEqIntoSubWithWidening",
+            .sources = {{Op::kAdd, 8},
+                        {Op::kSub, 8},
+                        {Op::kSGe, 12},
+                        {Op::kULt, 12},
+                        {Op::kEq, 12}},
+            .dst = {Op::kSub, 8},
+            .expected_dst_op = Op::kSub,
+            .expected_dst_width = 12,
+            .expect_dst_modified = true,
+        },
+        {
+            .test_name = "MixedAddSubCmpEqIntoAddNoWidening",
+            .sources = {{Op::kAdd, 4},
+                        {Op::kSub, 8},
+                        {Op::kUGe, 8},
+                        {Op::kSLe, 4},
+                        {Op::kEq, 8},
+                        {Op::kNe, 4}},
+            .dst = {Op::kAdd, 8},
+            .expected_dst_op = Op::kAdd,
+            .expected_dst_width = 8,
+            .expect_dst_modified = false,
+        },
+        {
+            .test_name = "MixedAddSubCmpEqIntoAddWithWidening",
+            .sources = {{Op::kAdd, 8},
+                        {Op::kSub, 6},
+                        {Op::kULt, 12},
+                        {Op::kSLt, 12},
+                        {Op::kNe, 10}},
+            .dst = {Op::kAdd, 8},
+            .expected_dst_op = Op::kAdd,
+            .expected_dst_width = 12,
+            .expect_dst_modified = true,
+        },
+        {
+            .test_name = "ZeroWidthArithWithCompareIntoSub",
+            .sources = {{Op::kAdd, 0}, {Op::kULt, 8}},
+            .dst = {Op::kSub, 8},
+            .expected_dst_op = Op::kSub,
+            .expected_dst_width = 8,
+            .expect_dst_modified = false,
+        },
+        {
+            .test_name = "CompareWidensZeroWidthAddDst",
+            .sources = {{Op::kSLt, 4}},
+            .dst = {Op::kAdd, 0},
+            .expected_dst_op = Op::kAdd,
+            .expected_dst_width = 4,
+            .expect_dst_modified = true,
+        },
+    }),
+    [](const ::testing::TestParamInfo<CompareToArithNaryCase>& info) {
+      return info.param.test_name;
+    });
+
+class CompareToArithOneBitSweepTest : public ResourceSharingEquivalenceTest,
+                                      public ::testing::WithParamInterface<Op> {
+};
+
+TEST_P(CompareToArithOneBitSweepTest,
+       FoldsOneBitCompareIntoSameAndWiderAddAndSub) {
+  const Op cmp_op = GetParam();
+  for (Op dst_op : {Op::kSub, Op::kAdd}) {
+    for (int64_t dst_w : {int64_t{1}, int64_t{2}}) {
+      SCOPED_TRACE(absl::StrCat(OpToString(cmp_op), " -> ", OpToString(dst_op),
+                                "_w", dst_w));
+      auto p = CreatePackage();
+      FunctionBuilder fb("one_bit_cmp_fn", p.get());
+      BValue a1 = fb.Param("a1", p->GetBitsType(1));
+      BValue b1 = fb.Param("b1", p->GetBitsType(1));
+      BValue da = fb.Param("da", p->GetBitsType(dst_w));
+      BValue db = fb.Param("db", p->GetBitsType(dst_w));
+      BValue cmp = fb.AddCompareOp(cmp_op, a1, b1);
+      BValue dst = fb.AddBinOp(dst_op, da, db);
+      XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(cmp));
+
+      XLS_ASSERT_OK_AND_ASSIGN(
+          std::optional<NodeToMappings> mappings,
+          GetNodeEquivalenceMapper().ComputeMappings({cmp.node()}, dst.node()));
+      ASSERT_TRUE(mappings.has_value());
+      XLS_ASSERT_OK(
+          VerifyEquivalence(f, cmp.node(), *mappings->at(cmp.node())).status());
+    }
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    CompareToArithOneBitSweepTests, CompareToArithOneBitSweepTest,
+    ::testing::Values(Op::kULt, Op::kULe, Op::kUGt, Op::kUGe, Op::kSLt,
+                      Op::kSLe, Op::kSGt, Op::kSGe, Op::kEq, Op::kNe),
+    [](const ::testing::TestParamInfo<Op>& info) {
+      return std::string(OpToString(info.param));
     });
 
 }  // namespace

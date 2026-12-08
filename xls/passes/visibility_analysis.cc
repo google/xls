@@ -303,8 +303,8 @@ BddNodeIndex OperandVisibilityAnalysis::AndAggregateSubsetThatFitsTermLimit(
 
   // Sort from least to most expensive to maximize the number of terms kept.
   absl::c_stable_sort(operands, [&](BddNodeIndex a, BddNodeIndex b) {
-    return bdd_query_engine_->bdd().path_count(a) <
-           bdd_query_engine_->bdd().path_count(b);
+    return bdd_query_engine_->bdd().complexity(a) <
+           bdd_query_engine_->bdd().complexity(b);
   });
 
   BddNodeIndex result = operands[0];
@@ -315,7 +315,7 @@ BddNodeIndex OperandVisibilityAnalysis::AndAggregateSubsetThatFitsTermLimit(
     BddNodeIndex next_result =
         bdd_query_engine_->bdd().And(result, operands[i]);
     if (edge_term_limit_ > 0 &&
-        bdd_query_engine_->bdd().path_count(next_result) > edge_term_limit_) {
+        bdd_query_engine_->bdd().complexity(next_result) > edge_term_limit_) {
       break;
     }
     result = next_result;
@@ -403,7 +403,7 @@ BddNodeIndex OperandVisibilityAnalysis::ConditionOfUseWithSelect(
     auto value_if_chose_case = UBits(i, selector->BitCountOrDie());
     SaturatingBddNodeIndex is_case = evaluator.Equals(
         selector_bits, evaluator.BitsToVector(value_if_chose_case));
-    if (HasTooManyPaths(is_case)) {
+    if (IsBddSaturated(is_case)) {
       return always_used;
     }
     or_cases.push_back(ToBddNode(is_case));
@@ -414,7 +414,7 @@ BddNodeIndex OperandVisibilityAnalysis::ConditionOfUseWithSelect(
         UBits(select->cases().size() - 1, selector->BitCountOrDie());
     SaturatingBddNodeIndex gt_all_cases = evaluator.UGreaterThan(
         selector_bits, evaluator.BitsToVector(value_gt_if_default));
-    if (HasTooManyPaths(gt_all_cases)) {
+    if (IsBddSaturated(gt_all_cases)) {
       return always_used;
     }
     or_cases.push_back(ToBddNode(gt_all_cases));
@@ -453,7 +453,7 @@ BddNodeIndex OperandVisibilityAnalysis::ConditionOfUseWithAnd(
     }
 
     // Avoid aggregating unconstrained nodes in the visibility expression even
-    // if they are treated as variables which has a small path count (2 per var)
+    // if they are treated as variables which have low complexity (2 per var).
     if (IsFullyUnconstrained(operand)) {
       continue;
     }
@@ -470,7 +470,7 @@ BddNodeIndex OperandVisibilityAnalysis::ConditionOfUseWithAnd(
     // but less likely to saturate because we toss out operands that are too
     // complicated earlier on.
     BddNodeIndex is_not_zero = OrAggregate(operand_bits, bdd_query_engine_);
-    if (HasTooManyPaths(is_not_zero)) {
+    if (IsBddSaturated(is_not_zero)) {
       continue;
     }
     other_ops_not_zero.push_back(ToBddNode(is_not_zero));
@@ -486,8 +486,8 @@ BddNodeIndex OperandVisibilityAnalysis::ConditionOfUseWithAnd(
       OrAggregate(bit_not_zero_aggregates, bdd_query_engine_);
   BddNodeIndex opwise_aggregate =
       AndAggregateSubsetThatFitsTermLimit(absl::MakeSpan(other_ops_not_zero));
-  return bdd_query_engine_->bdd().path_count(bitwise_aggregate) <
-                 bdd_query_engine_->bdd().path_count(opwise_aggregate)
+  return bdd_query_engine_->bdd().complexity(bitwise_aggregate) <
+                 bdd_query_engine_->bdd().complexity(opwise_aggregate)
              ? bitwise_aggregate
              : opwise_aggregate;
 }
@@ -505,7 +505,7 @@ BddNodeIndex OperandVisibilityAnalysis::ConditionOfUseWithOr(
     }
 
     // Avoid aggregating unknowns in the visibility expression even if they are
-    // treated as variables which has low path count
+    // treated as variables which have low complexity.
     if (IsFullyUnconstrained(operand)) {
       continue;
     }
@@ -526,7 +526,7 @@ BddNodeIndex OperandVisibilityAnalysis::ConditionOfUseWithOr(
         evaluator.BitsToVector(Bits::AllOnes(operand->BitCountOrDie()));
     SaturatingBddNodeIndex is_not_ones = evaluator.Not(
         evaluator.Equals(GetSaturatingNodeBits(operand), all_ones));
-    if (HasTooManyPaths(is_not_ones)) {
+    if (IsBddSaturated(is_not_ones)) {
       continue;
     }
     other_ops_not_ones.push_back(ToBddNode(is_not_ones));
@@ -542,8 +542,8 @@ BddNodeIndex OperandVisibilityAnalysis::ConditionOfUseWithOr(
       OrAggregate(bit_not_ones_aggregates, bdd_query_engine_);
   BddNodeIndex opwise_aggregate =
       AndAggregateSubsetThatFitsTermLimit(absl::MakeSpan(other_ops_not_ones));
-  return bdd_query_engine_->bdd().path_count(bitwise_aggregate) <
-                 bdd_query_engine_->bdd().path_count(opwise_aggregate)
+  return bdd_query_engine_->bdd().complexity(bitwise_aggregate) <
+                 bdd_query_engine_->bdd().complexity(opwise_aggregate)
              ? bitwise_aggregate
              : opwise_aggregate;
 }
@@ -584,7 +584,7 @@ BddNodeIndex OperandVisibilityAnalysis::OperandVisibilityThroughNode(
     return it->second;
   }
   BddNodeIndex node_uses_operand = ConditionOfUse(pair.operand, pair.node);
-  if (edge_term_limit_ > 0 && bdd_query_engine_->bdd().path_count(
+  if (edge_term_limit_ > 0 && bdd_query_engine_->bdd().complexity(
                                   node_uses_operand) > edge_term_limit_) {
     node_uses_operand = bdd_query_engine_->bdd().one();
   }
@@ -651,8 +651,8 @@ VisibilityAnalysis::SaturatingVisibility VisibilityAnalysis::ComputeAnyUsesNode(
     user_conditions.push_back(bdd.And(info->visibility, user_uses_node));
   }
   BddNodeIndex any_uses_node = OrAggregate(user_conditions, bdd_query_engine_);
-  if (bdd_query_engine_->path_limit() > 0 &&
-      bdd.path_count(any_uses_node) > bdd_query_engine_->path_limit()) {
+  if (bdd_query_engine_->complexity_limit() > 0 &&
+      bdd.complexity(any_uses_node) > bdd_query_engine_->complexity_limit()) {
     return {.visibility = bdd.one(), .saturated = true};
   }
   return {.visibility = any_uses_node, .saturated = false};
@@ -742,10 +742,10 @@ void VisibilityAnalysis::SortEdgesForPruning(
     if (a_unconstrained != b_unconstrained) {
       return a_unconstrained;
     }
-    int64_t a_path = bdd_query_engine_->bdd().path_count(a_vis);
-    int64_t b_path = bdd_query_engine_->bdd().path_count(b_vis);
-    if (a_path != b_path) {
-      return a_path > b_path;
+    int64_t a_complexity = bdd_query_engine_->bdd().complexity(a_vis);
+    int64_t b_complexity = bdd_query_engine_->bdd().complexity(b_vis);
+    if (a_complexity != b_complexity) {
+      return a_complexity > b_complexity;
     }
     return a < b;
   });
@@ -913,8 +913,8 @@ VisibilityAnalysis::ComputeInfoOnContractedDag(
         adj_conditions.push_back(user_vis);
       }
       BddNodeIndex adj_vis = OrAggregate(adj_conditions, bdd_query_engine_);
-      if (bdd_query_engine_->path_limit() > 0 &&
-          bdd.path_count(adj_vis) > bdd_query_engine_->path_limit()) {
+      if (bdd_query_engine_->complexity_limit() > 0 &&
+          bdd.complexity(adj_vis) > bdd_query_engine_->complexity_limit()) {
         adj_vis = bdd.one();
         any_saturated = true;
       }
@@ -925,8 +925,8 @@ VisibilityAnalysis::ComputeInfoOnContractedDag(
     }
     BddNodeIndex any_uses_node =
         OrAggregate(user_conditions, bdd_query_engine_);
-    if (bdd_query_engine_->path_limit() > 0 &&
-        bdd.path_count(any_uses_node) > bdd_query_engine_->path_limit()) {
+    if (bdd_query_engine_->complexity_limit() > 0 &&
+        bdd.complexity(any_uses_node) > bdd_query_engine_->complexity_limit()) {
       any_saturated = true;
       any_uses_node = bdd.one();
     }

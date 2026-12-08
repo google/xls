@@ -96,5 +96,31 @@ TEST_F(RegisterCleanupPassTest, RemoveImpossibleWritesReturnsChanged) {
   EXPECT_TRUE(block->GetRegisters().empty());
 }
 
+TEST_F(RegisterCleanupPassTest, RemovesUnreadRegisterWithMultipleWrites) {
+  auto p = CreatePackage();
+  ScheduledBlockBuilder sbb("test_block", p.get());
+  XLS_ASSERT_OK(sbb.block()->AddClockPort("clk"));
+  BValue d0 = sbb.InputPort("d0", p->GetBitsType(8));
+  BValue d1 = sbb.InputPort("d1", p->GetBitsType(8));
+  BValue en0 = sbb.InputPort("en0", p->GetBitsType(1));
+  BValue en1 = sbb.InputPort("en1", p->GetBitsType(1));
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Register * reg,
+      sbb.block()->AddRegister("unread_reg", p->GetBitsType(8)));
+
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  sbb.RegisterWrite(reg, d0, /*load_enable=*/en0);
+  sbb.RegisterWrite(reg, d1, /*load_enable=*/en1);
+  sbb.RegisterRead(reg);
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduledBlock * sb, sbb.Build());
+
+  EXPECT_THAT(Run(p.get()), absl_testing::IsOkAndHolds(true));
+  EXPECT_THAT(sb->GetRegisters(), testing::IsEmpty());
+}
+
 }  // namespace
 }  // namespace xls::codegen

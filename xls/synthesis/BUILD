@@ -19,7 +19,9 @@ load("@protobuf//bazel:proto_library.bzl", "proto_library")
 load("@protobuf//bazel:py_proto_library.bzl", "py_proto_library")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
-load("//xls/build_rules:py_oss_defs.bzl", "pytype_strict_binary", "pytype_strict_contrib_test", "pytype_strict_library")
+load("@rules_python//python:py_binary.bzl", "py_binary")
+load("@rules_python//python:py_library.bzl", "py_library")
+load("@rules_python//python:py_test.bzl", "py_test")
 
 package(
     default_applicable_licenses = ["//:license"],
@@ -81,7 +83,7 @@ py_grpc_library(
     deps = [":synthesis_service_py_pb2"],
 )
 
-pytype_strict_binary(
+py_binary(
     name = "synthesis_client_py",
     srcs = ["synthesis_client_main.py"],
     main = "synthesis_client_main.py",
@@ -95,7 +97,7 @@ pytype_strict_binary(
     ],
 )
 
-pytype_strict_binary(
+py_binary(
     name = "op_characterization_client_main",
     srcs = ["op_characterization_client_main.py"],
     deps = [
@@ -107,7 +109,7 @@ pytype_strict_binary(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "op_characterization_client_test",
     srcs = ["op_characterization_client_test.py"],
     deps = [
@@ -134,7 +136,7 @@ cc_binary(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "synthesis_server_test",
     srcs = ["synthesis_server_test.py"],
     data = [
@@ -162,13 +164,13 @@ cc_library(
     ],
 )
 
-pytype_strict_library(
+py_library(
     name = "client_credentials",
     srcs = ["client_credentials.py"],
     deps = ["@grpc//src/python/grpcio/grpc:grpcio"],
 )
 
-pytype_strict_library(
+py_library(
     name = "synthesis_utils",
     srcs = ["synthesis_utils.py"],
     deps = [
@@ -178,7 +180,7 @@ pytype_strict_library(
     ],
 )
 
-pytype_strict_library(
+py_library(
     name = "op_characterization_client",
     srcs = ["op_characterization_client.py"],
     data = [
@@ -199,7 +201,7 @@ pytype_strict_library(
     ],
 )
 
-pytype_strict_contrib_test(
+py_test(
     name = "synthesis_utils_test",
     srcs = ["synthesis_utils_test.py"],
     data = [":fake_synthesis_server_main"],

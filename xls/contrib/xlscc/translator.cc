@@ -56,6 +56,7 @@
 #include "clang/include/clang/AST/Attr.h"
 #include "clang/include/clang/AST/AttrIterator.h"
 #include "clang/include/clang/AST/Attrs.inc"
+#include "clang/include/clang/AST/CharUnits.h"
 #include "clang/include/clang/AST/Decl.h"
 #include "clang/include/clang/AST/DeclCXX.h"
 #include "clang/include/clang/AST/DeclTemplate.h"
@@ -63,6 +64,7 @@
 #include "clang/include/clang/AST/ExprCXX.h"
 #include "clang/include/clang/AST/Mangle.h"
 #include "clang/include/clang/AST/OperationKinds.h"
+#include "clang/include/clang/AST/RecordLayout.h"
 #include "clang/include/clang/AST/Stmt.h"
 #include "clang/include/clang/AST/TemplateBase.h"
 #include "clang/include/clang/AST/TypeBase.h"
@@ -117,6 +119,27 @@ const clang::Expr* GetCastsSubexpr(const clang::Expr* expr) {
     expr = clang::cast<const clang::CastExpr>(expr)->getSubExpr();
   }
   return expr;
+}
+
+// Returns true if `context_stack` is currently within a subcontext that does
+// not propagate up within the current function.
+bool InNonPropagatingSubcontext(
+    const std::list<xlscc::TranslationContext>& context_stack) {
+  if (context_stack.empty()) {
+    return false;
+  }
+  const xlscc::GeneratedFunction* current_function = context_stack.front().sf;
+  for (auto it = context_stack.begin(); it != context_stack.end(); ++it) {
+    auto next_context = std::next(it);
+    if (next_context == context_stack.end() ||
+        next_context->sf != current_function) {
+      break;
+    }
+    if (!it->propagate_up) {
+      return true;
+    }
+  }
+  return false;
 }
 
 }  // namespace
@@ -1942,12 +1965,11 @@ absl::StatusOr<xls::Op> Translator::XLSOpcodeFromClang(
         return xls::Op::kEq;
       case clang::BinaryOperatorKind::BO_NE:
         return xls::Op::kNe;
-      // Clang generates an ImplicitCast to bool for the parameters to
-      //  logical expressions (eg && ||), so logical ops (eg & |) are sufficient
-      case clang::BinaryOperatorKind::BO_LAnd:
+      // The short-circuit operators && and || never reach this function:
+      // GenerateShortCircuitOp() translates them so that the right operand
+      // is generated under the condition implied by the left operand.
       case clang::BinaryOperatorKind::BO_AndAssign:
         return xls::Op::kAnd;
-      case clang::BinaryOperatorKind::BO_LOr:
       case clang::BinaryOperatorKind::BO_OrAssign:
       // For now AddAssign is implemented as OR which works for all cases except
       // for when the right hand side is an integer type set to all ones and the
@@ -2151,7 +2173,9 @@ absl::StatusOr<CValue> Translator::GetOnReset(const xls::SourceInfo& loc) {
                                       /*init_lvalue=*/nullptr, loc,
                                       /*check_unique_ids=*/false));
   }
-  context().sf->uses_on_reset = true;
+  if (!InNonPropagatingSubcontext(context_stack_)) {
+    context().sf->uses_on_reset = true;
+  }
 
   return context().variables.at(on_reset_decl);
 }
@@ -2798,11 +2822,6 @@ absl::Status Translator::DeclareStatic(
                            loc, check_unique_ids, /*declare_up_stack=*/true);
   }
 
-  context().sf->declaration_order_by_name_[lvalue] =
-      ++context().sf->declaration_count;
-
-  context().sf->static_values[lvalue] = init;
-
   // Mangle the name since statics with the same name may occur in different
   // contexts
   std::string xls_name = XLSNameMangle(clang::GlobalDecl(lvalue));
@@ -2810,8 +2829,31 @@ absl::Status Translator::DeclareStatic(
   XLS_ASSIGN_OR_RETURN(xls::Type * xls_type,
                        TranslateTypeToXLS(init.type(), loc));
 
-  const TrackedBValue bval = context().fb->Param(xls_name, xls_type, loc);
+  // Inside a discarded analysis or trial-unroll subcontext, represent the
+  // static with a temporary parameter removed at slice completion instead of
+  // registering a permanent parameter on the enclosing function.
+  const bool masked = InNonPropagatingSubcontext(context_stack_);
+  const std::string param_name =
+      masked ? absl::StrFormat("__masked_static_%s_%i", xls_name,
+                               next_masked_op_param_number_++)
+             : xls_name;
+
+  const TrackedBValue bval = context().fb->Param(param_name, xls_type, loc);
   XLSCC_CHECK(bval.valid(), loc);
+
+  const CValue init_cval(bval, init.type(), /*disable_type_check=*/false,
+                         init_lvalue);
+
+  if (masked) {
+    context().sf->masked_op_params_to_remove.push_back(
+        bval.node()->As<xls::Param>());
+    return DeclareVariable(lvalue, init_cval, loc, check_unique_ids);
+  }
+
+  context().sf->declaration_order_by_name_[lvalue] =
+      ++context().sf->declaration_count;
+
+  context().sf->static_values[lvalue] = init;
 
   if (generate_new_fsm_) {
     XLSCC_CHECK(!context().sf->slices.empty(), loc);
@@ -2828,9 +2870,6 @@ absl::Status Translator::DeclareStatic(
     context().sf->slices.back().side_effecting_parameters.push_back(
         side_effecting_param);
   }
-
-  const CValue init_cval(bval, init.type(), /*disable_type_check=*/false,
-                         init_lvalue);
 
   return DeclareVariable(lvalue, init_cval, loc, check_unique_ids,
                          /*declare_up_stack=*/true);
@@ -3004,10 +3043,55 @@ absl::StatusOr<CValue> Translator::Generate_UnaryOp(
   }
 }
 
+absl::StatusOr<CValue> Translator::GenerateShortCircuitOp(
+    clang::BinaryOperator::Opcode clang_op, std::shared_ptr<CType> result_type,
+    const clang::Expr* left_expression, const clang::Expr* right_expression,
+    const xls::SourceInfo& loc) {
+  const bool is_logical_and = clang_op == clang::BinaryOperatorKind::BO_LAnd;
+  XLSCC_CHECK(is_logical_and || clang_op == clang::BinaryOperatorKind::BO_LOr,
+              loc);
+  XLSCC_CHECK(result_type->Is<CBoolType>(), loc);
+
+  // C++ sequences the left operand before the right one and evaluates the
+  // right operand only when the left one does not already determine the
+  // result ([expr.log.and], [expr.log.or]). Clang inserts an implicit
+  // conversion to bool for both operands.
+  XLS_ASSIGN_OR_RETURN(CValue lhs_value, GenerateIR_Expr(left_expression, loc));
+  XLS_ASSIGN_OR_RETURN(TrackedBValue lhs_boolean,
+                       GenBoolConvert(lhs_value, loc));
+
+  TrackedBValue rhs_condition =
+      is_logical_and ? lhs_boolean
+                     : TrackedBValue(context().fb->Not(lhs_boolean, loc));
+
+  TrackedBValue rhs_boolean;
+  {
+    // Everything generated for the right operand (IO ops, assignments, and
+    // the IO ops of any function it calls) inherits the short-circuit
+    // condition through the translation context, like the arms of ?:.
+    PushContextGuard context_guard(*this, rhs_condition, loc);
+    XLS_ASSIGN_OR_RETURN(CValue rhs_value,
+                         GenerateIR_Expr(right_expression, loc));
+    XLS_ASSIGN_OR_RETURN(rhs_boolean, GenBoolConvert(rhs_value, loc));
+  }
+
+  // When the right operand is not evaluated its value cannot change the
+  // result of the bitwise operator, so no select is needed.
+  TrackedBValue result = is_logical_and
+                             ? context().fb->And(lhs_boolean, rhs_boolean, loc)
+                             : context().fb->Or(lhs_boolean, rhs_boolean, loc);
+  return CValue(result, result_type);
+}
+
 absl::StatusOr<CValue> Translator::Generate_BinaryOp(
     clang::BinaryOperatorKind clang_op, bool is_assignment,
     std::shared_ptr<CType> result_type, const clang::Expr* lhs,
     const clang::Expr* rhs, const xls::SourceInfo& loc) {
+  if (clang_op == clang::BinaryOperatorKind::BO_LAnd ||
+      clang_op == clang::BinaryOperatorKind::BO_LOr) {
+    XLSCC_CHECK(!is_assignment, loc);
+    return GenerateShortCircuitOp(clang_op, result_type, lhs, rhs, loc);
+  }
   CValue result;
   {
     // Don't reduce operands to logical boolean operators to 1 bit.
@@ -5581,6 +5665,9 @@ absl::StatusOr<CValue> Translator::GenerateIR_Expr(const clang::Expr* expr,
 
     return CreateInitListValue(ctype, init_list, loc);
   }
+  if (auto* offsetof_expr = clang::dyn_cast<const clang::OffsetOfExpr>(expr)) {
+    return GenerateIR_OffsetOfExpr(offsetof_expr, loc);
+  }
   expr->dump();
   return absl::UnimplementedError(ErrorMessage(
       loc, "Unimplemented expression %s", expr->getStmtClassName()));
@@ -5734,6 +5821,151 @@ absl::StatusOr<CValue> Translator::GenerateIR_MemberExpr(
   XLSCC_CHECK(type_contains_lval || bval.valid(), loc);
 
   return CValue(bval, cfield.type(), /*disable_type_check=*/false, lval);
+}
+
+absl::StatusOr<CValue> Translator::GenerateIR_OffsetOfExpr(
+    const clang::OffsetOfExpr* expr, const xls::SourceInfo& loc) {
+  XLSCC_CHECK_NE(expr, nullptr, loc);
+  XLSCC_CHECK_NE(context().ast_context, nullptr, loc);
+  const clang::ASTContext& ast_context = *context().ast_context;
+
+  XLS_ASSIGN_OR_RETURN(std::shared_ptr<CType> result_type,
+                       TranslateTypeFromClang(expr->getType(), loc));
+  if (!result_type->Is<CIntType>()) {
+    return absl::UnimplementedError(
+        ErrorMessage(loc, "Unsupported OffsetOfExpr result type %s",
+                     std::string(*result_type)));
+  }
+  const int64_t result_width = result_type->GetBitWidth();
+  XLSCC_CHECK_EQ(result_width, 64, loc);
+  XLSCC_CHECK(!result_type->As<CIntType>()->is_signed(), loc);
+
+  const unsigned num_components = expr->getNumComponents();
+  XLSCC_CHECK(!(num_components == 0 || expr->getTypeSourceInfo() == nullptr),
+              loc);
+
+  auto make_offset_literal = [&](uint64_t value) -> TrackedBValue {
+    return context().fb->Literal(xls::UBits(value, result_width), loc);
+  };
+
+  clang::QualType current_type = expr->getTypeSourceInfo()->getType();
+  uint64_t static_offset_bytes = 0;
+  std::optional<TrackedBValue> dynamic_offset;
+
+  for (unsigned i = 0; i < num_components; ++i) {
+    const clang::OffsetOfNode& comp = expr->getComponent(i);
+    switch (comp.getKind()) {
+      case clang::OffsetOfNode::Field: {
+        const clang::FieldDecl* member_decl = comp.getField();
+        XLSCC_CHECK_NE(member_decl, nullptr, loc);
+        const clang::RecordDecl* record_decl = current_type->getAsRecordDecl();
+        if (record_decl != nullptr) {
+          record_decl = record_decl->getDefinition();
+        }
+        if (record_decl == nullptr || record_decl->isInvalidDecl() ||
+            !record_decl->isCompleteDefinition()) {
+          return absl::InvalidArgumentError(ErrorMessage(
+              loc,
+              "OffsetOfExpr field access on incomplete or non-record type"));
+        }
+        const clang::ASTRecordLayout& layout =
+            ast_context.getASTRecordLayout(record_decl);
+        const unsigned field_idx = member_decl->getFieldIndex();
+        XLSCC_CHECK_LT(field_idx, layout.getFieldCount(), loc);
+        const uint64_t bit_offset = layout.getFieldOffset(field_idx);
+        if (bit_offset % ast_context.getCharWidth() != 0) {
+          return absl::UnimplementedError(ErrorMessage(
+              loc, "OffsetOfExpr on non-byte-aligned field '%s' is unsupported",
+              member_decl->getNameAsString()));
+        }
+        static_offset_bytes += static_cast<uint64_t>(
+            ast_context.toCharUnitsFromBits(bit_offset).getQuantity());
+        current_type = member_decl->getType().getNonReferenceType();
+        break;
+      }
+      case clang::OffsetOfNode::Base: {
+        const clang::CXXBaseSpecifier* base_spec = comp.getBase();
+        XLSCC_CHECK_NE(base_spec, nullptr, loc);
+        if (base_spec->isVirtual()) {
+          return absl::UnimplementedError(
+              ErrorMessage(loc, "Virtual base in OffsetOfExpr is unsupported"));
+        }
+        const clang::CXXRecordDecl* record_decl =
+            current_type->getAsCXXRecordDecl();
+        if (record_decl != nullptr) {
+          record_decl = record_decl->getDefinition();
+        }
+        if (record_decl == nullptr || record_decl->isInvalidDecl() ||
+            !record_decl->isCompleteDefinition()) {
+          return absl::InvalidArgumentError(ErrorMessage(
+              loc,
+              "OffsetOfExpr base access on incomplete or non-record type"));
+        }
+        const clang::ASTRecordLayout& layout =
+            ast_context.getASTRecordLayout(record_decl);
+        current_type = base_spec->getType();
+        const clang::CXXRecordDecl* base_rd =
+            current_type->getAsCXXRecordDecl();
+        if (base_rd != nullptr) {
+          base_rd = base_rd->getDefinition();
+        }
+        if (base_rd == nullptr || base_rd->isInvalidDecl()) {
+          return absl::InvalidArgumentError(
+              ErrorMessage(loc, "OffsetOfExpr has invalid base class"));
+        }
+        static_offset_bytes += static_cast<uint64_t>(
+            layout.getBaseClassOffset(base_rd).getQuantity());
+        break;
+      }
+      case clang::OffsetOfNode::Array: {
+        const clang::ArrayType* arr_type =
+            ast_context.getAsArrayType(current_type);
+        if (arr_type == nullptr ||
+            clang::isa<clang::VariableArrayType>(arr_type)) {
+          return absl::UnimplementedError(
+              ErrorMessage(loc, "Unsupported array type in OffsetOfExpr"));
+        }
+        current_type = arr_type->getElementType();
+        const int64_t elem_size_bytes =
+            ast_context.getTypeSizeInChars(current_type).getQuantity();
+
+        const clang::Expr* idx_expr =
+            expr->getIndexExpr(comp.getArrayExprIndex());
+        XLSCC_CHECK_NE(idx_expr, nullptr, loc);
+        XLS_ASSIGN_OR_RETURN(CValue idx_cval, GenerateIR_Expr(idx_expr, loc));
+        if (idx_cval.type()->Is<CReferenceType>()) {
+          XLSCC_CHECK_NE(idx_cval.lvalue(), nullptr, loc);
+          XLS_ASSIGN_OR_RETURN(idx_cval,
+                               GenerateIR_Expr(idx_cval.lvalue(), loc));
+        }
+        XLS_ASSIGN_OR_RETURN(TrackedBValue idx_bval,
+                             GenTypeConvert(idx_cval, result_type, loc));
+        TrackedBValue elem_size_bval =
+            make_offset_literal(static_cast<uint64_t>(elem_size_bytes));
+        TrackedBValue term = context().fb->UMul(idx_bval, elem_size_bval, loc);
+        if (dynamic_offset.has_value()) {
+          dynamic_offset = context().fb->Add(*dynamic_offset, term, loc);
+        } else {
+          dynamic_offset = term;
+        }
+        break;
+      }
+      case clang::OffsetOfNode::Identifier: {
+        return absl::UnimplementedError(ErrorMessage(
+            loc, "Dependent OffsetOfExpr identifier is unsupported"));
+      }
+    }
+  }
+
+  if (!dynamic_offset.has_value()) {
+    return CValue(make_offset_literal(static_offset_bytes), result_type);
+  }
+  if (static_offset_bytes == 0) {
+    return CValue(*dynamic_offset, result_type);
+  }
+  TrackedBValue total_offset = context().fb->Add(
+      make_offset_literal(static_offset_bytes), *dynamic_offset, loc);
+  return CValue(total_offset, result_type);
 }
 
 absl::StatusOr<TrackedBValue> Translator::CreateDefaultValue(

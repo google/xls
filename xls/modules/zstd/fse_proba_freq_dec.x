@@ -17,7 +17,7 @@
 // https://datatracker.ietf.org/doc/html/rfc8878#section-4.1.1
 
 import std;
-import xls.examples.ram;
+import xls.modules.zstd.ram;
 import xls.modules.zstd.common;
 import xls.modules.zstd.shift_buffer;
 import xls.modules.zstd.refilling_shift_buffer;
@@ -332,7 +332,7 @@ pub proc FseProbaFreqDecoder<
 
                 let mask = (u16:1 << out_data.length) - u16:1;
                 let data = out_data.data as u16;
-                assert!(data & mask == data, "data should not contain additional bits");
+                assert!(data & mask == data, "data_contains_additional_bits");
 
                 let value = get_adjusted_value(data, state.remainder);
                 let (remainder, value) = if (value & lower_mask) < threshold {

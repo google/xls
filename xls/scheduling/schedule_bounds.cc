@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -27,7 +28,6 @@
 #include "absl/algorithm/container.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
-#include "absl/container/inlined_vector.h"
 #include "absl/log/log.h"
 #include "absl/status/status.h"
 #include "absl/status/status_builder.h"
@@ -36,19 +36,16 @@
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
 #include "absl/types/span.h"
-#include "cppitertools/combinations.hpp"
 #include "cppitertools/imap.hpp"
-#include "cppitertools/sliding_window.hpp"
 #include "xls/common/iterator_range.h"
+#include "xls/common/math_util.h"
 #include "xls/common/status/ret_check.h"
 #include "xls/common/status/status_macros.h"
 #include "xls/estimators/delay_model/delay_estimator.h"
-#include "xls/ir/channel.h"
 #include "xls/ir/ir_annotator.h"
 #include "xls/ir/node.h"
 #include "xls/ir/nodes.h"
-#include "xls/ir/topo_sort.h"
-#include "xls/passes/node_dependency_analysis.h"
+#include "xls/ir/proc.h"
 #include "xls/scheduling/schedule_graph.h"
 #include "xls/scheduling/schedule_util.h"
 #include "xls/scheduling/scheduling_options.h"
@@ -62,24 +59,47 @@ using LastStageConstraint = NodeSchedulingConstraint::LastStageConstraint;
 using NodeDifferenceConstraint =
     NodeSchedulingConstraint::NodeDifferenceConstraint;
 
+// Clamps a minimum difference bound into [-max_ub, max_ub + 1]. Any difference
+// <= -max_ub is vacuous on [0, max_ub], and any difference > max_ub is
+// guaranteed infeasible on [0, max_ub] without risking int64_t overflow.
+int64_t ClampMinAfter(int64_t min_after, int64_t max_ub) {
+  return std::clamp(min_after, -max_ub,
+                    SaturatingAdd(max_ub, int64_t{1}).result);
+}
+
+// Clamps a maximum difference bound into [-(max_ub + 1), max_ub]. Any
+// difference >= max_ub is vacuous on [0, max_ub], and any difference < -max_ub
+// is guaranteed infeasible on [0, max_ub] without risking int64_t overflow.
+int64_t ClampMaxAfter(int64_t max_after, int64_t max_ub) {
+  return std::clamp(max_after, SaturatingSub(-max_ub, int64_t{1}).result,
+                    max_ub);
+}
+
+// Overflow-safe addition clamped to [-(max_ub + 1), max_ub + 1].
+int64_t ClampedAdd(int64_t a, int64_t b, int64_t max_ub) {
+  return std::clamp(SaturatingAdd(a, b).result,
+                    SaturatingSub(-max_ub, int64_t{1}).result,
+                    SaturatingAdd(max_ub, int64_t{1}).result);
+}
+
+// Overflow-safe subtraction clamped to [-(max_ub + 1), max_ub + 1].
+int64_t ClampedSub(int64_t a, int64_t b, int64_t max_ub) {
+  return std::clamp(SaturatingSub(a, b).result,
+                    SaturatingSub(-max_ub, int64_t{1}).result,
+                    SaturatingAdd(max_ub, int64_t{1}).result);
+}
+
 class ConstraintConverter {
  public:
-  struct ChannelOps {
-    absl::InlinedVector<ChannelNode*, 1> send_ops;
-    absl::InlinedVector<ChannelNode*, 1> recv_ops;
-
-    absl::InlinedVector<ChannelNode*, 1>& GetDirection(
-        ChannelDirection direction) {
-      return direction == ChannelDirection::kSend ? send_ops : recv_ops;
-    }
-  };
-  static absl::StatusOr<ConstraintConverter> Create(ScheduleGraph& graph,
-                                                    std::optional<int64_t> ii,
-                                                    int64_t max_upper_bound) {
-    std::variant<Package*, FunctionBase*> scope = graph.ir_scope();
-    XLS_RET_CHECK(std::holds_alternative<FunctionBase*>(scope));
-    FunctionBase* fb = std::get<FunctionBase*>(scope);
-    ConstraintConverter converter(graph, ii, max_upper_bound, fb);
+  static absl::StatusOr<ConstraintConverter> Create(
+      const ScheduleGraph& graph, std::optional<int64_t> ii,
+      int64_t max_upper_bound,
+      const absl::flat_hash_map<std::pair<std::string, std::string>, int64_t>&
+          arc_worst_case_throughput,
+      std::optional<int64_t> default_arc_worst_case_throughput) {
+    ConstraintConverter converter(graph, ii, max_upper_bound,
+                                  arc_worst_case_throughput,
+                                  default_arc_worst_case_throughput);
     XLS_RETURN_IF_ERROR(converter.Init());
     return converter;
   }
@@ -94,282 +114,262 @@ class ConstraintConverter {
   }
 
   absl::Status AddSpecificConstraint(const NodeInCycleConstraint& nic) {
+    XLS_RET_CHECK(graph_.contains(nic.GetNode()))
+        << "NodeInCycleConstraint references node not in schedule graph: "
+        << nic.GetNode()->ToString();
     node_constraints_.emplace_back(nic);
     return absl::OkStatus();
   }
+
+  absl::Status AddSpecificConstraint(const DifferenceConstraint& dc) {
+    XLS_RET_CHECK(graph_.contains(dc.GetA()))
+        << "DifferenceConstraint references node not in schedule graph: "
+        << dc.GetA()->ToString();
+    XLS_RET_CHECK(graph_.contains(dc.GetB()))
+        << "DifferenceConstraint references node not in schedule graph: "
+        << dc.GetB()->ToString();
+    // cycle(A) - cycle(B) <= max_difference.
+    node_constraints_.emplace_back(NodeDifferenceConstraint{
+        .anchor = dc.GetB(),
+        .subject = dc.GetA(),
+        .min_after = -max_upper_bound_,
+        .max_after = ClampMaxAfter(dc.GetMaxDifference(), max_upper_bound_),
+    });
+    return absl::OkStatus();
+  }
+
   absl::Status AddSpecificConstraint(const IOConstraint& io) {
-    XLS_RET_CHECK(fb_->IsProc());
-    XLS_RET_CHECK_GE(io.MinimumLatency(), 0);
-    XLS_RET_CHECK_GE(io.MaximumLatency(), 0);
-    if (!channel_name_map_.contains(io.SourceChannel()) ||
-        !channel_name_map_.contains(io.TargetChannel())) {
-      // Must be from a different proc?
+    auto src_it = channel_nodes_by_name_.find(io.SourceChannel());
+    auto tgt_it = channel_nodes_by_name_.find(io.TargetChannel());
+    if (src_it == channel_nodes_by_name_.end() ||
+        tgt_it == channel_nodes_by_name_.end()) {
+      // Do not error if an IO constraint references channels with no
+      // sends/receives in this graph (e.g., channels belonging to another proc
+      // when scheduling single-proc graphs), matching
+      // SDCSchedulingModel::AddIOConstraint.
       return absl::OkStatus();
     }
-    const absl::InlinedVector<ChannelNode*, 1>& source_nodes =
-        channel_ops_.at(channel_name_map_.at(io.SourceChannel()))
-            .GetDirection(io.SourceDirection());
-    const absl::InlinedVector<ChannelNode*, 1>& sink_nodes =
-        channel_ops_.at(channel_name_map_.at(io.TargetChannel()))
-            .GetDirection(io.TargetDirection());
-    // We need to ensure we see 'anchor's before 'subjects'. This is
-    // normally handled by the topo sort defining an order but this
-    // isn't necessarily required (nb it is almost certainly a bug
-    // if there isn't some dependency order between them). While for
-    // the SDC scheduler the constraint solver will handle this fine
-    // we need to choose an order quickly. We simply update the
-    // topo-order to force the source before the sink.
-    if (source_nodes.empty() && sink_nodes.empty()) {
-      // Must be a different proc?
-      return absl::OkStatus();
+    auto node_matches_direction = [](ChannelNode* node,
+                                     IODirection dir) -> bool {
+      return (node->Is<Send>() && dir == IODirection::kSend) ||
+             (node->Is<Receive>() && dir == IODirection::kReceive);
+    };
+    XLS_RET_CHECK_LE(io.MinimumLatency(), max_upper_bound_)
+        << "Minimum latency is longer than the entire pipeline is allowed to "
+           "be";
+    if (io.MaximumLatency() > max_upper_bound_) {
+      LOG(WARNING) << "Lowering maximum latency to " << max_upper_bound_
+                   << " for " << io;
     }
-    XLS_RET_CHECK(!source_nodes.empty() && !sink_nodes.empty())
-        << "IO constraint stretches across procs.";
-    // If the source **could** come after the sink we add a refinement
-    // to force it to come before. NB We need to do this even in the
-    // case where it happens to be in the right order initially since
-    // other io_constraints could add dependencies which may make the
-    // refinement order them differently.
-    for (ChannelNode* source : source_nodes) {
-      for (ChannelNode* sink : sink_nodes) {
-        if (!forward_dependency_analysis_.IsDependent(source, sink)) {
-          XLS_RET_CHECK(!forward_dependency_analysis_.IsDependent(sink, source))
-              << "IO constraint source and sink are not ordered "
-                 "topologically. Constraint asks that "
-              << source->ToString() << " comes before " << sink->ToString()
-              << " but the dependency analysis says this is impossible.";
-          topo_refinements_[source].push_back(sink);
+    // Clamp unbounded/extreme latencies to [0, max_upper_bound_] equivalents so
+    // bound arithmetic stays overflow-free while preserving exact feasibility.
+    const int64_t min_after =
+        ClampMinAfter(io.MinimumLatency(), max_upper_bound_);
+    const int64_t max_after =
+        ClampMaxAfter(io.MaximumLatency(), max_upper_bound_);
+    for (ChannelNode* source : src_it->second) {
+      if (!node_matches_direction(source, io.SourceDirection())) {
+        continue;
+      }
+      for (ChannelNode* target : tgt_it->second) {
+        if (!node_matches_direction(target, io.TargetDirection())) {
+          continue;
         }
-        XLS_RET_CHECK_LE(io.MinimumLatency(), max_upper_bound_)
-            << "Minimum latency is longer than the entire pipeline "
-               "is "
-               "allowed to be";
-        if (io.MaximumLatency() > max_upper_bound_) {
-          LOG(WARNING) << "Lowering maximum latency to " << max_upper_bound_
-                       << " for " << io;
+        // A channel node cannot constrain its own latency.
+        if (source == target) {
+          continue;
         }
         node_constraints_.emplace_back(NodeDifferenceConstraint{
             .anchor = source,
-            .subject = sink,
-            .min_after = std::min(io.MinimumLatency(), max_upper_bound_),
-            .max_after = std::min(io.MaximumLatency(), max_upper_bound_),
+            .subject = target,
+            .min_after = min_after,
+            .max_after = max_after,
         });
       }
     }
-
     return absl::OkStatus();
   }
+
   absl::Status AddSpecificConstraint(
       const RecvsFirstSendsLastConstraint& rfsl) {
-    for (const auto& [_, channel_ops] : channel_ops_) {
-      for (ChannelNode* recv : channel_ops.recv_ops) {
-        node_constraints_.emplace_back(NodeInCycleConstraint{recv, 0});
-      }
-      for (ChannelNode* send : channel_ops.send_ops) {
-        node_constraints_.emplace_back(LastStageConstraint{send});
+    for (const ScheduleNode& sn : graph_.nodes()) {
+      if (sn.node->Is<Receive>()) {
+        node_constraints_.emplace_back(NodeInCycleConstraint{sn.node, 0});
+      } else if (sn.node->Is<Send>()) {
+        node_constraints_.emplace_back(LastStageConstraint{sn.node});
       }
     }
     return absl::OkStatus();
   }
 
   absl::Status AddSpecificConstraint(const SendThenRecvConstraint& strc) {
-    std::vector<ChannelNode*> sends;
-    std::vector<ChannelNode*> receives;
-    for (const auto& [chan, ops] : channel_ops_) {
-      sends.reserve(sends.size() + ops.send_ops.size());
-      receives.reserve(receives.size() + ops.recv_ops.size());
-      sends.insert(sends.end(), ops.send_ops.begin(), ops.send_ops.end());
-      receives.insert(receives.end(), ops.recv_ops.begin(), ops.recv_ops.end());
+    XLS_RET_CHECK_GE(strc.MinimumLatency(), 0);
+    if (strc.MinimumLatency() == 0) {
+      return absl::OkStatus();
     }
-    XLS_RET_CHECK(strc.MinimumLatency() >= 0);
-    for (ChannelNode* send : sends) {
-      XLS_RET_CHECK(send->Is<Send>()) << send->ToString();
-      for (ChannelNode* recv : receives) {
-        XLS_RET_CHECK(recv->Is<Receive>()) << recv->ToString();
-        if (forward_dependency_analysis_.IsDependent(send, recv)) {
-          node_constraints_.emplace_back(NodeDifferenceConstraint{
-              .anchor = send,
-              .subject = recv,
-              .min_after = strc.MinimumLatency(),
-              .max_after = max_upper_bound_,
-          });
-        }
-      }
+    const int64_t min_after =
+        ClampMinAfter(strc.MinimumLatency(), max_upper_bound_);
+    for (const auto& [send, recv] : CollectSendThenRecvPairs(graph_)) {
+      node_constraints_.emplace_back(NodeDifferenceConstraint{
+          .anchor = send,
+          .subject = recv,
+          .min_after = min_after,
+          .max_after = max_upper_bound_,
+      });
     }
     return absl::OkStatus();
   }
 
-  absl::Status AddSpecificConstraint(const BackedgeConstraint& other) {
-    if (!fb_->IsProc() || !ii_) {
-      return absl::OkStatus();
-    }
-    for (Next* next : fb_->AsProcOrDie()->next_values()) {
-      absl::Span<StateRead* const> reads =
-          fb_->AsProcOrDie()->GetStateReadsByStateElement(
-              next->state_element());
-      for (StateRead* read : reads) {
-        node_constraints_.emplace_back(NodeDifferenceConstraint{
-            .anchor = read,
-            .subject = next,
-            .min_after = 0,
-            .max_after = *ii_ - 1,
-        });
+  absl::Status AddSpecificConstraint(const BackedgeConstraint& /*other*/) {
+    XLS_RETURN_IF_ERROR(
+        CheckAmbiguousArcWorstCaseThroughput(arc_worst_case_throughput_));
+    for (const ScheduleBackedge& backedge : graph_.backedges()) {
+      if (!backedge.distance.has_value() ||
+          !std::holds_alternative<LessThanInitiationInterval>(
+              *backedge.distance)) {
+        return absl::UnimplementedError(
+            "Unsupported backedge type in schedule bounds");
       }
+      XLS_RET_CHECK(backedge.source->Is<Next>()) << backedge.source->ToString();
+      XLS_RET_CHECK(backedge.destination->Is<StateRead>())
+          << backedge.destination->ToString();
+      Next* next = backedge.source->As<Next>();
+      StateRead* read = backedge.destination->As<StateRead>();
+      ResolvedThroughput resolved = GetResolvedThroughputLimit(
+          next->label(), read->label(), arc_worst_case_throughput_,
+          default_arc_worst_case_throughput_, ii_);
+      if (!resolved.limit.has_value()) {
+        continue;
+      }
+      int64_t clamped_max =
+          ClampMaxAfter(*resolved.limit - 1, max_upper_bound_);
+      RecordStateEdge(read, next).backedge_max_after = clamped_max;
     }
     return absl::OkStatus();
   }
+
   absl::Status AddSpecificConstraint(const SameChannelConstraint& other) {
+    XLS_RET_CHECK_GE(other.MinimumLatency(), 0);
     if (other.MinimumLatency() == 0) {
       return absl::OkStatus();
     }
-    // NB: At this point all kProvenMutuallyExclusive channels have
-    // already been merged so there should not be more than a single
-    // operation on them.
-    for (const auto& [channel_ref, nodes] : channel_ops_) {
-      if (nodes.send_ops.size() < 2 && nodes.recv_ops.size() < 2) {
-        continue;
-      }
-      std::optional<ChannelStrictness> strictness =
-          ChannelRefStrictness(channel_ref);
-      if (strictness == ChannelStrictness::kArbitraryStaticOrder) {
-        // Partition keeping the order within each partition.
-        for (const auto& type : {nodes.send_ops, nodes.recv_ops}) {
-          for (const auto& group : iter::sliding_window(type, 2)) {
-            node_constraints_.emplace_back(NodeDifferenceConstraint{
-                .anchor = group[0],
-                .subject = group[1],
-                .min_after = other.MinimumLatency(),
-                .max_after = max_upper_bound_,
-            });
-          }
-        }
-      } else {
-        // TODO(allight): It's weird that proven-mutex channels with
-        // multiple sends or receives end up here but it can happen when
-        // merge_on_mutual_exclusion is disabled. Match sdc by forcing these
-        // into different cycles.
-        //
-        // XLS_RET_CHECK(strictness !=
-        //               ChannelStrictness::kProvenMutuallyExclusive)
-        //     << "Proven mutually exclusive channels should have been
-        //     "
-        //        "merged by now but channel "
-        //     << ChannelRefToString(channel_ref)
-        //     << " still has sends: ["
-        //     << absl::StrJoin(nodes.sends, ", ",
-        //                      [](std::string* out, ChannelNode* n) {
-        //                        absl::StrAppend(out, n->ToString());
-        //                      })
-        //     << "] and recvs: ["
-        //     << absl::StrJoin(nodes.recvs, ", ",
-        //                      [](std::string* out, ChannelNode* n) {
-        //                        absl::StrAppend(out, n->ToString());
-        //                      })
-        //     << "]";
-        // TODO(allight): It would be nice to do the same trick that
-        // sdc_scheduler does where it avoids adding a constraint if a
-        // dominator of the node is already in the constraint set.
-        // Since constraints for asap are somewhat cheaper this isn't
-        // as big a deal. For simplicity just add constraints to every
-        // pair which are dependent.
-        for (const auto& group : {nodes.send_ops, nodes.recv_ops}) {
-          for (const auto& combo : iter::combinations(group, 2)) {
-            if (forward_dependency_analysis_.IsDependent(combo[0], combo[1])) {
-              node_constraints_.emplace_back(NodeDifferenceConstraint{
-                  .anchor = combo[0],
-                  .subject = combo[1],
-                  .min_after = other.MinimumLatency(),
-                  .max_after = max_upper_bound_,
-              });
-            }
-            XLS_RET_CHECK(
-                !forward_dependency_analysis_.IsDependent(combo[1], combo[0]))
-                << "Mismatch between dependency analysis and topo "
-                   "sort for "
-                << combo[0]->ToString() << " vs " << combo[1]->ToString();
-          }
-        }
-      }
+    const int64_t min_after =
+        ClampMinAfter(other.MinimumLatency(), max_upper_bound_);
+
+    XLS_ASSIGN_OR_RETURN(std::vector<SameChannelPair> pairs,
+                         CollectSameChannelPairs(graph_));
+    for (const SameChannelPair& pair : pairs) {
+      node_constraints_.emplace_back(NodeDifferenceConstraint{
+          .anchor = pair.predecessor,
+          .subject = pair.successor,
+          .min_after = min_after,
+          .max_after = max_upper_bound_,
+      });
     }
     return absl::OkStatus();
   }
-  absl::Status AddSpecificConstraint(const DifferenceConstraint& dc) {
-    // TODO(allight): It would be good to support this. Though on the
-    // other hand this constraint type doesn't seem to be used at all
-    // outside of ECO flows so maybe we can just remove it.
-    return absl::UnimplementedError(
-        "Unsupported constraint type: DifferenceConstraint");
-  }
 
   absl::StatusOr<std::vector<NodeSchedulingConstraint>> Finalize() && {
-    // Refine the topo sort if needed to ensure that io-constraints can be
-    // satisfied in a single pass.
-    if (!topo_refinements_.empty()) {
-      XLS_RETURN_IF_ERROR(graph_.RefineTopoSort(topo_refinements_))
-          << "Failed to refine topo sort for io-constraints.";
+    for (const auto& [read, next] : state_edge_order_) {
+      const StateEdgeInfo& info = state_edges_.at({read, next});
+      node_constraints_.emplace_back(NodeDifferenceConstraint{
+          .anchor = read,
+          .subject = next,
+          .min_after = info.needs_rbw ? 0 : -max_upper_bound_,
+          .max_after = info.backedge_max_after.value_or(max_upper_bound_),
+      });
     }
     return std::move(node_constraints_);
   }
 
  private:
-  ConstraintConverter(ScheduleGraph& graph, std::optional<int64_t> ii,
-                      int64_t max_upper_bound, FunctionBase* fb)
-      : graph_(graph), ii_(ii), max_upper_bound_(max_upper_bound), fb_(fb) {
+  struct StateEdgeInfo {
+    bool needs_rbw = false;
+    std::optional<int64_t> backedge_max_after;
+  };
+
+  ConstraintConverter(
+      const ScheduleGraph& graph, std::optional<int64_t> ii,
+      int64_t max_upper_bound,
+      const absl::flat_hash_map<std::pair<std::string, std::string>, int64_t>&
+          arc_worst_case_throughput,
+      std::optional<int64_t> default_arc_worst_case_throughput)
+      : graph_(graph),
+        ii_(ii),
+        max_upper_bound_(max_upper_bound),
+        arc_worst_case_throughput_(arc_worst_case_throughput),
+        default_arc_worst_case_throughput_(default_arc_worst_case_throughput) {
     node_constraints_.reserve(graph_.nodes().size());
   }
 
+  StateEdgeInfo& RecordStateEdge(Node* read, Node* next) {
+    auto [it, inserted] = state_edges_.try_emplace({read, next});
+    if (inserted) {
+      state_edge_order_.emplace_back(read, next);
+    }
+    return it->second;
+  }
+
   absl::Status Init() {
-    XLS_RET_CHECK(fb_ != nullptr);
-    XLS_RETURN_IF_ERROR(forward_dependency_analysis_.Attach(fb_).status());
-    if (fb_->IsProc()) {
-      int64_t channel_cnt = fb_->AsProcOrDie()->channel_interfaces().size() +
-                            fb_->AsProcOrDie()->package()->channels().size();
-      channel_ops_.reserve(channel_cnt);
-      channel_name_map_.reserve(channel_cnt);
-      for (const ScheduleNode& sched_node : graph_.nodes()) {
-        Node* node = sched_node.node;
-        if (!node->Is<Send>() && !node->Is<Receive>()) {
+    for (const ScheduleNode& sched_node : graph_.nodes()) {
+      Node* node = sched_node.node;
+      if (node->Is<Send>() || node->Is<Receive>()) {
+        ChannelNode* channel_node = node->As<ChannelNode>();
+        channel_nodes_by_name_[channel_node->channel_name()].push_back(
+            channel_node);
+      }
+      if (!node->Is<StateRead>()) {
+        continue;
+      }
+      StateRead* read = node->As<StateRead>();
+      Proc* proc = read->function_base()->AsProcOrDie();
+      // Unconditionally enforce state read-before-write for all state elements
+      // (including dead-after-synthesis ones, matching PipelineSchedule::Verify
+      // and SDCSchedulingModel::ScheduleDeadAfterSynthesisNodes), skipping
+      // pairs whose predicates are syntactically negated.
+      for (Next* next : proc->next_values(read->state_element())) {
+        if (!graph_.contains(next)) {
           continue;
         }
-        ChannelNode* channel_node = node->As<ChannelNode>();
-        XLS_ASSIGN_OR_RETURN(ChannelRef channel_ref,
-                             channel_node->GetChannelRef());
-        channel_name_map_.emplace(channel_node->channel_name(), channel_ref);
-        channel_ops_[channel_ref]
-            .GetDirection(channel_node->direction())
-            .push_back(channel_node);
+        if (ArePredicatesSyntacticallyNegated(read->predicate(),
+                                              next->predicate())) {
+          continue;
+        }
+        RecordStateEdge(read, next).needs_rbw = true;
       }
     }
     return absl::OkStatus();
   }
 
-  ScheduleGraph& graph_;
+  const ScheduleGraph& graph_;
   std::optional<int64_t> ii_;
   int64_t max_upper_bound_;
-  FunctionBase* fb_;
-  NodeForwardDependencyAnalysis forward_dependency_analysis_;
-  // Additional constraints to the topo sort needed to ensure that bounds
-  // tightening can be done in a single pass. This makes it so io-constraints
-  // force the 'source' node to come before the 'sink' node in the topo sort.
-  absl::flat_hash_map<Node*, std::vector<Node*>> topo_refinements_;
+  const absl::flat_hash_map<std::pair<std::string, std::string>, int64_t>&
+      arc_worst_case_throughput_;
+  std::optional<int64_t> default_arc_worst_case_throughput_;
+
   std::vector<NodeSchedulingConstraint> node_constraints_;
-  absl::flat_hash_map<ChannelRef, ChannelOps> channel_ops_;
-  absl::flat_hash_map<std::string, ChannelRef> channel_name_map_;
+  absl::flat_hash_map<std::string, std::vector<ChannelNode*>>
+      channel_nodes_by_name_;
+  std::vector<std::pair<Node*, Node*>> state_edge_order_;
+  absl::flat_hash_map<std::pair<Node*, Node*>, StateEdgeInfo> state_edges_;
 };
 
 }  // namespace
 
 /* static */ absl::StatusOr<std::vector<NodeSchedulingConstraint>>
 ScheduleBounds::ConvertSchedulingConstraints(
-    ScheduleGraph& graph, absl::Span<const SchedulingConstraint> constraints,
-    std::optional<int64_t> ii, int64_t max_upper_bound) {
-  XLS_ASSIGN_OR_RETURN(auto converter,
-                       ConstraintConverter::Create(graph, ii, max_upper_bound));
-  // TODO(allight): This whole conversion is not done very efficiently. The size
-  // of the io-constraint list is unlikely to be very large however even on
-  // enormous designs so it should be fine. For better performance though we
-  // might want to run through the list of nodes only once and check each
-  // constraint for applicability.
+    const ScheduleGraph& graph,
+    absl::Span<const SchedulingConstraint> constraints,
+    std::optional<int64_t> ii, int64_t max_upper_bound,
+    const absl::flat_hash_map<std::pair<std::string, std::string>, int64_t>&
+        arc_worst_case_throughput,
+    std::optional<int64_t> default_arc_worst_case_throughput) {
+  XLS_ASSIGN_OR_RETURN(
+      ConstraintConverter converter,
+      ConstraintConverter::Create(graph, ii, max_upper_bound,
+                                  arc_worst_case_throughput,
+                                  default_arc_worst_case_throughput));
   VLOG(2) << "For entity: " << graph.name();
   VLOG(2) << "  Max upper bound: " << max_upper_bound;
   VLOG(2) << "  Converting constraints: ["
@@ -380,20 +380,18 @@ ScheduleBounds::ConvertSchedulingConstraints(
                              absl::StrAppend(out, ss.str());
                            })
           << "]";
-  // As a slight perf optimization do a single scan for channel nodes if we have
-  // io constraints.
   for (const SchedulingConstraint& constraint : constraints) {
     XLS_RETURN_IF_ERROR(converter.AddConstraint(constraint))
         << "Could not add constraint for " << graph.name();
   }
-  // Finally add any min-delay constraints as a final pass.
   for (const ScheduleNode& node : graph.nodes()) {
     if (node.node->Is<MinDelay>()) {
       converter.AddNodeConstraint(
           NodeSchedulingConstraint(NodeDifferenceConstraint{
               .anchor = node.node->operand(0),
               .subject = node.node,
-              .min_after = node.node->As<MinDelay>()->delay(),
+              .min_after = ClampMinAfter(node.node->As<MinDelay>()->delay(),
+                                         max_upper_bound),
               .max_after = max_upper_bound,
           }));
     }
@@ -408,11 +406,15 @@ ScheduleBounds::ConvertSchedulingConstraints(
 /* static */ absl::StatusOr<ScheduleBounds> ScheduleBounds::Create(
     ScheduleGraph graph, int64_t clock_period_ps,
     const DelayEstimator& delay_estimator, std::optional<int64_t> ii,
-    absl::Span<const SchedulingConstraint> constraints,
-    int64_t max_upper_bound) {
-  XLS_ASSIGN_OR_RETURN(std::vector<NodeSchedulingConstraint> node_constraints,
-                       ScheduleBounds::ConvertSchedulingConstraints(
-                           graph, constraints, ii, max_upper_bound));
+    absl::Span<const SchedulingConstraint> constraints, int64_t max_upper_bound,
+    const absl::flat_hash_map<std::pair<std::string, std::string>, int64_t>&
+        arc_worst_case_throughput,
+    std::optional<int64_t> default_arc_worst_case_throughput) {
+  XLS_ASSIGN_OR_RETURN(
+      std::vector<NodeSchedulingConstraint> node_constraints,
+      ScheduleBounds::ConvertSchedulingConstraints(
+          graph, constraints, ii, max_upper_bound, arc_worst_case_throughput,
+          default_arc_worst_case_throughput));
   return ScheduleBounds::Create(std::move(graph), clock_period_ps,
                                 delay_estimator, std::move(node_constraints),
                                 max_upper_bound);
@@ -445,6 +447,7 @@ ScheduleBounds::ConvertSchedulingConstraints(
 
 void ScheduleBounds::Reset() {
   max_lower_bound_ = 0;
+  max_before_upper_bound_ = 0;
   bounds_.clear();
   for (const ScheduleNode& sn : graph_.nodes()) {
     bounds_[sn.node] = {.after_min = 0, .before_max = 0};
@@ -453,18 +456,10 @@ void ScheduleBounds::Reset() {
 
 std::string ScheduleBounds::ToString() const {
   std::string out = "Bounds:\n";
-  if (!bounds_.empty()) {
-    absl::StatusOr<std::vector<Node*>> topo_sort_nodes =
-        TopoSort(bounds_.begin()->first->function_base());
-    if (!topo_sort_nodes.ok()) {
-      return absl::StrFormat("ERROR: could not topo sort: %s\n",
-                             topo_sort_nodes.status().message());
-    }
-    for (Node* node : *topo_sort_nodes) {
-      if (bounds_.contains(node)) {
-        absl::StrAppendFormat(&out, "  %s : [%d, %d]\n", node->GetName(),
-                              lb(node), ub(node));
-      }
+  for (const ScheduleNode& sn : graph_.nodes()) {
+    if (bounds_.contains(sn.node)) {
+      absl::StrAppendFormat(&out, "  %s : [%d, %d]\n", sn.node->GetName(),
+                            lb(sn.node), ub(sn.node));
     }
   }
   return out;
@@ -480,9 +475,17 @@ absl::StatusOr<int64_t> ScheduleBounds::GetDelay(Node* node) const {
 
 namespace {
 struct CycleInfo {
-  // upper or lower bound depending on the context.
+  // Upper or lower bound depending on the context.
   int64_t bound;
   int64_t in_cycle_delay;
+  // First node in the current cycle along the critical in-cycle combinational
+  // path reaching this node.
+  Node* delay_origin;
+};
+struct BoundPropagationResult {
+  bool changed = false;
+  int64_t max_bound = 0;
+  Node* max_bound_node = nullptr;
 };
 enum class BoundType { kLower, kUpper };
 
@@ -493,11 +496,53 @@ absl::Status TightenBound(int64_t& bound, int64_t value) {
   return absl::OkStatus();
 }
 
-// Returns the new max bound if any bounds were changed or nullopt if nothing
-// changed.
+// Returns true if the functional parent-justification graph contains a cycle.
+// Because every `parents[v] = u` edge is written only when `v`'s bound strictly
+// increases via an unconditionally valid difference inequality from `u`, any
+// cycle in `parents` proves a strictly positive constraint cycle (infeasible).
+bool HasParentCycle(const absl::flat_hash_map<Node*, Node*>& parents) {
+  enum class VisitState : uint8_t {
+    kUnvisited = 0,
+    kOnCurrentPath,
+    kVerifiedAcyclic,
+  };
+  absl::flat_hash_map<Node*, VisitState> state;
+  state.reserve(parents.size());
+  for (const auto& [start, _] : parents) {
+    if (state[start] != VisitState::kUnvisited) {
+      continue;
+    }
+    Node* cur = start;
+    while (cur != nullptr) {
+      VisitState& cur_state = state[cur];
+      if (cur_state == VisitState::kOnCurrentPath) {
+        return true;
+      }
+      if (cur_state == VisitState::kVerifiedAcyclic) {
+        break;
+      }
+      cur_state = VisitState::kOnCurrentPath;
+      auto it = parents.find(cur);
+      cur = (it == parents.end()) ? nullptr : it->second;
+    }
+    cur = start;
+    while (cur != nullptr) {
+      VisitState& cur_state = state[cur];
+      if (cur_state == VisitState::kVerifiedAcyclic) {
+        break;
+      }
+      cur_state = VisitState::kVerifiedAcyclic;
+      auto it = parents.find(cur);
+      cur = (it == parents.end()) ? nullptr : it->second;
+    }
+  }
+  return false;
+}
+
 template <BoundType kBoundType>
-absl::StatusOr<std::optional<int64_t>> PropagateGenericBounds(
+absl::StatusOr<BoundPropagationResult> PropagateGenericBounds(
     /*in-out*/ absl::flat_hash_map<Node*, ScheduleBounds::NodeBound>& bounds,
+    /*in-out*/ absl::flat_hash_map<Node*, Node*>* parents,
     const ScheduleGraph& graph,
     const absl::flat_hash_map<Node*, std::vector<NodeSchedulingConstraint>>&
         constraints_by_subject,
@@ -509,6 +554,11 @@ absl::StatusOr<std::optional<int64_t>> PropagateGenericBounds(
       return 0;
     }
     return delay_estimator.GetOperationDelayInPs(node.node);
+  };
+  auto set_parent = [&](Node* node, Node* parent) {
+    if (parents != nullptr) {
+      (*parents)[node] = parent;
+    }
   };
   auto cur_bound = [&](const auto& node) -> int64_t& {
     Node* real_node;
@@ -545,19 +595,27 @@ absl::StatusOr<std::optional<int64_t>> PropagateGenericBounds(
   }();
   bool changed = false;
   // The delay in picoseconds from the beginning of a cycle to the start of
-  // the node.
+  // the node, and the cycle-boundary node where that combinational path began.
   absl::flat_hash_map<Node*, int64_t> in_cycle_delay;
+  in_cycle_delay.reserve(graph.nodes().size());
+  absl::flat_hash_map<Node*, Node*> delay_origin;
+  delay_origin.reserve(graph.nodes().size());
 
   int64_t max_bound = 0;
-  auto add_bound = [&](int64_t bound) {
-    max_bound = std::max(max_bound, bound);
+  Node* max_bound_node = nullptr;
+  auto add_bound = [&](Node* node, int64_t bound) {
+    if (max_bound_node == nullptr || bound > max_bound) {
+      max_bound = bound;
+      max_bound_node = node;
+    }
   };
 
-  // Compute the lower bound of each node based on the lower bounds of the
-  // operands of the node.
+  // Compute the bound of each node based on the bounds of its predecessors
+  // (or successors for upper bounds).
   auto cycle_by_operands =
       [&](const ScheduleNode& node) -> absl::StatusOr<CycleInfo> {
     int64_t node_in_cycle_delay = 0;
+    Node* origin_node = node.node;
     int64_t& node_cb = cur_bound(node);
     for (const ScheduleNode& operand : predecessors(node)) {
       int64_t operand_cb = cur_bound(operand);
@@ -567,26 +625,20 @@ absl::StatusOr<std::optional<int64_t>> PropagateGenericBounds(
       XLS_ASSIGN_OR_RETURN(int64_t operand_delay, get_delay(operand));
       if (operand_cb > node_cb) {
         VLOG(4) << absl::StreamFormat(
-            "    tightened lb to %d because of operand %s", operand_cb,
+            "    tightened bound to %d because of operand %s", operand_cb,
             operand.node->GetName());
         XLS_RETURN_IF_ERROR(TightenBound(node_cb, operand_cb));
+        set_parent(node.node, operand.node);
         changed = true;
         node_in_cycle_delay = in_cycle_delay.at(operand.node) + operand_delay;
+        origin_node = delay_origin.at(operand.node);
         continue;
       }
-      // NB MinDelay nodes are handled by constraints so no need to do anything
-      // here.
-      if (operand_cb > node_cb) {
-        VLOG(4) << absl::StreamFormat(
-            "    tightened lb to %d because of operand %s", operand_cb,
-            operand.node->GetName());
-        XLS_RETURN_IF_ERROR(TightenBound(node_cb, operand_cb));
-        changed = true;
-        node_in_cycle_delay = 0;
-        continue;
+      int64_t candidate_delay = in_cycle_delay.at(operand.node) + operand_delay;
+      if (candidate_delay > node_in_cycle_delay) {
+        node_in_cycle_delay = candidate_delay;
+        origin_node = delay_origin.at(operand.node);
       }
-      node_in_cycle_delay = std::max(
-          node_in_cycle_delay, in_cycle_delay.at(operand.node) + operand_delay);
     }
     XLS_ASSIGN_OR_RETURN(int64_t node_delay, get_delay(node));
     if (node_delay > clock_period_ps) {
@@ -596,30 +648,39 @@ absl::StatusOr<std::optional<int64_t>> PropagateGenericBounds(
     }
     if (node_in_cycle_delay + node_delay > clock_period_ps) {
       // Node does not fit in this cycle. Move to next cycle.
-      VLOG(4) << "    overflows clock period, tightened lb to " << node_cb + 1;
-      XLS_RETURN_IF_ERROR(TightenBound(node_cb, node_cb + 1));
-      changed = true;
+      int64_t next_cycle = ClampedAdd(node_cb, 1, max_upper_bound);
+      VLOG(4) << "    overflows clock period, tightened bound to "
+              << next_cycle;
+      if (next_cycle > node_cb) {
+        XLS_RETURN_IF_ERROR(TightenBound(node_cb, next_cycle));
+        set_parent(node.node, origin_node);
+        changed = true;
+      }
       node_in_cycle_delay = 0;
+      origin_node = node.node;
     }
-    add_bound(node_cb);
-    return CycleInfo{.bound = node_cb, .in_cycle_delay = node_in_cycle_delay};
+    add_bound(node.node, node_cb);
+    return CycleInfo{.bound = node_cb,
+                     .in_cycle_delay = node_in_cycle_delay,
+                     .delay_origin = origin_node};
   };
+
   for (const ScheduleNode& node : nodes) {
     int64_t& node_in_cycle_delay = in_cycle_delay[node.node];
     VLOG(4) << absl::StreamFormat("  %s : original bound=%d",
                                   node.node->GetName(), cur_bound(node));
-    XLS_ASSIGN_OR_RETURN((const auto [cycle, op_in_cycle_delay]),
-                         cycle_by_operands(node));
-    node_in_cycle_delay = op_in_cycle_delay;
-    if (constraints_by_subject.contains(node.node)) {
-      for (const NodeSchedulingConstraint& constraint :
-           constraints_by_subject.at(node.node)) {
+    XLS_ASSIGN_OR_RETURN(CycleInfo cycle_info, cycle_by_operands(node));
+    node_in_cycle_delay = cycle_info.in_cycle_delay;
+    delay_origin[node.node] = cycle_info.delay_origin;
+    int64_t& node_cb = cur_bound(node);
+    if (auto it = constraints_by_subject.find(node.node);
+        it != constraints_by_subject.end()) {
+      for (const NodeSchedulingConstraint& constraint : it->second) {
         if (constraint.Is<LastStageConstraint>()) {
-          // We handle these later by pushing them to the last possible cycle
-          // in PropagateGenericConstraints and trying again.
+          // Handled later in PropagateGenericConstraints.
         } else if (constraint.Is<NodeInCycleConstraint>()) {
           auto nicc = constraint.As<NodeInCycleConstraint>();
-          XLS_RET_CHECK_GE(nicc.GetCycle(), cycle).SetNoLogging()
+          XLS_RET_CHECK_GE(nicc.GetCycle(), node_cb).SetNoLogging()
               << "Constraint "
               << (kBoundType == BoundType::kLower
                       ? constraint
@@ -628,51 +689,61 @@ absl::StatusOr<std::optional<int64_t>> PropagateGenericBounds(
               << " due to delay requiring "
               << (kBoundType == BoundType::kLower ? "a later" : "an earlier")
               << " cycle ("
-              << (kBoundType == BoundType::kLower ? cycle
-                                                  : max_upper_bound - cycle)
+              << (kBoundType == BoundType::kLower ? node_cb
+                                                  : max_upper_bound - node_cb)
               << ") than constraint";
-          if (nicc.GetCycle() > cycle) {
-            // Push to a later cycle.
+          if (nicc.GetCycle() > node_cb) {
             node_in_cycle_delay = 0;
-            XLS_RETURN_IF_ERROR(TightenBound(cur_bound(node), nicc.GetCycle()));
-            add_bound(cur_bound(node));
+            delay_origin[node.node] = node.node;
+            XLS_RETURN_IF_ERROR(TightenBound(node_cb, nicc.GetCycle()));
+            set_parent(node.node, nullptr);
             changed = true;
           }
         } else {
-          // This is a min-only update of constraints. We don't try to push
-          // things forward until PropagateConstraints
           XLS_RET_CHECK(constraint.Is<NodeDifferenceConstraint>());
           auto ndc = constraint.As<NodeDifferenceConstraint>();
-          int64_t anchor_cb = cur_bound(ndc.anchor);
-          if (anchor_cb + ndc.min_after > cycle) {
-            // Push the subject later.
-            XLS_RETURN_IF_ERROR(
-                TightenBound(cur_bound(node), anchor_cb + ndc.min_after));
-            add_bound(cur_bound(node));
+          int64_t required =
+              ClampedAdd(cur_bound(ndc.anchor), ndc.min_after, max_upper_bound);
+          if (required > node_cb) {
+            XLS_RETURN_IF_ERROR(TightenBound(node_cb, required));
+            set_parent(node.node, ndc.anchor);
             node_in_cycle_delay = 0;
+            delay_origin[node.node] = node.node;
             changed = true;
           }
         }
       }
     }
+    add_bound(node.node, node_cb);
   }
-  return changed ? std::make_optional(max_bound) : std::nullopt;
+  return BoundPropagationResult{
+      .changed = changed,
+      .max_bound = max_bound,
+      .max_bound_node = max_bound_node,
+  };
 }
 
 template <BoundType kBoundType>
 absl::StatusOr<bool> PropagateGenericConstraints(
     /*in-out*/ absl::flat_hash_map<Node*, ScheduleBounds::NodeBound>& bounds,
+    /*in-out*/ absl::flat_hash_map<Node*, Node*>* parents,
     const ScheduleGraph& graph,
     const absl::flat_hash_map<Node*, std::vector<NodeSchedulingConstraint>>&
         constraints_by_subject,
-    int64_t max_found_bound) {
+    int64_t max_found_bound, Node* max_bound_node, int64_t max_upper_bound) {
   VLOG(4) << "PropagateGenericConstraints()";
-  auto cur_bound = [&](auto node) -> int64_t& {
+  auto set_parent = [&](Node* node, Node* parent) {
+    if (parents != nullptr) {
+      (*parents)[node] = parent;
+    }
+  };
+  auto cur_bound = [&](const auto& node) -> int64_t& {
     Node* real_node;
-    if constexpr (std::is_same_v<decltype(node), ScheduleNode>) {
+    if constexpr (std::is_same_v<std::remove_cvref_t<decltype(node)>,
+                                 ScheduleNode>) {
       real_node = node.node;
     } else {
-      static_assert(std::is_same_v<decltype(node), Node*>);
+      static_assert(std::is_same_v<std::remove_cvref_t<decltype(node)>, Node*>);
       real_node = node;
     }
     ScheduleBounds::NodeBound& bound = bounds.at(real_node);
@@ -682,54 +753,76 @@ absl::StatusOr<bool> PropagateGenericConstraints(
       return bound.before_max;
     }
   };
+  auto nodes = [&]() {
+    if constexpr (kBoundType == BoundType::kLower) {
+      return xabsl::make_range(graph.nodes().begin(), graph.nodes().end());
+    } else {
+      return xabsl::make_range(graph.nodes().rbegin(), graph.nodes().rend());
+    }
+  }();
   bool changed = false;
   std::vector<LastStageConstraint> last_stage_constraints;
-  for (const auto& [node, constraints] : constraints_by_subject) {
-    for (const NodeSchedulingConstraint& constraint : constraints) {
+  for (const ScheduleNode& sn : nodes) {
+    auto it = constraints_by_subject.find(sn.node);
+    if (it == constraints_by_subject.end()) {
+      continue;
+    }
+    for (const NodeSchedulingConstraint& constraint : it->second) {
       if (constraint.Is<LastStageConstraint>()) {
-        int64_t& subject = cur_bound(graph.GetScheduleNode(node));
+        int64_t& subject = cur_bound(sn);
         if constexpr (kBoundType == BoundType::kLower) {
           int64_t last_stage = max_found_bound;
-          // Make sure that subject is within the bounds of the last stage.
           if (last_stage > subject) {
             changed = true;
             XLS_RETURN_IF_ERROR(TightenBound(subject, last_stage));
+            set_parent(sn.node, max_bound_node);
           }
         } else {
-          // Upper bounds we clean up at the very end by forcing everything to
-          // have an upper bound no higher than the earliest upper bound found
-          // here.
           last_stage_constraints.push_back(
               constraint.As<LastStageConstraint>());
         }
       } else if (constraint.Is<NodeDifferenceConstraint>()) {
         auto ndc = constraint.As<NodeDifferenceConstraint>();
         int64_t& anchor = cur_bound(ndc.anchor);
-        int64_t subject = cur_bound(ndc.subject);
-        // Make sure that subject is within the bounds of the anchor.
-        if (anchor + ndc.max_after < subject) {
-          // pull forward so that subject is just within the bounds of the
-          // anchor.
+        int64_t& subject = cur_bound(ndc.subject);
+        // Pull anchor forward so subject - anchor <= max_after.
+        int64_t min_anchor =
+            ClampedSub(subject, ndc.max_after, max_upper_bound);
+        if (min_anchor > anchor) {
           changed = true;
-          XLS_RETURN_IF_ERROR(TightenBound(anchor, subject - ndc.max_after));
+          XLS_RETURN_IF_ERROR(TightenBound(anchor, min_anchor));
+          set_parent(ndc.anchor, ndc.subject);
+        }
+        // Push subject forward so subject - anchor >= min_after.
+        int64_t min_subject =
+            ClampedAdd(anchor, ndc.min_after, max_upper_bound);
+        if (min_subject > subject) {
+          changed = true;
+          XLS_RETURN_IF_ERROR(TightenBound(subject, min_subject));
+          set_parent(ndc.subject, ndc.anchor);
         }
       } else {
-        // These are handled by the generic bounds function.
         XLS_RET_CHECK(constraint.Is<NodeInCycleConstraint>()) << constraint;
       }
     }
   }
   if constexpr (kBoundType == BoundType::kUpper) {
     if (!last_stage_constraints.empty()) {
-      // The largest is the latest the last stage can be.
       int64_t earliest_bound = 0;
+      Node* earliest_node = nullptr;
       for (const auto& constraint : last_stage_constraints) {
-        earliest_bound = std::max(earliest_bound, cur_bound(constraint.node));
+        int64_t cb = cur_bound(constraint.node);
+        if (earliest_node == nullptr || cb > earliest_bound) {
+          earliest_bound = cb;
+          earliest_node = constraint.node;
+        }
       }
       for (const ScheduleNode& node : graph.nodes()) {
-        if (earliest_bound > cur_bound(node)) {
+        int64_t& bound = cur_bound(node);
+        if (earliest_bound > bound) {
           changed = true;
-          XLS_RETURN_IF_ERROR(TightenBound(cur_bound(node), earliest_bound));
+          XLS_RETURN_IF_ERROR(TightenBound(bound, earliest_bound));
+          set_parent(node.node, earliest_node);
         }
       }
     }
@@ -739,74 +832,127 @@ absl::StatusOr<bool> PropagateGenericConstraints(
 
 }  // namespace
 
-absl::StatusOr<bool> ScheduleBounds::PropagateLowerBounds() {
+absl::StatusOr<bool> ScheduleBounds::PropagateLowerBounds(
+    absl::flat_hash_map<Node*, Node*>& parents) {
   VLOG(4) << "PropagateLowerBounds()";
   XLS_ASSIGN_OR_RETURN(
-      std::optional<int64_t> changed_push,
+      BoundPropagationResult push1,
       PropagateGenericBounds<BoundType::kLower>(
-          bounds_, graph_, constraints_by_subject_lower_bound_,
+          bounds_, &parents, graph_, constraints_by_subject_lower_bound_,
           clock_period_ps_, *delay_estimator_, max_upper_bound_));
   XLS_ASSIGN_OR_RETURN(
       bool changed_pull,
       PropagateGenericConstraints<BoundType::kLower>(
-          bounds_, graph_, constraints_by_subject_lower_bound_,
-          /*max_found_bound=*/changed_push.value_or(max_lower_bound_)));
+          bounds_, &parents, graph_, constraints_by_subject_lower_bound_,
+          /*max_found_bound=*/push1.max_bound, push1.max_bound_node,
+          max_upper_bound_));
   XLS_ASSIGN_OR_RETURN(
-      std::optional<int64_t> changed_push2,
+      BoundPropagationResult push2,
       PropagateGenericBounds<BoundType::kLower>(
-          bounds_, graph_, constraints_by_subject_lower_bound_,
+          bounds_, &parents, graph_, constraints_by_subject_lower_bound_,
           clock_period_ps_, *delay_estimator_, max_upper_bound_));
-  max_lower_bound_ =
-      changed_push2.value_or(changed_push.value_or(max_lower_bound_));
-  return changed_push || changed_pull || changed_push2;
+  max_lower_bound_ = push2.max_bound;
+  return push1.changed || changed_pull || push2.changed;
 }
 
 absl::StatusOr<bool> ScheduleBounds::PropagateUpperBounds() {
   VLOG(4) << "PropagateUpperBounds()";
   XLS_ASSIGN_OR_RETURN(
-      std::optional<int64_t> changed_push,
+      BoundPropagationResult push1,
       PropagateGenericBounds<BoundType::kUpper>(
-          bounds_, graph_, constraints_by_subject_upper_bound_,
-          clock_period_ps_, *delay_estimator_, max_upper_bound_));
+          bounds_, /*parents=*/nullptr, graph_,
+          constraints_by_subject_upper_bound_, clock_period_ps_,
+          *delay_estimator_, max_upper_bound_));
+  XLS_ASSIGN_OR_RETURN(bool changed_pull,
+                       PropagateGenericConstraints<BoundType::kUpper>(
+                           bounds_, /*parents=*/nullptr, graph_,
+                           constraints_by_subject_upper_bound_,
+                           /*max_found_bound=*/push1.max_bound,
+                           push1.max_bound_node, max_upper_bound_));
   XLS_ASSIGN_OR_RETURN(
-      bool changed_pull,
-      PropagateGenericConstraints<BoundType::kUpper>(
-          bounds_, graph_, constraints_by_subject_upper_bound_,
-          /*max_found_bound=*/changed_push.value_or(max_before_upper_bound_)));
-  XLS_ASSIGN_OR_RETURN(
-      std::optional<int64_t> changed_push2,
+      BoundPropagationResult push2,
       PropagateGenericBounds<BoundType::kUpper>(
-          bounds_, graph_, constraints_by_subject_upper_bound_,
-          clock_period_ps_, *delay_estimator_, max_upper_bound_));
-  max_before_upper_bound_ =
-      changed_push2.value_or(changed_push.value_or(max_before_upper_bound_));
-  return changed_push || changed_pull || changed_push2;
+          bounds_, /*parents=*/nullptr, graph_,
+          constraints_by_subject_upper_bound_, clock_period_ps_,
+          *delay_estimator_, max_upper_bound_));
+  max_before_upper_bound_ = push2.max_bound;
+  return push1.changed || changed_pull || push2.changed;
 }
 
-absl::Status ScheduleBounds::PropagateBounds(std::optional<int64_t> fuel) {
+absl::Status ScheduleBounds::PropagateBounds() {
+  // Each iteration resolves arbitrary-length DAG delay chains plus at least one
+  // explicit constraint edge, so any feasible constraint graph converges within
+  // (# constrained nodes + virtual last-stage node) iterations plus a final
+  // pass to confirm stability (Bellman-Ford bound). This bound alone
+  // guarantees termination; the positive-cycle check below only lets
+  // infeasible constraint sets fail before reaching it.
+  absl::flat_hash_set<Node*> constrained_nodes;
+  bool has_last_stage_constraint = false;
+  for (const auto& [subject, constraints] :
+       constraints_by_subject_lower_bound_) {
+    constrained_nodes.insert(subject);
+    for (const NodeSchedulingConstraint& constraint : constraints) {
+      if (constraint.Is<NodeDifferenceConstraint>()) {
+        constrained_nodes.insert(
+            constraint.As<NodeDifferenceConstraint>().anchor);
+      } else if (constraint.Is<LastStageConstraint>()) {
+        has_last_stage_constraint = true;
+      }
+    }
+  }
+  const int64_t iteration_limit =
+      static_cast<int64_t>(constrained_nodes.size()) +
+      (has_last_stage_constraint ? 1 : 0) + 2;
+
+  // Justification ("parent") graph for the lower bounds: whenever a node's
+  // lower bound is strictly tightened, `lb_parents[node]` records the node
+  // whose bound forced it (an operand, the start of an over-long combinational
+  // path, the anchor or subject of a difference constraint, or the node that
+  // defines the last stage), or nullptr if the bound came from a fixed cycle.
+  // Each edge stands for a difference inequality `cycle(node) >= cycle(parent)
+  // + w` (w >= 0) that every schedule must satisfy.
+  //
+  // As with Bellman-Ford's predecessor map, only the latest justification for
+  // each node is kept, so this is a functional graph (out-degree <= 1).
+  // Overwriting an entry can delay detection of an infeasible cycle but never
+  // reports a false one: summing the inequalities around a cycle of parents,
+  // using the bounds from just before the most recent tightening on the cycle,
+  // shows that the cycle's weights sum to a strictly positive value, so the
+  // constraints are unsatisfiable. A missed cycle is still caught when
+  // `iteration_limit` is reached, so termination never depends on this check.
+  //
+  // Upper bounds propagate the same constraints in reverse, so any positive
+  // cycle also keeps raising the lower bounds; tracking the lower bounds alone
+  // is enough.
+  absl::flat_hash_map<Node*, Node*> lb_parents;
   bool stable = false;
-  // Since upper and lower bounds don't actually affect one another we could do
-  // them in separate loops. That would make determining whether the bounds are
-  // stable harder though and probably wouldn't save much time.
-  for (int64_t i = 0; !fuel.has_value() || i < *fuel; ++i) {
-    VLOG(2) << "  Doing propagate bounds iteration: " << i;
-    XLS_ASSIGN_OR_RETURN(bool changed_lb, PropagateLowerBounds());
+  bool cycle_detected = false;
+  int64_t iterations_run = 0;
+  while (iterations_run < iteration_limit) {
+    VLOG(2) << "  Doing propagate bounds iteration: " << iterations_run;
+    ++iterations_run;
+    XLS_ASSIGN_OR_RETURN(bool changed_lb, PropagateLowerBounds(lb_parents));
     XLS_ASSIGN_OR_RETURN(bool changed_ub, PropagateUpperBounds());
     if (!changed_lb && !changed_ub) {
       stable = true;
       break;
     }
-    // Check for lower-bound being beyond upper bound. This means we've failed
-    // to schedule (probably because we're trying to push a node to the end but
-    // its user is too long.)
     XLS_RETURN_IF_ERROR(CheckBasicBounds());
+    if (HasParentCycle(lb_parents)) {
+      VLOG(2) << "  Detected positive constraint cycle on iteration "
+              << iterations_run;
+      cycle_detected = true;
+      break;
+    }
   }
-  XLS_RETURN_IF_ERROR(CheckConstraints(fuel, stable));
+  XLS_RETURN_IF_ERROR(CheckConstraints(iterations_run, stable, cycle_detected));
   return absl::OkStatus();
 }
 
 absl::Status ScheduleBounds::CheckBasicBounds() {
-  for (const auto& [node, bounds] : bounds_) {
+  for (const ScheduleNode& sn : graph_.nodes()) {
+    Node* node = sn.node;
+    const NodeBound& bounds = bounds_.at(node);
     if (bounds.after_min > max_upper_bound_) {
       return absl::ResourceExhaustedError(absl::StrFormat(
           "Lower bound (%d) of %s is greater than maximum pipeline length of "
@@ -814,13 +960,13 @@ absl::Status ScheduleBounds::CheckBasicBounds() {
           bounds.after_min, node->ToString(), max_upper_bound_));
     }
     if (bounds.before_max > max_upper_bound_) {
-      return absl::ResourceExhaustedError(
-          absl::StrFormat("Upper bound (%d) of %s is greater than maximum "
-                          "allowable pipeline length of %d",
-                          bounds.before_max - max_upper_bound_,
-                          node->ToString(), max_upper_bound_));
+      return absl::ResourceExhaustedError(absl::StrFormat(
+          "Upper bound (%d) of %s is less than 0 (maximum allowable pipeline "
+          "length %d)",
+          max_upper_bound_ - bounds.before_max, node->ToString(),
+          max_upper_bound_));
     }
-    if (bounds.after_min + bounds.before_max > max_upper_bound_) {
+    if (bounds.after_min > max_upper_bound_ - bounds.before_max) {
       return absl::ResourceExhaustedError(absl::StrFormat(
           "Upper bound (%d) of %s is less than lower bound (%d)",
           max_upper_bound_ - bounds.before_max, node->ToString(),
@@ -830,19 +976,21 @@ absl::Status ScheduleBounds::CheckBasicBounds() {
   return absl::OkStatus();
 }
 
-absl::Status ScheduleBounds::CheckConstraints(std::optional<int64_t> fuel,
-                                              bool stabilized) {
+absl::Status ScheduleBounds::CheckConstraints(int64_t iterations_run,
+                                              bool stabilized,
+                                              bool cycle_detected) {
   auto main_result = [&]() -> absl::Status {
-    if (bounds_.empty()) {
-      // The schedule has no nodes in it. Either everything is dead or this is a
-      // trivial function.
+    if (graph_.nodes().empty()) {
       return absl::OkStatus();
     }
-    int64_t before_max_last_stage_num =
-        absl::c_min_element(bounds_, [](const auto& a, const auto& b) {
-          return a.second.before_max < b.second.before_max;
-        })->second.before_max;
-    for (const auto& [node, bounds] : bounds_) {
+    int64_t before_max_last_stage_num = std::numeric_limits<int64_t>::max();
+    for (const ScheduleNode& sn : graph_.nodes()) {
+      before_max_last_stage_num =
+          std::min(before_max_last_stage_num, bounds_.at(sn.node).before_max);
+    }
+    for (const ScheduleNode& sn : graph_.nodes()) {
+      Node* node = sn.node;
+      const NodeBound& bounds = bounds_.at(node);
       if (bounds.after_min > max_upper_bound_) {
         return absl::ResourceExhaustedError(absl::StrFormat(
             "Lower bound (%d) of %s is greater than maximum pipeline length of "
@@ -851,47 +999,49 @@ absl::Status ScheduleBounds::CheckConstraints(std::optional<int64_t> fuel,
       }
       if (bounds.before_max > max_upper_bound_) {
         return absl::ResourceExhaustedError(absl::StrFormat(
-            "Upper bound (%d) of %s is greater than maximum pipeline length of "
-            "%d",
-            bounds.before_max - max_upper_bound_, node->ToString(),
+            "Upper bound (%d) of %s is less than 0 (maximum pipeline length "
+            "%d)",
+            max_upper_bound_ - bounds.before_max, node->ToString(),
             max_upper_bound_));
       }
-      if (bounds.before_max + bounds.after_min > max_upper_bound_) {
+      if (bounds.after_min > max_upper_bound_ - bounds.before_max) {
         return absl::ResourceExhaustedError(absl::StrFormat(
             "Upper bound (%d) of %s is less than lower bound (%d)",
             max_upper_bound_ - bounds.before_max, node->ToString(),
             bounds.after_min));
       }
-      if (absl::c_any_of(node->operands(), [&](Node* operand) {
-            return bounds.after_min < bounds_.at(operand).after_min;
+      if (absl::c_any_of(sn.predecessors, [&](Node* pred) {
+            return bounds.after_min < bounds_.at(pred).after_min;
           })) {
         return absl::InternalError(absl::StrFormat(
-            "Lower bound (%d) of %s is less than lower bound of an operand",
+            "Lower bound (%d) of %s is less than lower bound of a predecessor",
             bounds.after_min, node->ToString()));
       }
-      if (absl::c_any_of(node->users(), [&](Node* user) {
-            return bounds.before_max < bounds_.at(user).before_max;
+      if (absl::c_any_of(sn.successors, [&](Node* succ) {
+            return bounds.before_max < bounds_.at(succ).before_max;
           })) {
         return absl::InternalError(absl::StrFormat(
             "Upper bound (%d) of %s is greater than upper bound of a successor",
             max_upper_bound_ - bounds.before_max, node->ToString()));
       }
 
-      if (constraints_by_subject_lower_bound_.contains(node)) {
-        for (const NodeSchedulingConstraint& constraint :
-             constraints_by_subject_lower_bound_.at(node)) {
+      if (auto it = constraints_by_subject_lower_bound_.find(node);
+          it != constraints_by_subject_lower_bound_.end()) {
+        for (const NodeSchedulingConstraint& constraint : it->second) {
           if (constraint.Is<NodeDifferenceConstraint>()) {
             auto ndc = constraint.As<NodeDifferenceConstraint>();
-            if (bounds.after_min <
-                ndc.min_after + bounds_.at(ndc.anchor).after_min) {
+            // Both lower bounds are non-negative, so their difference cannot
+            // overflow int64_t.
+            const int64_t diff =
+                bounds.after_min - bounds_.at(ndc.anchor).after_min;
+            if (diff < ndc.min_after) {
               return absl::InternalError(absl::StrFormat(
                   "Lower bound (%d) of %s potentially "
                   "incompatible with constraint "
                   "%v due to anchor being at a lower bound of %d",
                   lb(node), node->ToString(), constraint, lb(ndc.anchor)));
             }
-            if (bounds.after_min >
-                ndc.max_after + bounds_.at(ndc.anchor).after_min) {
+            if (diff > ndc.max_after) {
               return absl::InternalError(absl::StrFormat(
                   "Lower bound (%d) of %s potentially "
                   "incompatible with constraint "
@@ -917,28 +1067,30 @@ absl::Status ScheduleBounds::CheckConstraints(std::optional<int64_t> fuel,
           }
         }
       }
-      if (constraints_by_subject_upper_bound_.contains(node)) {
-        for (const NodeSchedulingConstraint& constraint :
-             constraints_by_subject_upper_bound_.at(node)) {
+      if (auto it = constraints_by_subject_upper_bound_.find(node);
+          it != constraints_by_subject_upper_bound_.end()) {
+        for (const NodeSchedulingConstraint& constraint : it->second) {
           if (constraint.Is<NodeDifferenceConstraint>()) {
             auto ndc = constraint.As<NodeDifferenceConstraint>();
-            if (bounds.before_max <
-                ndc.min_after + bounds_.at(ndc.anchor).before_max) {
+            // Both before_max values are non-negative, so their difference
+            // cannot overflow int64_t.
+            const int64_t diff =
+                bounds.before_max - bounds_.at(ndc.anchor).before_max;
+            if (diff < ndc.min_after) {
               return absl::InternalError(absl::StrFormat(
                   "Upper bound (%d) of %s potentially "
                   "incompatible with constraint "
-                  "%v due to anchor being at a lower bound of %d",
+                  "%v due to anchor being at an upper bound of %d",
                   ub(node), node->ToString(),
-                  constraint.Reverse(max_lower_bound_), ub(ndc.anchor)));
+                  constraint.Reverse(max_upper_bound_), ub(ndc.anchor)));
             }
-            if (bounds.before_max >
-                ndc.max_after + bounds_.at(ndc.anchor).before_max) {
+            if (diff > ndc.max_after) {
               return absl::InternalError(absl::StrFormat(
                   "Upper bound (%d) of %s potentially "
                   "incompatible with constraint "
-                  "%v due to anchor being at a lower bound of %d",
+                  "%v due to anchor being at an upper bound of %d",
                   ub(node), node->ToString(),
-                  constraint.Reverse(max_lower_bound_), ub(ndc.anchor)));
+                  constraint.Reverse(max_upper_bound_), ub(ndc.anchor)));
             }
           } else if (constraint.Is<NodeInCycleConstraint>()) {
             auto nicc = constraint.As<NodeInCycleConstraint>();
@@ -947,8 +1099,6 @@ absl::Status ScheduleBounds::CheckConstraints(std::optional<int64_t> fuel,
                   "Upper bound (%d) of %s potentially incompatible with "
                   "constraint %v",
                   ub(node), node->ToString(),
-                  // NB Reversing the constraint so the cycle number is in the
-                  // actual cycle number space.
                   constraint.Reverse(max_upper_bound_)));
             }
           } else {
@@ -966,11 +1116,20 @@ absl::Status ScheduleBounds::CheckConstraints(std::optional<int64_t> fuel,
     }
     return absl::OkStatus();
   }();
-  if (main_result.ok() || stabilized) {
+  if (main_result.ok()) {
+    if (!cycle_detected) {
+      return absl::OkStatus();
+    }
+    return absl::InternalError(absl::StrFormat(
+        "Constraints failed to converge after %d iterations: detected a "
+        "positive constraint cycle",
+        iterations_run));
+  }
+  if (stabilized) {
     return main_result;
   }
   return absl::StatusBuilder(main_result).SetPrepend().SetNoLogging()
-         << "Constraints failed to converge after " << *fuel
+         << "Constraints failed to converge after " << iterations_run
          << " iterations. Result is not usable because: ";
 }
 
@@ -991,16 +1150,21 @@ absl::Status PropagateBasicAsapAndAlapBounds(ScheduleBounds& b) {
 ScheduleBounds::ComputeAsapAndAlapBounds(
     FunctionBase* f, int64_t clock_period_ps,
     const DelayEstimator& delay_estimator, std::optional<int64_t> ii,
-    absl::Span<const SchedulingConstraint> constraints,
-    int64_t max_upper_bound) {
+    absl::Span<const SchedulingConstraint> constraints, int64_t max_upper_bound,
+    const absl::flat_hash_map<std::pair<std::string, std::string>, int64_t>&
+        arc_worst_case_throughput,
+    std::optional<int64_t> default_arc_worst_case_throughput) {
   VLOG(4) << "ComputeAsapAndAlapBounds()";
   XLS_ASSIGN_OR_RETURN(absl::flat_hash_set<Node*> dead_after_synthesis,
                        GetDeadAfterSynthesisNodes(f));
   XLS_ASSIGN_OR_RETURN(ScheduleGraph graph,
                        ScheduleGraph::Create(f, dead_after_synthesis));
-  XLS_ASSIGN_OR_RETURN(auto bounds, ScheduleBounds::Create(
-                                        graph, clock_period_ps, delay_estimator,
-                                        ii, constraints, max_upper_bound));
+  XLS_ASSIGN_OR_RETURN(
+      ScheduleBounds bounds,
+      ScheduleBounds::Create(graph, clock_period_ps, delay_estimator, ii,
+                             constraints, max_upper_bound,
+                             arc_worst_case_throughput,
+                             default_arc_worst_case_throughput));
   XLS_RETURN_IF_ERROR(PropagateBasicAsapAndAlapBounds(bounds));
   return bounds;
 }
@@ -1016,9 +1180,10 @@ ScheduleBounds::ComputeAsapAndAlapBounds(
                        GetDeadAfterSynthesisNodes(f));
   XLS_ASSIGN_OR_RETURN(ScheduleGraph graph,
                        ScheduleGraph::Create(f, dead_after_synthesis));
-  XLS_ASSIGN_OR_RETURN(auto bounds, ScheduleBounds::Create(
-                                        graph, clock_period_ps, delay_estimator,
-                                        constraints, max_upper_bound));
+  XLS_ASSIGN_OR_RETURN(
+      ScheduleBounds bounds,
+      ScheduleBounds::Create(graph, clock_period_ps, delay_estimator,
+                             constraints, max_upper_bound));
   XLS_RETURN_IF_ERROR(PropagateBasicAsapAndAlapBounds(bounds));
   return bounds;
 }
