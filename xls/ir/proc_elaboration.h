@@ -207,6 +207,10 @@ class ProcInstance {
     ChannelInstance* send = nullptr;
     ChannelInstance* receive = nullptr;
   };
+
+  // Maps interface names in this proc instance to their send and receive bindings.
+  // Package-scoped channels use the channel name and bind both directions to the
+  // same channel instance.
   absl::flat_hash_map<std::string, ChannelInstances> channel_name_map_;
 };
 
