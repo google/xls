@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <functional>
 #include <ios>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
@@ -751,8 +752,16 @@ absl::Status BytecodeInterpreter::EvalCall(const Bytecode& bytecode) {
 
   XLS_ASSIGN_OR_RETURN(const InterpValue::FnData* fn_data,
                        callee.GetFunction());
-  InterpValue::UserFnData user_fn_data =
-      std::get<InterpValue::UserFnData>(*fn_data);
+  InterpValue::UserFnData user_fn_data;
+  std::vector<InterpValue> curried_args;
+  if (std::holds_alternative<InterpValue::CurriedFnData>(*fn_data)) {
+    const InterpValue::CurriedFnData& curried_fn_data =
+        std::get<InterpValue::CurriedFnData>(*fn_data);
+    user_fn_data = curried_fn_data.user_fn_data;
+    curried_args = std::move(curried_fn_data.curried_args);
+  } else {
+    user_fn_data = std::get<InterpValue::UserFnData>(*fn_data);
+  }
   XLS_ASSIGN_OR_RETURN(Bytecode::InvocationData data,
                        bytecode.invocation_data());
 
@@ -797,14 +806,21 @@ absl::Status BytecodeInterpreter::EvalCall(const Bytecode& bytecode) {
   // the most recent value pushed. Handle that case first.
   std::optional<InterpValue> first_arg;
   int remaining_args = user_fn_data.function->params().size();
-  if (user_fn_data.function->IsMethod()) {
+  if (user_fn_data.function->IsMethod() && curried_args.empty()) {
     XLS_ASSIGN_OR_RETURN(first_arg, Pop());
     remaining_args--;
   }
-  XLS_ASSIGN_OR_RETURN(std::vector<InterpValue> args,
-                       PopArgsRightToLeft(remaining_args));
+  remaining_args -= curried_args.size();
+  std::vector<InterpValue> args;
+  args.reserve(user_fn_data.function->params().size());
+  XLS_ASSIGN_OR_RETURN(args, PopArgsRightToLeft(remaining_args));
+  if (!curried_args.empty()) {
+    // Curried args precede the args passed at the call site.
+    args.insert(args.begin(), std::make_move_iterator(curried_args.begin()),
+                std::make_move_iterator(curried_args.end()));
+  }
   if (first_arg.has_value()) {
-    args.insert(args.begin(), *first_arg);
+    args.insert(args.begin(), *std::move(first_arg));
   }
 
   // Emit a call trace message with function name and arguments at call time.
