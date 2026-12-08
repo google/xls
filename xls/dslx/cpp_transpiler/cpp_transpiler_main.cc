@@ -41,6 +41,11 @@
 ABSL_FLAG(std::vector<std::string>, include_headers, {}, "Include headers.");
 ABSL_FLAG(std::string, output_header_path, "",
           "Path at which to write the generated header.");
+ABSL_FLAG(std::string, output_header_include_path, "",
+          "Path used to #include the generated header from the generated "
+          "sources (and to derive the header guard). Defaults to "
+          "--output_header_path. Should be the source-root-relative path "
+          "(e.g. without any bazel-out prefix).");
 ABSL_FLAG(std::string, output_source_path_prefix, "",
           "Path at which to write the generated sources (suffix of .<index>.cc "
           "will be added).");
@@ -71,6 +76,7 @@ absl::Status RealMain(const std::filesystem::path& module_path,
                       absl::Span<const std::filesystem::path> dslx_paths,
                       absl::Span<const std::string> include_headers,
                       std::string_view output_header_path,
+                      std::string_view output_header_include_path,
                       std::string_view output_source_path_prefix,
                       std::string_view namespaces) {
   XLS_ASSIGN_OR_RETURN(std::string module_text, GetFileContents(module_path));
@@ -85,7 +91,7 @@ absl::Status RealMain(const std::filesystem::path& module_path,
   XLS_ASSIGN_OR_RETURN(
       CppSourceGroup sources,
       TranspileToCpp(module.module, &import_data, include_headers,
-                     output_header_path, std::string(namespaces)));
+                     output_header_include_path, std::string(namespaces)));
   XLS_RET_CHECK_GT(sources.source.size(), 0);
 
   XLS_RETURN_IF_ERROR(SetFileContents(output_header_path, sources.header));
@@ -110,6 +116,11 @@ int main(int argc, char* argv[]) {
   std::string output_header_path = absl::GetFlag(FLAGS_output_header_path);
   QCHECK(!output_header_path.empty())
       << "--output_header_path must be specified.";
+  std::string output_header_include_path =
+      absl::GetFlag(FLAGS_output_header_include_path);
+  if (output_header_include_path.empty()) {
+    output_header_include_path = output_header_path;
+  }
   std::string output_source_path_prefix =
       absl::GetFlag(FLAGS_output_source_path_prefix);
   QCHECK(!output_source_path_prefix.empty())
@@ -127,7 +138,8 @@ int main(int argc, char* argv[]) {
   return xls::ExitStatus(xls::dslx::RealMain(
       args[0], absl::GetFlag(FLAGS_dslx_stdlib_path), dslx_paths,
       absl::GetFlag(FLAGS_include_headers), output_header_path,
-      output_source_path_prefix, absl::GetFlag(FLAGS_namespaces)));
+      output_header_include_path, output_source_path_prefix,
+      absl::GetFlag(FLAGS_namespaces)));
 
   return 0;
 }
