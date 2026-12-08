@@ -24,6 +24,7 @@
 #include <string>
 #include <string_view>
 #include <variant>
+#include <vector>
 
 #include "absl/base/casts.h"
 #include "absl/container/flat_hash_map.h"
@@ -252,11 +253,22 @@ class FunctionResolverImpl : public FunctionResolver {
     if (function_node != nullptr) {
       const auto* fn = dynamic_cast<const Function*>(function_node);
       if (fn == nullptr) {
-        return TypeInferenceErrorStatus(
-            callee->span(), nullptr,
-            absl::Substitute("Invocation callee `$0` is not a function",
-                             callee->ToString()),
-            file_table_);
+        // In the case of an invocation that is a functional parameter, create a
+        // dummy function stub for the purposes of type checking. Invocations of
+        // the parent function will pass an actual function.
+        if (function_node->kind() == AstNodeKind::kParam &&
+            absl::down_cast<const Param*>(function_node)
+                ->type_annotation()
+                ->IsAnnotation<FunctionTypeAnnotation>()) {
+          const auto* param = dynamic_cast<const Param*>(function_node);
+          fn = GetOrCreateFunctionalParamStub(param);
+        } else {
+          return TypeInferenceErrorStatus(
+              callee->span(), nullptr,
+              absl::Substitute("Invocation callee `$0` is not a function",
+                               callee->ToString()),
+              file_table_);
+        }
       }
       if (!fn->IsCompilerDerived() &&
           (fn->parent() == nullptr || !fn->impl().has_value())) {
@@ -277,6 +289,37 @@ class FunctionResolverImpl : public FunctionResolver {
   }
 
  private:
+  // Returns a stub `Function` representing the function-typed `param`, creating
+  // it on first use. The same stub must be returned on every resolution of the
+  // param, because an invocation of it may be converted more than once (e.g.
+  // when it is an argument to a parametric function), and `TypeInfo` requires
+  // the recorded callee of an invocation to be stable.
+  const Function* GetOrCreateFunctionalParamStub(const Param* param) {
+    auto it = functional_param_stubs_.find(param);
+    if (it != functional_param_stubs_.end()) {
+      return it->second;
+    }
+    const auto* fn_type =
+        param->type_annotation()->AsAnnotation<FunctionTypeAnnotation>();
+    std::vector<Param*> params;
+    params.reserve(fn_type->param_types().size());
+    for (int i = 0; i < fn_type->param_types().size(); i++) {
+      const TypeAnnotation* param_type = fn_type->param_types()[i];
+      params.push_back(module_.Make<Param>(
+          module_.Make<NameDef>(param_type->span(),
+                                absl::Substitute("param_$0", i), nullptr),
+          const_cast<TypeAnnotation*>(param_type)));
+    }
+    const Function* fn = module_.Make<Function>(
+        param->span(), param->name_def(), std::vector<ParametricBinding*>{},
+        params, fn_type->return_type(),
+        module_.Make<StatementBlock>(param->span(), std::vector<Statement*>{},
+                                     /*trailing_semi=*/true),
+        FunctionTag::kNormal, /*is_public=*/false, /*is_stub=*/true);
+    functional_param_stubs_.emplace(param, fn);
+    return fn;
+  }
+
   absl::StatusOr<Trait*> ResolveTrait(const Span& span, std::string_view name) {
     std::optional<Trait*> local_trait = module_.GetMember<Trait>(name);
     if (local_trait.has_value()) {
@@ -305,6 +348,9 @@ class FunctionResolverImpl : public FunctionResolver {
       const StructDef*,
       absl::flat_hash_set<std::optional<const ParametricContext*>>>
       parametric_contexts_with_completed_derivation_;
+
+  // Stub functions created for invocations of function-typed params.
+  absl::flat_hash_map<const Param*, const Function*> functional_param_stubs_;
 };
 
 }  // namespace
