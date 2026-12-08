@@ -242,9 +242,6 @@ control the scheduler.
         development to quickly approximate the cycle accurate behavior of the
         pipeline.
 
-    -   `min_cut`: Approximates the minimum number of registers using a min-cut
-        based algorithm. Does not respect io_constraints.
-
     -   `random`: Internal testing algorithm that selects stages randomly. Does
         respect the same io constraints that `asap` does.
 

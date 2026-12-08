@@ -129,7 +129,7 @@ ABSL_FLAG(xls::SchedulingStrategy, scheduling_strategy,
           xls::SchedulingStrategy::SDC,
           "Scheduler algorithm to use.\n"
           "\n"
-          "Options: [sdc, asap, min_cut, random]\n"
+          "Options: [sdc, asap, random]\n"
           "\n"
           "Standard Scheduler:\n"
           "sdc: Default. Constraint based scheduling to minimize registers.\n"
@@ -140,9 +140,6 @@ ABSL_FLAG(xls::SchedulingStrategy, scheduling_strategy,
           "\n"
           "asap: Fast scheduler which schedules nodes as early as possible. "
           "Good for development and rapid iteration.\n"
-          "min_cut: Approximates the minimum number of registers using a "
-          "min-cut based algorithm.\n"
-          "         Does not respect all io_constraints.\n"
           "random: Randomly schedules nodes. For internal testing only.\n"
           "        Does not respect io_constraints.");
 
@@ -150,7 +147,7 @@ ABSL_FLAG(std::optional<xls::SchedulingStrategy>, find_bounds_strategy,
           std::nullopt,
           "Scheduler algorithm to use for finding minimum bounds.\n"
           "\n"
-          "Options: [sdc, asap, min_cut, random]\n"
+          "Options: [sdc, asap, random]\n"
           "\n"
           "The options are the same as the `--scheduling_strategy` flag and "
           "have the same restrictions and behaviors as described for that "

@@ -47,8 +47,6 @@ ProtoSchedulingStrategy ToProtoSchedulingStrategy(SchedulingStrategy strategy) {
   switch (strategy) {
     case SchedulingStrategy::ASAP:
       return ProtoSchedulingStrategy::SCHEDULER_TYPE_ASAP;
-    case SchedulingStrategy::MIN_CUT:
-      return ProtoSchedulingStrategy::SCHEDULER_TYPE_MIN_CUT;
     case SchedulingStrategy::SDC:
       return ProtoSchedulingStrategy::SCHEDULER_TYPE_SDC;
     case SchedulingStrategy::RANDOM:
@@ -60,8 +58,6 @@ SchedulingStrategy FromProtoSchedulingStrategy(
   switch (strategy) {
     case ProtoSchedulingStrategy::SCHEDULER_TYPE_ASAP:
       return SchedulingStrategy::ASAP;
-    case ProtoSchedulingStrategy::SCHEDULER_TYPE_MIN_CUT:
-      return SchedulingStrategy::MIN_CUT;
     case ProtoSchedulingStrategy::SCHEDULER_TYPE_SDC:
     case ProtoSchedulingStrategy::SCHEDULER_TYPE_UNSPECIFIED:
       return SchedulingStrategy::SDC;
@@ -81,8 +77,6 @@ bool AbslParseFlag(std::string_view text, SchedulingStrategy* strategy,
   std::string str_text = absl::AsciiStrToLower(text);
   if (str_text == "asap") {
     *strategy = SchedulingStrategy::ASAP;
-  } else if (str_text == "min_cut") {
-    *strategy = SchedulingStrategy::MIN_CUT;
   } else if (str_text == "sdc") {
     *strategy = SchedulingStrategy::SDC;
   } else if (str_text == "random") {
@@ -98,8 +92,6 @@ std::string AbslUnparseFlag(const SchedulingStrategy& strategy) {
   switch (strategy) {
     case SchedulingStrategy::ASAP:
       return "asap";
-    case SchedulingStrategy::MIN_CUT:
-      return "min_cut";
     case SchedulingStrategy::SDC:
       return "sdc";
     case SchedulingStrategy::RANDOM:

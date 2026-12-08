@@ -136,49 +136,6 @@ cc_test(
 )
 
 cc_library(
-    name = "min_cut_scheduler",
-    srcs = ["min_cut_scheduler.cc"],
-    hdrs = ["min_cut_scheduler.h"],
-    deps = [
-        ":asap_scheduler",
-        ":function_partition",
-        ":schedule_bounds",
-        ":schedule_graph",
-        ":schedule_util",
-        ":scheduling_options",
-        "//xls/common/logging:log_lines",
-        "//xls/common/status:ret_check",
-        "//xls/common/status:status_macros",
-        "//xls/estimators/delay_model:delay_estimator",
-        "//xls/ir",
-        "@abseil-cpp//absl/container:flat_hash_map",
-        "@abseil-cpp//absl/log",
-        "@abseil-cpp//absl/status",
-        "@abseil-cpp//absl/status:statusor",
-        "@abseil-cpp//absl/strings",
-        "@abseil-cpp//absl/strings:str_format",
-        "@abseil-cpp//absl/types:span",
-    ],
-)
-
-cc_test(
-    name = "min_cut_scheduler_test",
-    srcs = ["min_cut_scheduler_test.cc"],
-    deps = [
-        ":min_cut_scheduler",
-        ":schedule_graph",
-        ":scheduling_options",
-        "//xls/common:xls_gunit_main",
-        "//xls/common/status:matchers",
-        "//xls/ir:bits",
-        "//xls/ir:function_builder",
-        "//xls/ir:ir_test_base",
-        "//xls/ir:value",
-        "@googletest//:gtest",
-    ],
-)
-
-cc_library(
     name = "sdc_scheduler",
     srcs = ["sdc_scheduler.cc"],
     hdrs = ["sdc_scheduler.h"],
@@ -338,7 +295,6 @@ cc_library(
     hdrs = ["run_pipeline_schedule.h"],
     deps = [
         ":asap_scheduler",
-        ":min_cut_scheduler",
         ":minimum_clock_period",
         ":pipeline_schedule",
         ":random_scheduler",
@@ -478,30 +434,6 @@ cc_test(
     ],
 )
 
-cc_test(
-    name = "function_partition_test",
-    srcs = ["function_partition_test.cc"],
-    # 2020-01-08: //xls/scheduling/function_partition_test \
-    #               --gtest_list_tests
-    # shows 5
-    shard_count = 5,
-    deps = [
-        ":function_partition",
-        "//xls/common:xls_gunit_main",
-        "//xls/common/status:matchers",
-        "//xls/examples:sample_packages",
-        "//xls/ir",
-        "//xls/ir:bits",
-        "//xls/ir:function_builder",
-        "//xls/ir:ir_test_base",
-        "@abseil-cpp//absl/container:flat_hash_set",
-        "@abseil-cpp//absl/status:statusor",
-        "@abseil-cpp//absl/strings:str_format",
-        "@abseil-cpp//absl/types:span",
-        "@googletest//:gtest",
-    ],
-)
-
 cc_library(
     name = "schedule_bounds",
     srcs = ["schedule_bounds.cc"],
@@ -529,23 +461,6 @@ cc_library(
         "@abseil-cpp//absl/strings:str_format",
         "@abseil-cpp//absl/types:span",
         "@cppitertools",
-    ],
-)
-
-cc_library(
-    name = "function_partition",
-    srcs = ["function_partition.cc"],
-    hdrs = ["function_partition.h"],
-    deps = [
-        "//xls/ir",
-        "@abseil-cpp//absl/algorithm:container",
-        "@abseil-cpp//absl/container:flat_hash_map",
-        "@abseil-cpp//absl/container:flat_hash_set",
-        "@abseil-cpp//absl/log",
-        "@abseil-cpp//absl/log:check",
-        "@abseil-cpp//absl/log:vlog_is_on",
-        "@abseil-cpp//absl/types:span",
-        "@or-tools//ortools/graph:max_flow",
     ],
 )
 

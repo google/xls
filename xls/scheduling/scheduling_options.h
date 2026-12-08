@@ -53,10 +53,6 @@ enum class SchedulingStrategy : int8_t {
   // timing constraints.
   ASAP,
 
-  // Approximately minimize the number of pipeline registers when scheduling
-  // using a min-cut based algorithm.
-  MIN_CUT,
-
   // Exactly minimize the number of pipeline registers when scheduling by
   // solving a system of difference constraints.
   SDC,

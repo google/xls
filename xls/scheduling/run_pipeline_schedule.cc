@@ -62,7 +62,6 @@
 #include "xls/ir/proc_elaboration.h"
 #include "xls/ir/topo_sort.h"
 #include "xls/scheduling/asap_scheduler.h"
-#include "xls/scheduling/min_cut_scheduler.h"
 #include "xls/scheduling/minimum_clock_period.h"
 #include "xls/scheduling/pipeline_schedule.h"
 #include "xls/scheduling/random_scheduler.h"
@@ -549,12 +548,6 @@ absl::StatusOr<PipelineSchedule> RunPipelineScheduleInternal(
     switch (strategy) {
       case SchedulingStrategy::ASAP: {
         s = std::make_unique<ASAPScheduler>(
-            graph, io_delay_added, options.arc_worst_case_throughput(),
-            options.default_arc_worst_case_throughput());
-        break;
-      }
-      case SchedulingStrategy::MIN_CUT: {
-        s = std::make_unique<MinCutScheduler>(
             graph, io_delay_added, options.arc_worst_case_throughput(),
             options.default_arc_worst_case_throughput());
         break;

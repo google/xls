@@ -149,9 +149,6 @@ class PipelineScheduleTestBase
   bool is_random() const {
     return GetParam().primary == SchedulingStrategy::RANDOM;
   }
-  bool is_min_cut() const {
-    return GetParam().primary == SchedulingStrategy::MIN_CUT;
-  }
 };
 
 // ASAP, SDC, and Random primary, ASAP and SDC bounds in all combos
@@ -2534,9 +2531,6 @@ INSTANTIATE_TEST_SUITE_P(
         Strategies{SchedulingStrategy::ASAP, SchedulingStrategy::SDC},
         Strategies{SchedulingStrategy::SDC, SchedulingStrategy::ASAP},
         Strategies{SchedulingStrategy::SDC, SchedulingStrategy::SDC},
-        // TODO(allight): Min cut doesn't respect all constraints yet.
-        // Strategies{SchedulingStrategy::MIN_CUT, SchedulingStrategy::ASAP},
-        // Strategies{SchedulingStrategy::MIN_CUT, SchedulingStrategy::SDC},
         Strategies{SchedulingStrategy::RANDOM, SchedulingStrategy::ASAP},
         Strategies{SchedulingStrategy::RANDOM, SchedulingStrategy::SDC}),
     testing::PrintToStringParamName());

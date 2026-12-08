@@ -43,9 +43,8 @@ enum ProtoSchedulingStrategy {
   // iteration speed is paramount. It should not be used to create the final
   // schedule for a design.
   SCHEDULER_TYPE_ASAP = 2;
-  // An alternative scheduler which approximates the minimum number of registers
-  // using a min-cut based algorithm.
-  SCHEDULER_TYPE_MIN_CUT = 3;
+  reserved 3;
+  reserved "SCHEDULER_TYPE_MIN_CUT";
   // A scheduler which randomly schedules nodes. For internal testing only.
   SCHEDULER_TYPE_RANDOM = 4;
 }
