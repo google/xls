@@ -14,6 +14,21 @@ register_toolchains(
     dev_dependency = True,
 )
 
+# Needed for compilation of yosys and iverilog on macOS.
+# Preserve LLVM's default macOS frameworks and include gnulib's M4 dependencies.
+# CoreServices re-exports CFNetwork, so both are needed for linking.
+osx = use_extension("@llvm//extensions:osx.bzl", "osx")
+osx.frameworks(names = [
+    "CoreFoundation",
+    "Foundation",
+    "Kernel",
+    "OSLog",
+    "Security",
+    "SystemConfiguration",
+    "CoreServices",
+    "CFNetwork",
+])
+
 # Python toolchain
 bazel_dep(name = "rules_python", version = "2.3.2")
 
@@ -187,20 +202,31 @@ bazel_dep(name = "swig", version = "4.3.0.bcr.2")
 bazel_dep(name = "iverilog", version = "13.0.bcr.1")
 
 # The Icarus VHDL target requires <iterator> for std::inserter with XLS's toolchain.
+# Fix macOS executable-path lookup and preserve dynamically loaded plugin APIs
+# under -c opt.
 single_version_override(
     module_name = "iverilog",
     patch_strip = 1,
-    patches = ["//dependency_support/iverilog:include_iterator.patch"],
+    patches = [
+        "//dependency_support/iverilog:include_iterator.patch",
+        "//dependency_support/iverilog:include_dyld.patch",
+        "//dependency_support/iverilog:macos_plugin_exports.patch",
+    ],
 )
 
 # Match the registry version already required by OpenROAD.
 bazel_dep(name = "yosys", version = "0.68.bcr.3")
 
 # Provide init.tcl and related scripts to sandboxed Tcl synthesis actions.
+# MiniSat assumes _DEFAULT_SOURCE implies reallocarray, which macOS lacks.
+# Keep its existing realloc fallback on Apple platforms.
 single_version_override(
     module_name = "yosys",
     patch_strip = 1,
-    patches = ["//dependency_support/yosys:tcl_runfiles.patch"],
+    patches = [
+        "//dependency_support/yosys:tcl_runfiles.patch",
+        "//dependency_support/yosys:macos_realloc.patch",
+    ],
 )
 
 bazel_dep(name = "rules_hdl", version = "0.0.0")
