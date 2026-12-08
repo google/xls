@@ -171,11 +171,8 @@ InstantiateBlocksInContainer(Block* container, const CodegenOptions& options) {
   for (Block* block : blocks_to_instantiate) {
     std::string inst_name =
         absl::StrCat(block->name(), "_inst", instantiations.size());
-    XLS_ASSIGN_OR_RETURN(
-        ::xls::Instantiation * instantiation,
-        container->AddInstantiation(
-            inst_name,
-            std::make_unique<xls::BlockInstantiation>(inst_name, block)));
+    XLS_ASSIGN_OR_RETURN(::xls::Instantiation * instantiation,
+                         container->AddBlockInstantiation(inst_name, block));
     instantiations.insert({block, instantiation});
     // Pass down reset.
     if (std::optional<Node*> block_reset = block->GetResetPort()) {

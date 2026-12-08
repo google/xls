@@ -988,6 +988,15 @@ absl::StatusOr<DelayLineInstantiation*> Block::AddDelayLineInstantiation(
   return absl::down_cast<DelayLineInstantiation*>(instantiation.value());
 }
 
+absl::StatusOr<ExternInstantiation*> Block::AddExternInstantiation(
+    std::string_view name, Function* function) {
+  XLS_ASSIGN_OR_RETURN(
+      Instantiation * instantiation,
+      AddInstantiation(name,
+                       std::make_unique<ExternInstantiation>(name, function)));
+  return absl::down_cast<ExternInstantiation*>(instantiation);
+}
+
 absl::StatusOr<Instantiation*> Block::AddInstantiation(
     std::string_view name, std::unique_ptr<Instantiation> instantiation) {
   if (instantiations_.contains(name)) {
@@ -1262,11 +1271,9 @@ absl::StatusOr<Block*> Block::Clone(
     } else if (inst->kind() == InstantiationKind::kExtern) {
       XLS_ASSIGN_OR_RETURN(ExternInstantiation * extern_inst,
                            inst->AsExternInstantiation());
-      XLS_ASSIGN_OR_RETURN(
-          instantiation_map[inst],
-          cloned_block->AddInstantiation(
-              inst->name(), std::make_unique<ExternInstantiation>(
-                                inst->name(), extern_inst->function())));
+      XLS_ASSIGN_OR_RETURN(instantiation_map[inst],
+                           cloned_block->AddExternInstantiation(
+                               inst->name(), extern_inst->function()));
     } else if (inst->kind() == InstantiationKind::kFifo) {
       XLS_ASSIGN_OR_RETURN(FifoInstantiation * fifo_inst,
                            inst->AsFifoInstantiation());

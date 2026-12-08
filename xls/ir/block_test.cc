@@ -700,9 +700,7 @@ TEST_F(BlockTest, BlockInstantiation) {
           "my_fifo", FifoConfig(4, false, false, false), u32));
   XLS_ASSERT_OK_AND_ASSIGN(
       Instantiation * extern_inst,
-      bb.block()->AddInstantiation("extern_func_inst",
-                                   std::make_unique<ExternInstantiation>(
-                                       "extern_func_inst", extern_func)));
+      bb.block()->AddExternInstantiation("extern_func_inst", extern_func));
   BValue in0 = bb.InputPort("in0", u32);
   BValue in1 = bb.InputPort("in1", u32);
   BValue inst_in0 = bb.InstantiationInput(instantiation, "a", in0);

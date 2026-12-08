@@ -175,9 +175,7 @@ absl::StatusOr<bool> FfiInstantiationPass::RunInternal(
       const std::string inst_name = SanitizeVerilogIdentifier(
           absl::StrCat(fun->name(), "_", invocation->GetName(), "_inst"));
       XLS_ASSIGN_OR_RETURN(xls::Instantiation * instantiation,
-                           block->AddInstantiation(
-                               inst_name, std::make_unique<ExternInstantiation>(
-                                              inst_name, fun)));
+                           block->AddExternInstantiation(inst_name, fun));
 
       XLS_ASSIGN_OR_RETURN(
           NameSet return_names,

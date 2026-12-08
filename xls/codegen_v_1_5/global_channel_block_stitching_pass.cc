@@ -81,11 +81,8 @@ absl::Status InstantiateBlocksInContainer(
   for (int64_t i = 0; i < blocks_to_instantiate.size(); i++) {
     Block* block = blocks_to_instantiate[i];
     std::string inst_name = absl::StrCat(block->name(), "_inst", i);
-    XLS_ASSIGN_OR_RETURN(
-        Instantiation * instantiation,
-        container->AddInstantiation(
-            inst_name,
-            std::make_unique<xls::BlockInstantiation>(inst_name, block)));
+    XLS_ASSIGN_OR_RETURN(Instantiation * instantiation,
+                         container->AddBlockInstantiation(inst_name, block));
     // Pass down reset.
     if (std::optional<Node*> block_reset = block->GetResetPort()) {
       std::optional<InputPort*> container_reset = container->GetResetPort();

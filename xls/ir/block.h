@@ -279,6 +279,8 @@ class Block : public FunctionBase {
       std::string_view name, int64_t latency, Type* data_type,
       std::optional<std::string_view> channel = std::nullopt,
       std::optional<ResetBehavior> reset_behavior = std::nullopt);
+  absl::StatusOr<ExternInstantiation*> AddExternInstantiation(
+      std::string_view name, Function* function);
 
   absl::StatusOr<Instantiation*> AddInstantiation(
       std::string_view name, std::unique_ptr<Instantiation> instantiation);

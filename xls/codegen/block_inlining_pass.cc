@@ -228,10 +228,8 @@ class InlineVisitor : public ElaboratedBlockDfsVisitorWithDefault {
     if (old_inst->kind() == InstantiationKind::kExtern) {
       XLS_ASSIGN_OR_RETURN(ExternInstantiation * ext,
                            old_inst->AsExternInstantiation());
-      XLS_ASSIGN_OR_RETURN(res,
-                           new_block_->AddInstantiation(
-                               new_name, std::make_unique<ExternInstantiation>(
-                                             new_name, ext->function())));
+      XLS_ASSIGN_OR_RETURN(
+          res, new_block_->AddExternInstantiation(new_name, ext->function()));
     } else {
       XLS_ASSIGN_OR_RETURN(FifoInstantiation * fifo,
                            old_inst->AsFifoInstantiation());

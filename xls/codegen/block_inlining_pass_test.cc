@@ -291,10 +291,9 @@ TEST_F(BlockInliningPassTest, InlineBlocksWithExtern) {
   XLS_ASSERT_OK_AND_ASSIGN(Function * foobar_impl, fb.Build());
 
   BlockBuilder bb_leaf("leaf", p.get());
-  XLS_ASSERT_OK_AND_ASSIGN(Instantiation * extern_inst,
-                           bb_leaf.block()->AddInstantiation(
-                               "foobar", std::make_unique<ExternInstantiation>(
-                                             "foobar", foobar_impl)));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Instantiation * extern_inst,
+      bb_leaf.block()->AddExternInstantiation("foobar", foobar_impl));
   bb_leaf.InstantiationInput(extern_inst, "foobar.0",
                              bb_leaf.InputPort("y", p->GetBitsType(32)));
   bb_leaf.OutputPort(

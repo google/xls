@@ -318,9 +318,7 @@ TEST_F(BlockJitTest, ExternInstantiationIsAnError) {
   XLS_ASSERT_OK_AND_ASSIGN(Function * extern_fn, fb.Build());
   BlockBuilder bb(TestName(), p.get());
   XLS_ASSERT_OK_AND_ASSIGN(
-      auto inst,
-      bb.block()->AddInstantiation(
-          "ffi", std::make_unique<ExternInstantiation>("ffi", extern_fn)));
+      auto inst, bb.block()->AddExternInstantiation("ffi", extern_fn));
   bb.InstantiationInput(inst, "extern_target.0",
                         bb.InputPort("arg", p->GetBitsType(32)));
   bb.OutputPort("res", bb.InstantiationOutput(inst, "return"));
