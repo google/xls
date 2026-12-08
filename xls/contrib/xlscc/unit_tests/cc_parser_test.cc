@@ -30,6 +30,7 @@
 #include "clang/include/clang/AST/Decl.h"
 #include "clang/include/clang/AST/Expr.h"
 #include "clang/include/clang/AST/Stmt.h"
+#include "clang/include/clang/AST/StmtCXX.h"
 #include "clang/include/clang/Basic/LLVM.h"
 #include "llvm/include/llvm/Support/Casting.h"
 #include "xls/common/status/matchers.h"
@@ -1446,6 +1447,112 @@ TEST_F(CCParserTest, PragmasInNestedTemplateHeadsAreAnError) {
 
   EXPECT_THAT(ScanTempFileWithContent(cpp_src, {}, &parser),
               absl_testing::StatusIs(absl::StatusCode::kFailedPrecondition));
+}
+
+TEST_F(CCParserTest, PragmaUnrollOnRangeBasedForLoop) {
+  {
+    xlscc::CCParser parser;
+    const std::string cpp_src = R"(
+      #pragma hls_top
+      int foo(const int (&arr)[4]) {
+        int sum = 0;
+        #pragma hls_unroll yes
+        for (int x : arr) {
+          sum += x;
+        }
+        return sum;
+      }
+    )";
+
+    XLS_ASSERT_OK(ScanTempFileWithContent(cpp_src, {}, &parser));
+    XLS_ASSERT_OK_AND_ASSIGN(const clang::FunctionDecl* top_ptr,
+                             parser.GetTopFunction());
+    ASSERT_NE(top_ptr, nullptr);
+
+    const clang::AttributedStmt* attributed =
+        GetAttributedStmtInFunction<clang::CXXForRangeStmt>(top_ptr);
+    ASSERT_NE(attributed, nullptr);
+    ExpectAnnotateWithoutArgs(attributed->getAttrs(), "hls_unroll");
+  }
+  {
+    xlscc::CCParser parser;
+    const std::string cpp_src = R"(
+      #pragma hls_top
+      int foo(const int (&arr)[4]) {
+        int sum = 0;
+        #pragma hls_unroll 2
+        for (int x : arr) {
+          sum += x;
+        }
+        return sum;
+      }
+    )";
+
+    XLS_ASSERT_OK(ScanTempFileWithContent(cpp_src, {}, &parser));
+    XLS_ASSERT_OK_AND_ASSIGN(const clang::FunctionDecl* top_ptr,
+                             parser.GetTopFunction());
+    ASSERT_NE(top_ptr, nullptr);
+
+    const clang::AttributedStmt* attributed =
+        GetAttributedStmtInFunction<clang::CXXForRangeStmt>(top_ptr);
+    ASSERT_NE(attributed, nullptr);
+    ExpectAnnotateWithIntegerArg(attributed->getAttrs(), "hls_unroll",
+                                 /*arg_expected=*/2);
+  }
+}
+
+TEST_F(CCParserTest, PragmaPipelineInitIntervalOnRangeBasedForLoop) {
+  xlscc::CCParser parser;
+
+  const std::string cpp_src = R"(
+    #pragma hls_top
+    int foo(const int (&arr)[4]) {
+      int sum = 0;
+      #pragma hls_pipeline_init_interval 3
+      for (int x : arr) {
+        sum += x;
+      }
+      return sum;
+    }
+  )";
+
+  XLS_ASSERT_OK(ScanTempFileWithContent(cpp_src, {}, &parser));
+  XLS_ASSERT_OK_AND_ASSIGN(const clang::FunctionDecl* top_ptr,
+                           parser.GetTopFunction());
+  ASSERT_NE(top_ptr, nullptr);
+
+  const clang::AttributedStmt* attributed =
+      GetAttributedStmtInFunction<clang::CXXForRangeStmt>(top_ptr);
+  ASSERT_NE(attributed, nullptr);
+  ExpectAnnotateWithIntegerArg(attributed->getAttrs(),
+                               "hls_pipeline_init_interval",
+                               /*arg_expected=*/3);
+}
+
+TEST_F(CCParserTest, AsapAttrOnRangeBasedForLoop) {
+  xlscc::CCParser parser;
+
+  const std::string cpp_src = R"(
+    #pragma hls_top
+    int foo(const int (&arr)[4]) {
+      int sum = 0;
+      [[xlscc::asap]]
+      for (int x : arr) {
+        sum += x;
+      }
+      return sum;
+    }
+  )";
+
+  XLS_ASSERT_OK(ScanTempFileWithContent(cpp_src, {}, &parser));
+  XLS_ASSERT_OK_AND_ASSIGN(const clang::FunctionDecl* top_ptr,
+                           parser.GetTopFunction());
+  ASSERT_NE(top_ptr, nullptr);
+
+  const clang::AttributedStmt* attributed =
+      GetAttributedStmtInFunction<clang::CXXForRangeStmt>(top_ptr);
+  ASSERT_NE(attributed, nullptr);
+  ExpectAnnotateWithoutArgs(attributed->getAttrs(), "xlscc_asap");
 }
 
 }  // namespace
