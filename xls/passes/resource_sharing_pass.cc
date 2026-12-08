@@ -743,7 +743,7 @@ absl::StatusOr<NaryFoldEstimate> SelectSubsetOfFolds(
     const AreaEstimator& area_estimator,
     const CriticalPathDelayAnalysis& critical_path_delay,
     VisibilityEstimator* visibility_estimator, double min_area,
-    int64_t max_delay_spread, uint64_t max_delay_increase,
+    double max_delay_spread, uint64_t max_delay_increase,
     const ResourceSharingPass::Config& config) {
   std::vector<BinaryFoldingAction*> subset_of_folds;
   subset_of_folds.reserve(possible_folds.size());
@@ -853,110 +853,21 @@ absl::StatusOr<NaryFoldEstimate> SelectSubsetOfFolds(
                           .delay_increase = total_delay_increase};
 }
 
-// Return the list of legal n-ary folding actions that target a given node
-absl::StatusOr<std::vector<std::unique_ptr<NaryFoldingAction>>>
-ListOfAllFoldingActionsWithDestination(
-    Node* n, FoldingGraph* folding_graph,
-    const absl::btree_set<ResourceSharingPass::MutuallyExclPair>&
-        mutual_exclusivity,
-    const ResourceSharingPass::VisibilityAnalyses& visibility,
-    const AreaEstimator& area_estimator,
-    const CriticalPathDelayAnalysis& critical_path_delay,
-    const NodeEquivalenceMapper& eq_mapper,
-    const ResourceSharingPass::Config& config,
-    VisibilityEstimator* visibility_estimator) {
-  std::vector<std::unique_ptr<NaryFoldingAction>>
-      potential_folding_actions_to_perform;
-
-  // Fetch the in degree of @n
-  uint64_t n_in_degree = folding_graph->GetInDegree(n);
-  if (n_in_degree == 0) {
-    return potential_folding_actions_to_perform;
-  }
-  VLOG(4) << "";
-  VLOG(3) << "    [In-degree=" << n_in_degree << "] " << n->ToString();
-
-  // Get all edges that end to @n
-  std::vector<BinaryFoldingAction*> edges_to_n = folding_graph->GetEdgesTo(n);
-  XLS_RET_CHECK_GT(edges_to_n.size(), 0);
-  XLS_RET_CHECK_EQ(edges_to_n.size(), n_in_degree);
-
-  // Remove folding actions that are from a node that is not mutually
-  // exclusive with all the others.
-  // To this end, we give priority to folding actions that save
-  // higher bit-width operations.
-  //
-  // Step 0: Sort the folding actions based on the bit-width of the source
-  absl::c_sort(edges_to_n, GreaterBitwidthComparator);
-
-  // Step 1: Remove folding actions that are from a node that is not mutually
-  // exclusive with all the others.
-  //
-  // The implemented solution is better than an alternative approach of
-  // computing the largest clique among the source nodes of the edges within
-  // @edges_to_n. This is because of the following two observations:
-  // - we often don't want the largest clique; this is because nodes have
-  // different bit-widths and we prefer to fold a single large "add" rather than
-  // multiple much smaller "add" nodes.
-  // - there are multiple cliques with the largest size
-  // In other words, the solution below works better because it prefers
-  // solutions with (potentially) fewer sources, but higher bit-widths. This is
-  // obtaining by iterating over @edges_to_n that has been sorted in descending
-  // order based on the bit-width of the sources of the binary folding actions.
-  std::vector<BinaryFoldingAction*> subset_of_edges_to_n;
-  subset_of_edges_to_n.reserve(edges_to_n.size());
-  VLOG(4) << "      Excluding the sources that would make an illegal n-ary "
-             "folding";
-  for (BinaryFoldingAction* a : edges_to_n) {
-    auto can_fold_together = [&](BinaryFoldingAction* b) {
-      return CanFoldTogether(mutual_exclusivity, *a, *b);
-    };
-    // Check if @a_source is mutually-exclusive with all other nodes already
-    // confirmed (i.e., the sources of @subset_of_edges_to_n)
-    if (!absl::c_all_of(subset_of_edges_to_n, can_fold_together)) {
-      continue;
-    }
-
-    // Confirm equivalence mapping can handle the sources simultaneously.
-    XLS_ASSIGN_OR_RETURN(std::optional<NodeToMappings> mappings,
-                         ResourceSharingPass::CompatibleNaryMappings(
-                             subset_of_edges_to_n, a, eq_mapper));
-
-    // Consider the current folding action only if its source is mutually
-    // exclusive with the other sources
-    if (mappings.has_value()) {
-      subset_of_edges_to_n.push_back(a);
-    }
-  }
-  XLS_RET_CHECK_GT(subset_of_edges_to_n.size(), 0);
-
-  // Estimate the area saved by the n-ary folding action.
-  XLS_ASSIGN_OR_RETURN(
-      NaryFoldEstimate estimate,
-      SelectSubsetOfFolds(subset_of_edges_to_n, area_estimator,
-                          critical_path_delay, visibility_estimator,
-                          -std::numeric_limits<double>::infinity(),
-                          std::numeric_limits<int64_t>::max(),
-                          std::numeric_limits<uint64_t>::max(), config));
-
-  // Create mappings for selected foldings. This is guaranteed to be valid
-  // because the full subsets_of_edges_to_n was checked for compatibility.
-  XLS_ASSIGN_OR_RETURN(
-      std::optional<NodeToMappings> mappings,
-      ResourceSharingPass::CompatibleNaryMappings(estimate.folds, eq_mapper));
-  XLS_RET_CHECK(mappings.has_value());
-
-  // Create the hyper-edge by merging all these edges
-  // Notice this is possible because all edges in @edges_to_n are guaranteed
-  // to have @n as destination.
-  XLS_ASSIGN_OR_RETURN(std::unique_ptr<NaryFoldingAction> new_action,
-                       ResourceSharingPass::MakeNaryFoldingAction(
-                           estimate.folds, estimate.area_saved, visibility,
-                           std::move(*mappings), config));
-  potential_folding_actions_to_perform.push_back(std::move(new_action));
-
-  return potential_folding_actions_to_perform;
-}
+// Batching limits for `ListOfFoldingActionsWithDestination`.
+//
+// As the number of nodes folded together increases, it becomes very likely
+// that too much delay is introduced and the folding will be discarded. Also,
+// only one n-ary fold upon a given destination node will be selected in the
+// very end.
+//
+// To bound complexity by some factor of O(folds) instead of O(folds^2) in our
+// search for the best n-ary folds, we limit the number of nodes we attempt to
+// fold together and the maximum number of alternative n-ary folds on a
+// destination we consider, leveraging the above two properties.
+struct DestinationFoldingLimits {
+  int64_t max_batches = 10;
+  int64_t max_batch_size = 20;
+};
 
 // Return the list of legal and profitable n-ary folding actions that target a
 // given node
@@ -970,7 +881,8 @@ ListOfFoldingActionsWithDestination(
     const CriticalPathDelayAnalysis& critical_path_delay,
     const NodeEquivalenceMapper& eq_mapper,
     const ResourceSharingPass::Config& config,
-    VisibilityEstimator* visibility_estimator) {
+    VisibilityEstimator* visibility_estimator,
+    DestinationFoldingLimits limits = {}) {
   std::vector<std::unique_ptr<NaryFoldingAction>>
       potential_folding_actions_to_perform;
 
@@ -995,17 +907,6 @@ ListOfFoldingActionsWithDestination(
   // Step 0: Sort the folding actions based on the bit-width of the source
   absl::c_sort(edges_to_n, GreaterBitwidthComparator);
 
-  // As the number of nodes folded together increases, it becomes very likely
-  // that too much delay is introduced and the folding will be discarded. Also,
-  // only one n-ary fold upon a given destination node will be selected in the
-  // very end.
-  //
-  // To bound complexity by some factor of O(folds) instead of O(folds^2) in our
-  // search for the best n-ary folds, we limit the number of nodes we attempt to
-  // fold together and the maximum number of alternative n-ary folds on a
-  // destination we consider, leveraging the above two properties.
-  constexpr int64_t max_batches = 10;
-  constexpr int64_t max_batch_size = 20;
   // holds onto possible alternative sets of nodes, where for each set, each
   // instruction in the set is mutually exclusive with all other members. as
   // well as with the destination @n of that potential n-ary fold.
@@ -1013,7 +914,7 @@ ListOfFoldingActionsWithDestination(
   for (auto fold : edges_to_n) {
     bool found_batch = false;
     for (auto& batch : subsets_of_edges_to_n) {
-      if (batch.size() >= max_batch_size) {
+      if (static_cast<int64_t>(batch.size()) >= limits.max_batch_size) {
         continue;
       }
       bool all_can_fold = true;
@@ -1037,7 +938,8 @@ ListOfFoldingActionsWithDestination(
       }
     }
     if (!found_batch) {
-      if (subsets_of_edges_to_n.size() >= max_batches) {
+      if (static_cast<int64_t>(subsets_of_edges_to_n.size()) >=
+          limits.max_batches) {
         break;
       }
       subsets_of_edges_to_n.push_back({fold});
@@ -1851,15 +1753,30 @@ SelectAllFoldingActions(
   VLOG(3) << "  Generate a list of possible n-ary folding actions to perform";
   std::vector<std::unique_ptr<NaryFoldingAction>>
       potential_folding_actions_to_perform;
+  const ResourceSharingPass::Config unlimited_delay_area_config{
+      .min_area_savings = -std::numeric_limits<double>::infinity(),
+      .max_delay_spread_squared = std::numeric_limits<double>::infinity(),
+      .max_delay_increase = config.max_delay_increase,
+      .max_delay_increase_per_fold = std::numeric_limits<uint64_t>::max(),
+      .max_edges_to_handle = config.max_edges_to_handle,
+      .max_complexity_for_edge_in_general_visibility_analysis =
+          config.max_complexity_for_edge_in_general_visibility_analysis,
+      .max_complexity_for_bdd_engine = config.max_complexity_for_bdd_engine,
+  };
+  const DestinationFoldingLimits unlimited_batches{
+      .max_batches = std::numeric_limits<int64_t>::max(),
+      .max_batch_size = std::numeric_limits<int64_t>::max(),
+  };
   for (Node* n : nodes) {
-    // Generate the list of profitable n-ary folding actions that have @n as
+    // Generate the list of legal n-ary folding actions that have @n as
     // destination.
     XLS_ASSIGN_OR_RETURN(
         std::vector<std::unique_ptr<NaryFoldingAction>>
             foldings_with_n_as_destination,
-        ListOfAllFoldingActionsWithDestination(
+        ListOfFoldingActionsWithDestination(
             n, folding_graph, mutual_exclusivity, visibility, area_estimator,
-            critical_path_delay, eq_mapper, config, visibility_estimator));
+            critical_path_delay, eq_mapper, unlimited_delay_area_config,
+            visibility_estimator, unlimited_batches));
 
     // Append such list to the list of all profitable n-ary folding actions.
     for (std::unique_ptr<NaryFoldingAction>& folding :

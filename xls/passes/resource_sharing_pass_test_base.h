@@ -1471,27 +1471,28 @@ TYPED_TEST_P(ResourceSharingPassTestBase,
   BValue i = fb.Param("i", u8);
   BValue X = fb.UMul(i, i, 8, SourceInfo(), "X");
   BValue B = fb.Shll(X, fb.Literal(UBits(1, 8)), SourceInfo(), "B");
-  BValue Y = fb.Shrl(i, i, SourceInfo(), "Y");
+  BValue Y = fb.Xor(i, fb.Literal(UBits(1, 8)), SourceInfo(), "Y");
   BValue D = fb.UMul(Y, i, 8, SourceInfo(), "D");
   BValue Z = fb.Shll(i, fb.Literal(UBits(1, 8)), SourceInfo(), "Z");
-  BValue F = fb.Shrl(Z, i, SourceInfo(), "F");
+  BValue F = fb.Xor(Z, i, SourceInfo(), "F");
 
-  // Exclusivity for multiplies X and D
-  // Exclusivity among sets of shifts (B, Y, Z) and (B, Y, F)
+  // Exclusivity for multiplies (X, D), xors (Y, F), and shifts (B, Z).
   BValue cond = fb.Param("cond", p->GetBitsType(2));
   BValue sel1 = fb.Select(cond, {X, Y, Z, fb.Literal(UBits(0, 8))});
   BValue sel2 = fb.Select(cond, {B, D, F, fb.Literal(UBits(0, 8))});
   BValue result = fb.Tuple({sel1, sel2});
   XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(result));
 
-  // Initially, there are 2 multipliers and 4 shifters.
-  // The multipliers and 3 of the 4 shifters should be folded.
+  // Initially, there are 2 multiplies, 2 xors, and 2 shifters.
+  // Two of the three pairs can fold; the third must be rejected to avoid
+  // creating an indirect cycle across the three chains.
   EXPECT_EQ(NumberOfMultiplications(f), 2);
-  EXPECT_EQ(NumberOfShifts(f), 4);
+  EXPECT_EQ(NumberOfNodes(f, {Op::kXor}), 2);
+  EXPECT_EQ(NumberOfShifts(f), 2);
   ScopedVerifyEquivalence check_equivalent(f, absl::Seconds(10));
   EXPECT_THAT(this->Run(f), IsOkAndHolds(true));
   EXPECT_EQ(NumberOfMultiplications(f), 1);
-  EXPECT_EQ(NumberOfShifts(f), 2);
+  EXPECT_EQ(NumberOfNodes(f, {Op::kXor}) + NumberOfShifts(f), 3);
 }
 
 // Wraps mutual exclusion analysis and binary folding creation

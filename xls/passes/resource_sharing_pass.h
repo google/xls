@@ -612,7 +612,7 @@ absl::StatusOr<NaryFoldEstimate> SelectSubsetOfFolds(
     const AreaEstimator& area_estimator,
     const CriticalPathDelayAnalysis& critical_path_delay,
     VisibilityEstimator* visibility_estimator, double min_area,
-    int64_t max_delay_spread, uint64_t max_delay_increase,
+    double max_delay_spread, uint64_t max_delay_increase,
     const ResourceSharingPass::Config& config);
 
 // Estimates the area of a negation operation for a node, typically used when

@@ -1046,6 +1046,120 @@ LegalizeFolds(absl::Span<const NaryFoldSpec> specs,
       ResourceSharingPass::kDefaultConfig);
 }
 
+// Scales `UMul` area quadratically so a 4-way decomposition has identical
+// multiplier area to its parent while exposing the adder-tree overhead.
+class UMulWeightedMockAreaEstimator : public AreaEstimator {
+ public:
+  UMulWeightedMockAreaEstimator() : AreaEstimator("umul_weighted_mock") {}
+
+  absl::StatusOr<double> GetOperationAreaInSquareMicrons(
+      Node* node) const override {
+    if (node->OpIn({Op::kParam, Op::kLiteral, Op::kBitSlice, Op::kConcat,
+                    Op::kZeroExt})) {
+      return 0.0;
+    }
+    int64_t width = node->GetType()->GetFlatBitCount();
+    if (node->op() == Op::kUMul) {
+      return static_cast<double>(width * width);
+    }
+    return static_cast<double>(width);
+  }
+
+  absl::StatusOr<double> GetOneBitRegisterAreaInSquareMicrons() const override {
+    return 1.0;
+  }
+};
+
+// Builds a `FoldingGraph` from `{from, to}` pairs and runs
+// `SelectFoldingActionsForGraph` using `area_estimator`.
+absl::StatusOr<std::vector<std::unique_ptr<NaryFoldingAction>>>
+SelectGraphFolds(
+    FunctionBase* f,
+    absl::Span<const std::pair<NodeVisibility, NodeVisibility>> edges,
+    const absl::btree_set<ResourceSharingPass::MutuallyExclPair>&
+        mutual_exclusivity,
+    const ResourceSharingPass::VisibilityAnalyses& visibility,
+    const AreaEstimator& area_estimator,
+    const ResourceSharingPass& pass = ResourceSharingPass()) {
+  std::vector<std::unique_ptr<BinaryFoldingAction>> folds;
+  folds.reserve(edges.size());
+  for (const auto& [from, to] : edges) {
+    XLS_ASSIGN_OR_RETURN(folds.emplace_back(), MakeBinaryFold(from, to));
+  }
+  FoldingGraph graph(f, std::move(folds));
+
+  XLS_ASSIGN_OR_RETURN(const DelayEstimator* delay_estimator,
+                       GetDelayEstimator("unit"));
+  OptimizationPassOptions opts;
+  opts.enable_resource_sharing = true;
+  opts.area_estimator = &area_estimator;
+  opts.delay_estimator = delay_estimator;
+  OptimizationContext context;
+  return pass.SelectFoldingActionsForGraph(
+      f, &graph, mutual_exclusivity, visibility, GetNodeEquivalenceMapper(),
+      opts, context);
+}
+
+TEST_F(ResourceSharingPassTest,
+       SelectAllFoldingActionsBatchesAndRanksCompetingCandidates) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  Type* u8 = p->GetBitsType(8);
+  BValue cond = fb.Param("cond", p->GetBitsType(2));
+  BValue x = fb.Param("x", u8);
+  BValue y = fb.Param("y", u8);
+  BValue a = fb.Param("a", u8);
+  BValue b = fb.Param("b", u8);
+
+  // `s0` has lowest ID and conflicts with `s1` and `s2`. This creates competing
+  // batches `{s0}` and `{s1, s2}` targeting `dst`.
+  BValue s0 = fb.UMul(x, y, /*result_width=*/16, SourceInfo(), "s0");
+  BValue s1 = fb.UMul(a, b, /*result_width=*/16, SourceInfo(), "s1");
+  BValue s2 = fb.UMul(a, b, /*result_width=*/16, SourceInfo(), "s2");
+  BValue dst = fb.UMul(x, y, /*result_width=*/16, SourceInfo(), "dst");
+  BValue arm1 = fb.Add(s0, s1);
+  BValue arm2 = fb.Add(s0, s2);
+  BValue sel = fb.Select(cond, {dst, arm1, arm2, fb.Literal(UBits(0, 16))});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(sel));
+  XLS_ASSERT_OK_AND_ASSIGN(ResourceSharingPass::VisibilityAnalyses visibility,
+                           ResourceSharingPass::VisibilityAnalyses::Create(
+                               f, ResourceSharingPass::kDefaultConfig));
+
+  auto vis = [&](Node* node, VisibilityEdges edges) {
+    return NodeVisibility{
+        .node = node, .edges = std::move(edges), .sinks = {sel.node()}};
+  };
+  NodeVisibility s0_vis =
+      vis(s0.node(), {{arm1.node(), sel.node()}, {arm2.node(), sel.node()}});
+  NodeVisibility s1_vis = vis(s1.node(), {{arm1.node(), sel.node()}});
+  NodeVisibility s2_vis = vis(s2.node(), {{arm2.node(), sel.node()}});
+  NodeVisibility dst_vis = vis(dst.node(), {{dst.node(), sel.node()}});
+  absl::btree_set<ResourceSharingPass::MutuallyExclPair> mutual_exclusivity = {
+      {s0.node(), dst.node()},
+      {s1.node(), dst.node()},
+      {s2.node(), dst.node()},
+      {s1.node(), s2.node()},
+  };
+  std::vector<std::pair<NodeVisibility, NodeVisibility>> edges = {
+      {s0_vis, dst_vis}, {s1_vis, dst_vis}, {s2_vis, dst_vis}};
+  ResourceSharingPass always_pass(
+      ResourceSharingPass::ProfitabilityGuard::kAlways);
+
+  // Positive savings: batch 1 (`{s1, s2}`) beats greedy batch 0 (`{s0}`).
+  UMulWeightedMockAreaEstimator umul_weighted_area;
+  EXPECT_THAT(SelectGraphFolds(f, edges, mutual_exclusivity, visibility,
+                               umul_weighted_area, always_pass),
+              IsOkAndHolds(FoldsMatch({{{s1_vis, s2_vis}, dst_vis}})));
+
+  // Negative savings: still folds despite negative area estimates, preferring
+  // the smaller area regression `{s0}` over `{s1, s2}`.
+  XLS_ASSERT_OK_AND_ASSIGN(const AreaEstimator* unit_area,
+                           GetAreaEstimator("unit"));
+  EXPECT_THAT(SelectGraphFolds(f, edges, mutual_exclusivity, visibility,
+                               *unit_area, always_pass),
+              IsOkAndHolds(FoldsMatch({{{s0_vis}, dst_vis}})));
+}
+
 // 4-way `select` setup with two large multiplies and three small multiplies:
 //   big_a    = umul(a0: u4, b0: u4) -> u8     // parts `a_parts`, `alt_a_part`
 //   big_b    = umul(a1: u4, b1: u4) -> u8     // parts `b_parts`
