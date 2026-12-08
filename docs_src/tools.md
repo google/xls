@@ -87,7 +87,7 @@ Optional flags:
 
 Example (a whole-module check, for a netlist produced from the same IR):
 
-```
+```sh
 $ bazel run -c opt //xls/tools:lec_main -- \
     --ir_path=$PWD/my_design.opt.ir \
     --netlist_path=$PWD/my_design.netlist.v \
