@@ -4073,12 +4073,12 @@ type MyInt = u34;
 enum MyEnum { A = 0 }
 
 fn main() {
-  const C = foo<u32>(5);
-  const D = foo<u16[3]>([1, 2, 3]);
-  const E = foo((s8:5, s8:6));
-  const F = foo<S>(S { a: 5 });
-  const G = foo<MyInt>(10);
-  const H = foo(MyEnum::A);
+  let C = foo<u32>(5);
+  let D = foo<u16[3]>([1, 2, 3]);
+  let E = foo((s8:5, s8:6));
+  let F = foo<S>(S { a: 5 });
+  let G = foo<MyInt>(10);
+  let H = foo(MyEnum::A);
 }
 )",
                                                 kNoPosOptions));

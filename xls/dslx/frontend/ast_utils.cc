@@ -28,6 +28,7 @@
 #include "absl/base/casts.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
+#include "absl/functional/function_ref.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/status/status.h"
@@ -52,6 +53,71 @@
 
 namespace xls::dslx {
 namespace {
+
+enum class ExprEffect {
+  // The expression can have effects only through its children.
+  kChildrenOnly,
+  // Both the callee and the expressions passed to it can have effects.
+  kInvocation,
+  // Creates a channel, which is useless if both endpoints are discarded.
+  kChannelDecl,
+  // The expression itself can have effects even if its children are pure.
+  kIntrinsic,
+  // A non-expression node, such as a match arm, can still contain expressions.
+  kNotAnExpr,
+};
+
+constexpr ExprEffect ClassifyExprEffect(AstNodeKind kind) {
+  switch (kind) {
+    case AstNodeKind::kChannelDecl:
+      return ExprEffect::kChannelDecl;
+    case AstNodeKind::kFormatMacro:
+    case AstNodeKind::kSpawn:
+      return ExprEffect::kIntrinsic;
+    case AstNodeKind::kInvocation:
+      return ExprEffect::kInvocation;
+
+    // keep-sorted start
+    case AstNodeKind::kAllOnesMacro:
+    case AstNodeKind::kArray:
+    case AstNodeKind::kAttr:
+    case AstNodeKind::kBinop:
+    case AstNodeKind::kCast:
+    case AstNodeKind::kColonRef:
+    case AstNodeKind::kConditional:
+    case AstNodeKind::kConstFor:
+    case AstNodeKind::kFor:
+    case AstNodeKind::kFunctionRef:
+    case AstNodeKind::kIndex:
+    case AstNodeKind::kLambda:
+    case AstNodeKind::kMatch:
+    case AstNodeKind::kNameRef:
+    case AstNodeKind::kNumber:
+    case AstNodeKind::kRange:
+    case AstNodeKind::kSplatStructInstance:
+    case AstNodeKind::kStatementBlock:
+    case AstNodeKind::kString:
+    case AstNodeKind::kStructInstance:
+    case AstNodeKind::kSumInstance:
+    case AstNodeKind::kTupleIndex:
+    case AstNodeKind::kUnop:
+    case AstNodeKind::kVerbatimNode:
+    case AstNodeKind::kXlsTuple:
+    case AstNodeKind::kZeroMacro:
+      // keep-sorted end
+      return ExprEffect::kChildrenOnly;
+    default:
+      return ExprEffect::kNotAnExpr;
+  }
+}
+
+// Require an explicit decision for every expression handled by ExprVisitor.
+#define CHECK_EXPR_EFFECT(T)                                           \
+  static_assert(                                                       \
+      ClassifyExprEffect(AstNodeKind::k##T) != ExprEffect::kNotAnExpr, \
+      "Classify side effects for " #T);
+XLS_DSLX_EXPR_NODE_EACH(CHECK_EXPR_EFFECT)
+#undef CHECK_EXPR_EFFECT
 
 void FlattenToSetInternal(const AstNode* node,
                           absl::flat_hash_set<const AstNode*>* the_set) {
@@ -284,6 +350,35 @@ bool IsTestFn(const Function* f) {
 
 bool IsEmitMacro(const FormatMacro& node) {
   return node.macro() == "emit_fmt!" || node.macro() == "emit_cells!";
+}
+
+bool MayHaveSideEffects(
+    const AstNode* node,
+    absl::FunctionRef<bool(const Invocation*)> callee_may_have_side_effects,
+    bool count_channel_decls) {
+  switch (ClassifyExprEffect(node->kind())) {
+    case ExprEffect::kIntrinsic:
+      return true;
+    case ExprEffect::kChannelDecl:
+      if (count_channel_decls) {
+        return true;
+      }
+      break;
+    case ExprEffect::kInvocation:
+      if (callee_may_have_side_effects(
+              absl::down_cast<const Invocation*>(node))) {
+        return true;
+      }
+      break;
+    case ExprEffect::kChildrenOnly:
+    case ExprEffect::kNotAnExpr:
+      break;
+  }
+  return absl::c_any_of(
+      node->GetChildren(/*want_types=*/false), [&](const AstNode* child) {
+        return MayHaveSideEffects(child, callee_may_have_side_effects,
+                                  count_channel_decls);
+      });
 }
 
 bool IsBuiltinFn(Expr* callee, std::optional<std::string_view> target) {

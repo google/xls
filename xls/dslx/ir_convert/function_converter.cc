@@ -1077,7 +1077,14 @@ absl::Status FunctionConverter::HandleLetChannelDecl(const Let* node) {
 absl::Status FunctionConverter::HandleLet(const Let* node) {
   VLOG(5) << "FunctionConverter::HandleLet: `" << node->ToString()
           << "`; rhs: `" << node->rhs()->ToString() << "`";
-  XLS_RETURN_IF_ERROR(Visit(node->rhs()));
+  if (CanEmitConstLiteral(node, *current_type_info_)) {
+    XLS_ASSIGN_OR_RETURN(InterpValue iv,
+                         current_type_info_->GetConstExpr(node->rhs()));
+    XLS_ASSIGN_OR_RETURN(Value value, iv.ConvertToIr());
+    DefConst(node->rhs(), std::move(value));
+  } else {
+    XLS_RETURN_IF_ERROR(Visit(node->rhs()));
+  }
 
   // For channel declarations (i.e., `let (x, r) = chan<()>("name");`
   // we defer to HandleLetChannelDecl.

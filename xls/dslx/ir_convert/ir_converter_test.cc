@@ -38,6 +38,7 @@
 #include "absl/strings/str_format.h"
 #include "xls/common/file/temp_file.h"
 #include "xls/common/status/matchers.h"
+#include "xls/common/status/status_macros.h"
 #include "xls/dslx/create_import_data.h"
 #include "xls/dslx/import_data.h"
 #include "xls/dslx/ir_convert/conversion_info.h"
@@ -50,6 +51,7 @@
 #include "xls/ir/channel.h"
 #include "xls/ir/function.h"
 #include "xls/ir/ir_matcher.h"
+#include "xls/ir/node.h"
 #include "xls/ir/package.h"
 #include "xls/ir/proc.h"
 
@@ -4361,8 +4363,8 @@ TEST_F(IrConverterTest, ConvertInstanceMethodOnParametricStruct) {
   }
 
   fn main() -> (u16, u32) {
-    const X = S<16>{val: 1}.foo(100);
-    const Y = S<32>{val: 2}.foo(200);
+    let X = S<16>{val: 1}.foo(100);
+    let Y = S<32>{val: 2}.foo(200);
     (X, Y)
   }
   )";
@@ -4383,8 +4385,8 @@ TEST_F(IrConverterTest, ConvertStaticMethodOnParametricStruct) {
   }
 
   fn main() -> (u16, u32) {
-    const X = S<16>::make(100).val;
-    const Y = S<32>::make(200).val;
+    let X = S<16>::make(100).val;
+    let Y = S<32>::make(200).val;
     (X, Y)
   }
   )";
@@ -4405,9 +4407,9 @@ TEST_F(IrConverterTest, ConvertParametricInstanceMethodOnParametricStruct) {
   }
 
   fn main() -> (u16, u16, u32) {
-    const X = S<16>{val: 1}.foo<24>(100);
-    const Y = S<16>{val: 2}.foo<16>(100);
-    const Z = S<32>{val: 2}.foo<16>(200);
+    let X = S<16>{val: 1}.foo<24>(100);
+    let Y = S<16>{val: 2}.foo<16>(100);
+    let Z = S<32>{val: 2}.foo<16>(200);
     (X, Y, Z)
   }
   )";
@@ -4694,12 +4696,12 @@ type MyInt = u34;
 enum MyEnum { A = 0 }
 
 fn main() {
-  const C = foo<u32>(5);
-  const D = foo<u16[3]>([1, 2, 3]);
-  const E = foo((s8:5, s8:6));
-  const F = foo<S>(S { a: 5 });
-  const G = foo<MyInt>(10);
-  const H = foo(MyEnum::A);
+  let C = foo<u32>(5);
+  let D = foo<u16[3]>([1, 2, 3]);
+  let E = foo((s8:5, s8:6));
+  let F = foo<S>(S { a: 5 });
+  let G = foo<MyInt>(10);
+  let H = foo(MyEnum::A);
 }
 )"));
   ExpectIr(converted);
@@ -5252,6 +5254,105 @@ fn main() -> u16 {
                            ConvertOneFunctionForTest(program, "main"));
   ExpectIr(converted);
 }
+
+// Exercise both visitors that collect callees before IR emission.
+class LocalConstIrConverterTest : public ::testing::TestWithParam<bool> {
+ protected:
+  absl::StatusOr<PackageConversionData> ConvertMain(std::string_view program) {
+    ImportData import_data = CreateImportDataForTest();
+    XLS_ASSIGN_OR_RETURN(TypecheckedModule tm,
+                         ParseAndTypecheck(program, "test_module.x",
+                                           "test_module", &import_data));
+    PackageConversionData conv{
+        .package = std::make_unique<Package>(tm.module->name())};
+    ConvertOptions options{.lower_to_proc_scoped_channels = GetParam()};
+    XLS_RETURN_IF_ERROR(ConvertOneFunctionIntoPackage(
+        tm.module, "main", &import_data, /*parametric_env=*/nullptr, options,
+        &conv));
+    return conv;
+  }
+};
+
+TEST_P(LocalConstIrConverterTest, EmitsLiteralsPerSpecialization) {
+  constexpr std::string_view program = R"(
+fn rows<N: u32>() -> u32[2] {
+  for (i, acc) in u32:0..2 {
+    update(acc, i, N + i)
+  }(zero!<u32[2]>())
+}
+
+fn is_one(x: u32) -> bool { x == 1 }
+
+type Result = (u32[2], bool, bool);
+
+fn f<N: u32>(x: u32) -> Result {
+  const ROWS = rows<N>();
+  const FLAG = is_one(N);
+  let runtime = is_one(x);
+  (ROWS, FLAG, runtime)
+}
+
+fn main(x: u32) -> (Result, Result) { (f<1>(x), f<2>(x)) }
+)";
+  XLS_ASSERT_OK_AND_ASSIGN(PackageConversionData conv, ConvertMain(program));
+
+  // Only main, the two specializations of f, and the runtime callee is_one
+  // are needed. Neither rows nor its loop body should be converted.
+  EXPECT_THAT(conv.package->functions(), SizeIs(4));
+  XLS_ASSERT_OK_AND_ASSIGN(xls::Function * f1,
+                           conv.package->GetFunction("__test_module__f__1"));
+  XLS_ASSERT_OK_AND_ASSIGN(xls::Function * f2,
+                           conv.package->GetFunction("__test_module__f__2"));
+  EXPECT_THAT(f1->return_value(),
+              m::Tuple(m::Literal("[bits[32]:1, bits[32]:2]"), m::Literal(1),
+                       m::Invoke(m::Param("x"))));
+  EXPECT_THAT(f2->return_value(),
+              m::Tuple(m::Literal("[bits[32]:2, bits[32]:3]"), m::Literal(0),
+                       m::Invoke(m::Param("x"))));
+}
+
+TEST_P(LocalConstIrConverterTest, PreservesSideEffects) {
+  constexpr std::string_view program = R"(
+fn pure(x: u32) -> u32 { x + 1 }
+
+fn traced(x: u32) -> u32 {
+  trace_fmt!("x: {}", x);
+  x
+}
+
+fn main() -> u32 {
+  const A = pure(1);
+  const B = traced(A) + 1;
+  const _CHECK = assert!(B == 3, "check");
+  B
+}
+)";
+  XLS_ASSERT_OK_AND_ASSIGN(PackageConversionData conv, ConvertMain(program));
+  EXPECT_THAT(conv.package->GetFunction("__test_module__pure"),
+              StatusIs(absl::StatusCode::kNotFound));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      xls::Function * traced,
+      conv.package->GetFunction("__itok__test_module__traced"));
+  EXPECT_THAT(traced->return_value(),
+              m::Tuple(m::AfterAll(m::Trace()), m::Param("x")));
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      xls::Function * main,
+      conv.package->GetFunction("__itok__test_module__main"));
+  // The trace and assertion must both contribute to the returned token.
+  ::testing::Matcher<const xls::Node*> traced_call =
+      m::Invoke(m::Param("__token"), m::Param("__activated"), m::Literal(2));
+  EXPECT_THAT(main->return_value(),
+              m::Tuple(m::AfterAll(m::TupleIndex(traced_call, 0), m::Assert()),
+                       m::Add(m::TupleIndex(traced_call, 1), m::Literal(1))));
+}
+
+INSTANTIATE_TEST_SUITE_P(ChannelScope, LocalConstIrConverterTest,
+                         ::testing::Bool(),
+                         [](const ::testing::TestParamInfo<bool>& info) {
+                           return info.param ? "ProcScopedChannels"
+                                             : "GlobalChannels";
+                         });
 
 TEST_F(IrConverterTest, ParametricSimpleSpawnDifferentParametrics) {
   constexpr std::string_view program = R"(
