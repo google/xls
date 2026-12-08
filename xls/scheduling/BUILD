@@ -310,12 +310,36 @@ cc_library(
 )
 
 cc_library(
+    name = "minimum_clock_period",
+    srcs = ["minimum_clock_period.cc"],
+    hdrs = ["minimum_clock_period.h"],
+    deps = [
+        ":schedule_graph",
+        ":schedule_util",
+        ":scheduler",
+        ":scheduling_options",
+        "//xls/common:math_util",
+        "//xls/common/status:ret_check",
+        "//xls/common/status:status_macros",
+        "//xls/data_structures:binary_search",
+        "//xls/estimators/delay_model:delay_estimator",
+        "//xls/ir",
+        "@abseil-cpp//absl/container:flat_hash_map",
+        "@abseil-cpp//absl/log",
+        "@abseil-cpp//absl/status:statusor",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/strings:str_format",
+    ],
+)
+
+cc_library(
     name = "run_pipeline_schedule",
     srcs = ["run_pipeline_schedule.cc"],
     hdrs = ["run_pipeline_schedule.h"],
     deps = [
         ":asap_scheduler",
         ":min_cut_scheduler",
+        ":minimum_clock_period",
         ":pipeline_schedule",
         ":random_scheduler",
         ":schedule_graph",
@@ -323,7 +347,6 @@ cc_library(
         ":scheduler",
         ":scheduling_options",
         ":sdc_scheduler",
-        "//xls/common:math_util",
         "//xls/common/logging:log_lines",
         "//xls/common/status:ret_check",
         "//xls/common/status:status_macros",
@@ -353,6 +376,36 @@ cc_library(
         "@abseil-cpp//absl/strings:str_format",
         "@abseil-cpp//absl/types:optional_ref",
         "@abseil-cpp//absl/types:span",
+    ],
+)
+
+cc_test(
+    name = "minimum_clock_period_test",
+    srcs = ["minimum_clock_period_test.cc"],
+    deps = [
+        ":asap_scheduler",
+        ":minimum_clock_period",
+        ":schedule_graph",
+        ":schedule_util",
+        ":scheduler",
+        ":scheduling_options",
+        ":sdc_scheduler",
+        "//xls/common:xls_gunit_main",
+        "//xls/common/status:matchers",
+        "//xls/estimators/delay_model:delay_estimator",
+        "//xls/ir",
+        "//xls/ir:bits",
+        "//xls/ir:function_builder",
+        "//xls/ir:ir_test_base",
+        "//xls/ir:op",
+        "//xls/ir:proc_elaboration",
+        "@abseil-cpp//absl/container:flat_hash_map",
+        "@abseil-cpp//absl/container:flat_hash_set",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@abseil-cpp//absl/status:statusor",
+        "@abseil-cpp//absl/types:span",
+        "@googletest//:gtest",
     ],
 )
 

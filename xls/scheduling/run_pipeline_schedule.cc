@@ -43,7 +43,6 @@
 #include "absl/types/optional_ref.h"
 #include "absl/types/span.h"
 #include "xls/common/logging/log_lines.h"
-#include "xls/common/math_util.h"
 #include "xls/common/status/ret_check.h"
 #include "xls/common/status/status_macros.h"
 #include "xls/data_structures/binary_search.h"
@@ -64,6 +63,7 @@
 #include "xls/ir/topo_sort.h"
 #include "xls/scheduling/asap_scheduler.h"
 #include "xls/scheduling/min_cut_scheduler.h"
+#include "xls/scheduling/minimum_clock_period.h"
 #include "xls/scheduling/pipeline_schedule.h"
 #include "xls/scheduling/random_scheduler.h"
 #include "xls/scheduling/schedule_graph.h"
@@ -75,113 +75,6 @@
 namespace xls {
 
 namespace {
-
-// Returns the critical path through the given nodes (ordered topologically),
-// ignoring nodes that will be dead after synthesis.
-absl::StatusOr<int64_t> ComputeCriticalPath(
-    const ScheduleGraph& graph, const DelayEstimator& delay_estimator) {
-  int64_t function_cp = 0;
-  absl::flat_hash_map<Node*, int64_t> node_cp;
-  for (const auto& sn : graph.nodes()) {
-    if (sn.is_dead_after_synthesis) {
-      continue;
-    }
-    int64_t node_start = 0;
-    for (Node* operand : sn.node->operands()) {
-      node_start = std::max(node_start, node_cp[operand]);
-    }
-    XLS_ASSIGN_OR_RETURN(int64_t node_delay,
-                         delay_estimator.GetOperationDelayInPs(sn.node));
-    node_cp[sn.node] = node_start + node_delay;
-    function_cp = std::max(function_cp, node_cp[sn.node]);
-  }
-  return function_cp;
-}
-
-// Returns the minimum clock period in picoseconds for which it is feasible to
-// schedule the function into a pipeline with the given number of stages. If
-// `target_clock_period_ps` is specified, will not try to check lower clock
-// periods than this.
-absl::StatusOr<int64_t> FindMinimumClockPeriod(
-    const ScheduleGraph& graph, std::optional<int64_t> pipeline_stages,
-    std::optional<int64_t> worst_case_throughput,
-    const DelayEstimator& delay_estimator, Scheduler& scheduler,
-    SchedulingFailureBehavior failure_behavior,
-    std::optional<int64_t> target_clock_period_ps = std::nullopt) {
-  VLOG(4) << "FindMinimumClockPeriod()";
-  VLOG(4) << "  graph = " << graph.name();
-  VLOG(4) << "  scheduler = " << scheduler.name();
-  VLOG(4) << "  pipeline stages = "
-          << (pipeline_stages.has_value() ? absl::StrCat(*pipeline_stages)
-                                          : "(unspecified)");
-  VLOG(4) << "  worst case throughput = "
-          << (worst_case_throughput.has_value()
-                  ? absl::StrCat(*worst_case_throughput)
-                  : "(unspecified)");
-  VLOG(4) << "  target clock period = "
-          << (target_clock_period_ps.has_value()
-                  ? absl::StrCat(*target_clock_period_ps)
-                  : "(unspecified)");
-  XLS_ASSIGN_OR_RETURN(int64_t function_cp_ps,
-                       ComputeCriticalPath(graph, delay_estimator));
-
-  // The upper bound of the search is simply the critical path of the entire
-  // function, and the lower bound is the critical path delay evenly distributed
-  // across our pipeline stages (rounded up). It's possible the upper bound is
-  // the best you can do if there exists a single operation with delay equal to
-  // the critical-path delay of the function.
-  int64_t pessimistic_clk_period_ps = std::max(int64_t{1}, function_cp_ps);
-  int64_t optimistic_clk_period_ps = 1;
-  if (pipeline_stages.has_value()) {
-    optimistic_clk_period_ps =
-        std::max(optimistic_clk_period_ps,
-                 CeilOfRatio(function_cp_ps, *pipeline_stages));
-  }
-  if (target_clock_period_ps.has_value()) {
-    // Don't check any clock period less than the specified target.
-    optimistic_clk_period_ps =
-        std::max(optimistic_clk_period_ps, *target_clock_period_ps);
-    pessimistic_clk_period_ps =
-        std::max(pessimistic_clk_period_ps, *target_clock_period_ps);
-  }
-  VLOG(4) << absl::StreamFormat("Binary searching over interval [%d, %d]",
-                                optimistic_clk_period_ps,
-                                pessimistic_clk_period_ps);
-
-  // Check that it is in fact possible to
-  // schedule this function at all; if not, return a useful error.
-  XLS_RETURN_IF_ERROR(scheduler
-                          .Schedule(pipeline_stages, pessimistic_clk_period_ps,
-                                    failure_behavior, worst_case_throughput)
-                          .status())
-          .SetPrepend()
-      << absl::StrFormat(
-             "Impossible to schedule %s %s as specified with clock period %d",
-             (graph.IsSingleProc() ? "proc" : "function"), graph.name(),
-             pessimistic_clk_period_ps);
-
-  // Don't waste time explaining infeasibility for the failing points in the
-  // search.
-  failure_behavior.explain_infeasibility = false;
-  int64_t min_clk_period_ps = BinarySearchMinTrue(
-      optimistic_clk_period_ps, pessimistic_clk_period_ps,
-      [&](int64_t clk_period_ps) {
-        auto sched =
-            scheduler.Schedule(pipeline_stages, clk_period_ps, failure_behavior,
-                               worst_case_throughput);
-        VLOG(4) << "FindMinClockPeriod(" << graph.name()
-                << ", pipeline_stages=" << pipeline_stages.value_or(-1)
-                << ", worst_case_throughput="
-                << worst_case_throughput.value_or(-1)
-                << ", clk_period_ps=" << clk_period_ps
-                << "): " << sched.status();
-        return sched.ok();
-      },
-      BinarySearchAssumptions::kEndKnownTrue);
-  VLOG(4) << "minimum clock period = " << min_clk_period_ps;
-
-  return min_clk_period_ps;
-}
 
 // Returns the minimum inverse worst-case throughput for which it is feasible to
 // schedule the function into a pipeline with the given number of stages and
