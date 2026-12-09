@@ -273,7 +273,6 @@ class ElaborationInterpreter
   }
 
   absl::Status Interpret(SchanOp op, ElaborationContext& ctx) {
-    std::string name = op.getName().str();
     auto uniqueName = ctx.Uniquify(op.getNameAttr());
     ChanOp chan = ChanOp::create(
         ctx.getBuilder(), op.getLoc(), uniqueName,
