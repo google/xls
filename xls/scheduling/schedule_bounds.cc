@@ -99,28 +99,13 @@ absl::Status ForEachBackedgeLimit(
         arc_worst_case_throughput,
     std::optional<int64_t> default_arc_worst_case_throughput,
     Callback&& on_edge) {
-  XLS_RETURN_IF_ERROR(
-      CheckAmbiguousArcWorstCaseThroughput(arc_worst_case_throughput));
-  for (const ScheduleBackedge& backedge : graph.backedges()) {
-    if (!backedge.distance.has_value() ||
-        !std::holds_alternative<LessThanInitiationInterval>(
-            *backedge.distance)) {
-      return absl::UnimplementedError(
-          "Unsupported backedge type in schedule bounds");
-    }
-    XLS_RET_CHECK(backedge.source->Is<Next>()) << backedge.source->ToString();
-    XLS_RET_CHECK(backedge.destination->Is<StateRead>())
-        << backedge.destination->ToString();
-    Next* next = backedge.source->As<Next>();
-    StateRead* read = backedge.destination->As<StateRead>();
-    ResolvedThroughput resolved = GetResolvedThroughputLimit(
-        next->label(), read->label(), arc_worst_case_throughput,
-        default_arc_worst_case_throughput, ii);
-    if (!resolved.limit.has_value()) {
-      continue;
-    }
-    int64_t clamped_max = ClampMaxAfter(*resolved.limit - 1, max_upper_bound);
-    on_edge(read, next, clamped_max);
+  XLS_ASSIGN_OR_RETURN(
+      std::vector<ResolvedBackedge> backedges,
+      CollectResolvedBackedges(graph, arc_worst_case_throughput,
+                               default_arc_worst_case_throughput, ii));
+  for (const ResolvedBackedge& backedge : backedges) {
+    on_edge(backedge.state_read, backedge.next_value,
+            ClampMaxAfter(backedge.throughput_limit - 1, max_upper_bound));
   }
   return absl::OkStatus();
 }

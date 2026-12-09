@@ -28,6 +28,8 @@
 #include "xls/common/logging/scoped_vlog_level.h"
 #include "xls/common/status/matchers.h"
 #include "xls/ir/bits.h"
+#include "xls/ir/channel.h"
+#include "xls/ir/channel_ops.h"
 #include "xls/ir/function.h"
 #include "xls/ir/function_builder.h"
 #include "xls/ir/ir_matcher.h"
@@ -36,6 +38,7 @@
 #include "xls/ir/package.h"
 #include "xls/ir/proc.h"
 #include "xls/ir/value.h"
+#include "xls/scheduling/schedule_graph.h"
 
 namespace m = xls::op_matchers;
 
@@ -357,6 +360,57 @@ TEST_F(ScheduleUtilTest, CheckAmbiguousArcWorstCaseThroughputTest) {
   EXPECT_TRUE(CheckAmbiguousArcWorstCaseThroughput(
                   {{{"W1", "*"}, 4}, {{"*", "R1"}, 2}, {{"W1", "R1"}, 3}})
                   .ok());
+}
+
+TEST_F(ScheduleUtilTest,
+       CollectResolvedBackedgesAppliesOverridesAndRejectsAmbiguity) {
+  auto p = CreatePackage();
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_out, p->CreateStreamingChannel("out", ChannelOps::kSendOnly,
+                                                  p->GetBitsType(32)));
+  ProcBuilder pb(TestName(), p.get());
+  BValue tok = pb.Literal(Value::Token());
+  BStateElement st = pb.StateElement("s", Value(UBits(0, 32)));
+  BValue r = pb.StateRead(st, /*predicate=*/std::nullopt, /*label=*/"r_lbl");
+  BValue n = pb.Next(st, pb.Add(r, pb.Literal(UBits(1, 32))),
+                     /*predicate=*/std::nullopt, /*label=*/"w_lbl");
+  pb.Send(ch_out, tok, r);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduleGraph graph,
+                           ScheduleGraph::Create(proc, {}));
+
+  absl::flat_hash_map<std::pair<std::string, std::string>, int64_t> overrides =
+      {{{"w_lbl", "r_lbl"}, 2}};
+  XLS_ASSERT_OK_AND_ASSIGN(
+      std::vector<ResolvedBackedge> backedges,
+      CollectResolvedBackedges(
+          graph, overrides,
+          /*default_arc_worst_case_throughput=*/std::nullopt,
+          /*initiation_interval=*/4));
+  EXPECT_THAT(backedges,
+              testing::ElementsAre(testing::FieldsAre(
+                  r.node()->As<StateRead>(), n.node()->As<Next>(), 2)));
+
+  // Global initiation_interval clamps looser per-arc overrides.
+  XLS_ASSERT_OK_AND_ASSIGN(
+      std::vector<ResolvedBackedge> clamped,
+      CollectResolvedBackedges(
+          graph, overrides,
+          /*default_arc_worst_case_throughput=*/std::nullopt,
+          /*initiation_interval=*/1));
+  EXPECT_THAT(clamped,
+              testing::ElementsAre(testing::FieldsAre(
+                  r.node()->As<StateRead>(), n.node()->As<Next>(), 1)));
+
+  // Ambiguous overrides return InvalidArgumentError.
+  absl::flat_hash_map<std::pair<std::string, std::string>, int64_t> ambiguous =
+      {{{"w_lbl", "*"}, 2}, {{"*", "r_lbl"}, 3}};
+  EXPECT_THAT(CollectResolvedBackedges(
+                  graph, ambiguous,
+                  /*default_arc_worst_case_throughput=*/std::nullopt,
+                  /*initiation_interval=*/std::nullopt),
+              StatusIs(absl::StatusCode::kInvalidArgument));
 }
 
 }  // namespace

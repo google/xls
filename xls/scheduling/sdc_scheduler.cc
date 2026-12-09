@@ -25,7 +25,6 @@
 #include <variant>
 #include <vector>
 
-#include "absl/algorithm/container.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
 #include "absl/log/check.h"
@@ -46,11 +45,11 @@
 #include "xls/ir/nodes.h"
 #include "xls/ir/state_element.h"
 #include "xls/ir/type.h"
-#include "xls/scheduling/schedule_bounds.h"
 #include "xls/scheduling/schedule_graph.h"
 #include "xls/scheduling/schedule_util.h"
 #include "xls/scheduling/scheduler.h"
 #include "xls/scheduling/scheduling_options.h"
+#include "xls/scheduling/sdc_util.h"
 
 namespace xls {
 
@@ -58,26 +57,6 @@ namespace {
 
 using DelayMap = absl::flat_hash_map<Node*, int64_t>;
 namespace math_opt = ::operations_research::math_opt;
-
-constexpr double kObjectiveScaling = 1024;
-
-// A helper function to compute each node's delay by calling the delay
-// estimator; treats untimed and dead-after-synthesis nodes as having a delay of
-// 0.
-absl::StatusOr<DelayMap> ComputeNodeDelays(
-    const ScheduleGraph& graph, const DelayEstimator& delay_estimator) {
-  DelayMap result;
-  for (const ScheduleNode& schedule_node : graph.nodes()) {
-    Node* node = schedule_node.node;
-    if (IsUntimed(node) || schedule_node.is_dead_after_synthesis) {
-      result[node] = 0;
-    } else {
-      XLS_ASSIGN_OR_RETURN(result[node],
-                           delay_estimator.GetOperationDelayInPs(node));
-    }
-  }
-  return result;
-}
 
 // Compute all-pairs longest distance between all nodes in `f`. The distance
 // from node `a` to node `b` is defined as the length of the longest delay path
@@ -213,7 +192,8 @@ SDCSchedulingModel::SDCSchedulingModel(
       initiation_interval_(initiation_interval),
       arc_worst_case_throughput_(std::move(arc_worst_case_throughput)),
       default_arc_worst_case_throughput_(default_arc_worst_case_throughput),
-      last_stage_(model_.AddContinuousVariable(0.0, kMaxStages, "last_stage")),
+      last_stage_(model_.AddContinuousVariable(
+          0.0, static_cast<double>(kSdcMaxStages), "last_stage")),
       cycle_at_sinknode_(model_.AddContinuousVariable(-kInfinity, kInfinity,
                                                       "cycle_at_sinknode")) {
   // when subclassed for Iterative SDC, delay_map_ and distances_to_node_
@@ -236,7 +216,8 @@ SDCSchedulingModel::SDCSchedulingModel(
     }
     std::string model_node_name = get_model_node_name(node);
     cycle_var_.emplace(
-        node, model_.AddContinuousVariable(0.0, kMaxStages, model_node_name));
+        node, model_.AddContinuousVariable(
+                  0.0, static_cast<double>(kSdcMaxStages), model_node_name));
     model_.AddLinearConstraint(
         cycle_var_.at(node) <= last_stage_,
         absl::StrFormat("pipeline_length:%s", model_node_name));
@@ -285,44 +266,21 @@ absl::Status SDCSchedulingModel::AddAllDefUseConstraints() {
   }
 
   // Enforce sequential read-before-write constraints on state elements.
-  for (const ScheduleNode& schedule_node : graph_.nodes()) {
-    Node* node = schedule_node.node;
-    if (node->Is<StateRead>()) {
-      StateRead* read = node->As<StateRead>();
-      if (schedule_node.is_dead_after_synthesis) {
-        continue;
-      }
-      StateElement* state_element = read->state_element();
-      Proc* proc = read->function_base()->AsProcOrDie();
+  for (const auto& [read, next] : CollectStateReadBeforeWritePairs(graph_)) {
+    math_opt::Variable cycle_at_read = cycle_var_.at(read);
+    math_opt::Variable cycle_at_next = cycle_var_.at(next);
 
-      // Loop over all Next nodes writing to this state element in the parent
-      // proc.
-      for (Next* next : proc->next_values(state_element)) {
-        if (graph_.GetScheduleNode(next).is_dead_after_synthesis) {
-          continue;
-        }
+    // Enforce LP constraint: cycle(Next) - cycle(StateRead) >= 0
+    model_.AddLinearConstraint(
+        cycle_at_next - cycle_at_read >= 0.0,
+        absl::StrFormat("state_read_before_write_%s_%s", read->GetName(),
+                        next->GetName()));
 
-        if (ArePredicatesSyntacticallyNegated(read->predicate(),
-                                              next->predicate())) {
-          continue;
-        }
+    XLS_RETURN_IF_ERROR(AddThroughputConstraint(read, next));
 
-        math_opt::Variable cycle_at_read = cycle_var_.at(read);
-        math_opt::Variable cycle_at_next = cycle_var_.at(next);
-
-        // Enforce LP constraint: cycle(Next) - cycle(StateRead) >= 0
-        model_.AddLinearConstraint(
-            cycle_at_next - cycle_at_read >= 0.0,
-            absl::StrFormat("state_read_before_write_%s_%s", read->GetName(),
-                            next->GetName()));
-
-        XLS_RETURN_IF_ERROR(AddThroughputConstraint(read, next));
-
-        VLOG(2) << "Setting state read-before-write constraint: "
-                << absl::StrFormat("cycle[%s] - cycle[%s] >= 0",
-                                   next->GetName(), read->GetName());
-      }
-    }
+    VLOG(2) << "Setting state read-before-write constraint: "
+            << absl::StrFormat("cycle[%s] - cycle[%s] >= 0", next->GetName(),
+                               read->GetName());
   }
 
   return absl::OkStatus();
@@ -436,46 +394,21 @@ absl::Status SDCSchedulingModel::AddThroughputConstraint(StateRead* state_read,
 // necessary while enforcing a target II.
 absl::Status SDCSchedulingModel::AddBackedgeConstraints(
     const BackedgeConstraint& constraint) {
-  XLS_RETURN_IF_ERROR(
-      CheckAmbiguousArcWorstCaseThroughput(arc_worst_case_throughput_));
-
-  for (const ScheduleBackedge& backedge : graph_.backedges()) {
-    if (!backedge.distance.has_value() ||
-        !std::holds_alternative<LessThanInitiationInterval>(
-            *backedge.distance)) {
-      return absl::UnimplementedError(
-          "Unsupported backedge type in SDC schedule");
-    }
-
-    XLS_RET_CHECK(backedge.source->Is<Next>()) << absl::StreamFormat(
-        "Backedge source is not a next node: %v", *backedge.source);
-    XLS_RET_CHECK(backedge.destination->Is<StateRead>()) << absl::StreamFormat(
-        "Backedge destination is not a state_read node: %v",
-        *backedge.destination);
-
-    Next* next = backedge.source->As<Next>();
-    StateRead* read = backedge.destination->As<StateRead>();
-    std::optional<std::string> L_W = next->label();
-    std::optional<std::string> L_R = read->label();
-
-    std::optional<int64_t> throughput_limit =
-        GetResolvedThroughputLimit(L_W, L_R, arc_worst_case_throughput_,
-                                   default_arc_worst_case_throughput_,
-                                   initiation_interval_)
-            .limit;
-
-    if (throughput_limit.has_value()) {
-      VLOG(2) << "Setting backedge constraint: "
-              << absl::StrFormat(
-                     "cycle[%s] - cycle[%s] < %d", backedge.source->GetName(),
-                     backedge.destination->GetName(), *throughput_limit);
-      backedge_constraint_.emplace(
-          std::make_pair(backedge.destination, backedge.source),
-          DiffLessThanConstraint(backedge.source, backedge.destination,
-                                 *throughput_limit, "backedge"));
-    }
+  XLS_ASSIGN_OR_RETURN(
+      std::vector<ResolvedBackedge> backedges,
+      CollectResolvedBackedges(graph_, arc_worst_case_throughput_,
+                               default_arc_worst_case_throughput_,
+                               initiation_interval_));
+  for (const ResolvedBackedge& backedge : backedges) {
+    VLOG(2) << "Setting backedge constraint: "
+            << absl::StrFormat(
+                   "cycle[%s] - cycle[%s] < %d", backedge.next_value->GetName(),
+                   backedge.state_read->GetName(), backedge.throughput_limit);
+    backedge_constraint_.emplace(
+        std::make_pair(backedge.state_read, backedge.next_value),
+        DiffLessThanConstraint(backedge.next_value, backedge.state_read,
+                               backedge.throughput_limit, "backedge"));
   }
-
   return absl::OkStatus();
 }
 
@@ -511,46 +444,18 @@ absl::Status SDCSchedulingModel::AddSchedulingConstraint(
 
 absl::Status SDCSchedulingModel::AddIOConstraint(
     const IOConstraint& constraint) {
-  // Map from channel name to set of nodes that send/receive on that channel.
-  absl::flat_hash_map<std::string, std::vector<Node*>> channel_to_nodes;
-  for (const ScheduleNode& schedule_node : graph_.nodes()) {
-    Node* node = schedule_node.node;
-    if (node->Is<Receive>() || node->Is<Send>()) {
-      channel_to_nodes[node->As<ChannelNode>()->channel_name()].push_back(node);
-    }
-  }
-
-  // We use `channel_to_nodes[...]` instead of `channel_to_nodes.at(...)`
-  // below because we don't want to error out if a constraint is specified
-  // that affects a channel with no associated send/receives in this proc.
-  for (Node* source : channel_to_nodes[constraint.SourceChannel()]) {
-    for (Node* target : channel_to_nodes[constraint.TargetChannel()]) {
-      auto node_matches_direction = [](Node* node, IODirection dir) -> bool {
-        return (node->Is<Send>() && dir == IODirection::kSend) ||
-               (node->Is<Receive>() && dir == IODirection::kReceive);
-      };
-      if (!node_matches_direction(source, constraint.SourceDirection())) {
-        continue;
-      }
-      if (!node_matches_direction(target, constraint.TargetDirection())) {
-        continue;
-      }
-      if (source == target) {
-        continue;
-      }
-
-      VLOG(2) << "Setting IO constraint: "
-              << absl::StrFormat("%d ≤ cycle[%s] - cycle[%s] ≤ %d",
-                                 constraint.MinimumLatency(), target->GetName(),
-                                 source->GetName(),
-                                 constraint.MaximumLatency());
-      io_constraints_[constraint].push_back({
-          .lower = DiffAtLeastConstraint(target, source,
-                                         constraint.MinimumLatency(), "io"),
-          .upper = DiffAtMostConstraint(target, source,
-                                        constraint.MaximumLatency(), "io"),
-      });
-    }
+  for (const auto& [source, target] :
+       CollectIOConstraintPairs(graph_, constraint)) {
+    VLOG(2) << "Setting IO constraint: "
+            << absl::StrFormat("%d ≤ cycle[%s] - cycle[%s] ≤ %d",
+                               constraint.MinimumLatency(), target->GetName(),
+                               source->GetName(), constraint.MaximumLatency());
+    io_constraints_[constraint].push_back({
+        .lower = DiffAtLeastConstraint(target, source,
+                                       constraint.MinimumLatency(), "io"),
+        .upper = DiffAtMostConstraint(target, source,
+                                      constraint.MaximumLatency(), "io"),
+    });
   }
 
   return absl::OkStatus();
@@ -652,7 +557,8 @@ void SDCSchedulingModel::SetObjective(std::optional<double> throughput_weight) {
       int64_t num_paths = node->function_base()
                               ->next_values(node->As<Next>()->state_element())
                               .size();
-      objective += (kObjectiveScaling * *throughput_weight / num_paths) *
+      objective += (static_cast<double>(kSdcObjectiveScaling) *
+                    *throughput_weight / num_paths) *
                    unwanted_inverse_throughput_var_.at(node);
     }
     // This acts as a tie-breaker for under-constrained problems, favoring ASAP
@@ -661,7 +567,7 @@ void SDCSchedulingModel::SetObjective(std::optional<double> throughput_weight) {
     // Minimize node lifetimes.
     // The scaling makes the tie-breaker small in comparison, and is a power
     // of two so that there's no imprecision (just add to exponent).
-    objective += kObjectiveScaling *
+    objective += static_cast<double>(kSdcObjectiveScaling) *
                  static_cast<double>(node->GetType()->GetFlatBitCount()) *
                  lifetime_var_.at(node);
   }
@@ -694,100 +600,9 @@ absl::StatusOr<ScheduleCycleMap> SDCSchedulingModel::ExtractResult(
   // NB This is needed to ensure that non-synth states respect the II (since
   // despite not being synthesized they are still simulated so we need to keep
   // the interval in mind).
-  XLS_RETURN_IF_ERROR(ScheduleDeadAfterSynthesisNodes(cycle_map));
+  XLS_RETURN_IF_ERROR(
+      ScheduleDeadAfterSynthesisNodes(graph_, initiation_interval_, cycle_map));
   return cycle_map;
-}
-
-absl::Status SDCSchedulingModel::ScheduleDeadAfterSynthesisNodes(
-    ScheduleCycleMap& cycle_map) const {
-  if (!initiation_interval_.has_value() ||
-      absl::c_none_of(graph_.nodes(), [](const ScheduleNode& nd) {
-        return nd.is_dead_after_synthesis && nd.node->Is<Next>();
-      })) {
-    VLOG(2) << "No initiation-interval or no dead-after-synthesis next nodes. "
-               "Using simple post-operand scheduling for dead-after-synthesis "
-               "nodes.";
-    // Dead-after-synthesis nodes can be trivially placed after all of their
-    // operands since we don't need to respect any particular II which is
-    // the only constraint that could force them to be scheduled later.
-    for (const ScheduleNode& schedule_node : graph_.nodes()) {
-      Node* node = schedule_node.node;
-      if (IsUntimed(node) || !schedule_node.is_dead_after_synthesis) {
-        continue;
-      }
-      auto to_cycle = [&](Node* operand) {
-        CHECK(IsUntimed(operand) || cycle_map.contains(operand))
-            << operand->ToString() << " not found for "
-            << schedule_node.node->ToStringWithOperandTypes();
-        return IsUntimed(operand) ? 0 : cycle_map.at(operand);
-      };
-      auto cmp = [&](Node* operand, Node* operand2) -> bool {
-        return to_cycle(operand) < to_cycle(operand2);
-      };
-      absl::Span<Node* const> operands = schedule_node.node->operands();
-      XLS_RET_CHECK(!cycle_map.contains(node))
-          << "Node " << node << " already has a cycle assigned.";
-      cycle_map[node] =
-          operands.empty() ? 0 : to_cycle(*absl::c_max_element(operands, cmp));
-      VLOG(3) << "  Dead after synth: " << node->ToString() << " at cycle "
-              << cycle_map[node];
-    }
-    return absl::OkStatus();
-  }
-  VLOG(2)
-      << "Using ASAP scheduler for dead-after-synthesis nodes to respect II of "
-      << initiation_interval_.value();
-  class ZeroDelayEstimator : public DelayEstimator {
-   public:
-    using DelayEstimator::DelayEstimator;
-    absl::StatusOr<int64_t> GetOperationDelayInPs(Node* node) const override {
-      return 0;
-    }
-  };
-  ZeroDelayEstimator zero_delay_estimator("dead_after_synthesis_delay");
-  using NodeSchedulingConstraint =
-      sched::ScheduleBounds::NodeSchedulingConstraint;
-  using NodeDifferenceConstraint =
-      NodeSchedulingConstraint::NodeDifferenceConstraint;
-  std::vector<NodeSchedulingConstraint> constraints;
-  constraints.reserve(graph_.nodes().size());
-  for (const auto& [node, cycle] : cycle_map) {
-    constraints.emplace_back(NodeInCycleConstraint(node, cycle));
-  }
-  for (const ScheduleNode& schedule_node : graph_.nodes()) {
-    Node* node = schedule_node.node;
-    if (!schedule_node.is_dead_after_synthesis || !node->Is<StateRead>()) {
-      continue;
-    }
-    StateRead* read = node->As<StateRead>();
-    for (Next* next : read->GetNextValues()) {
-      constraints.emplace_back(NodeDifferenceConstraint{
-          .anchor = read,
-          .subject = next,
-          .min_after = 0,
-          .max_after = std::max<int64_t>(0, initiation_interval_.value() - 1),
-      });
-    }
-  }
-  XLS_ASSIGN_OR_RETURN(
-      sched::ScheduleBounds asap_sched,
-      sched::ScheduleBounds::Create(graph_, /*clock_period_ps=*/1,
-                                    zero_delay_estimator, constraints));
-  // This should not be possible to fail because by definition any non-synth
-  // state read cannot be observable by normal IO so it must be free to be
-  // placed as late as it wants.
-  XLS_RETURN_IF_ERROR(asap_sched.PropagateBounds())
-      << "Failed to find feasible schedule for dead-after-synthesis nodes.";
-  for (const ScheduleNode& schedule_node : graph_.nodes()) {
-    Node* node = schedule_node.node;
-    if (IsUntimed(node) || !schedule_node.is_dead_after_synthesis) {
-      continue;
-    }
-    VLOG(3) << "  Dead after synth: " << node->ToString() << " at cycle "
-            << asap_sched.lb(node);
-    cycle_map[node] = asap_sched.lb(node);
-  }
-  return absl::OkStatus();
 }
 
 void SDCSchedulingModel::SetClockPeriod(int64_t clock_period_ps) {

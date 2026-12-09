@@ -1,0 +1,68 @@
+// Copyright 2026 The XLS Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+#ifndef XLS_SCHEDULING_SDC_UTIL_H_
+#define XLS_SCHEDULING_SDC_UTIL_H_
+
+#include <cstdint>
+#include <optional>
+#include <utility>
+#include <vector>
+
+#include "absl/container/flat_hash_map.h"
+#include "absl/status/status.h"
+#include "absl/status/statusor.h"
+#include "xls/estimators/delay_model/delay_estimator.h"
+#include "xls/ir/node.h"
+#include "xls/ir/nodes.h"
+#include "xls/scheduling/schedule_graph.h"
+#include "xls/scheduling/scheduling_options.h"
+
+namespace xls {
+
+// Power-of-two objective scaling factor separating lifetime / throughput terms
+// from the unit ASAP tie-breaker term in SDC scheduling formulations.
+inline constexpr int64_t kSdcObjectiveScaling = 1024;
+
+// Upper bound on pipeline stage indices in SDC scheduling models.
+inline constexpr int64_t kSdcMaxStages = int64_t{1} << 20;
+
+// Computes each node's combinational delay in picoseconds using
+// `delay_estimator`, assigning delay 0 to untimed and dead-after-synthesis
+// nodes.
+absl::StatusOr<absl::flat_hash_map<Node*, int64_t>> ComputeNodeDelays(
+    const ScheduleGraph& graph, const DelayEstimator& delay_estimator);
+
+// Collects all live `(StateRead, Next)` pairs accessing the same state element
+// whose predicates are not syntactically negated, in deterministic graph order.
+std::vector<std::pair<StateRead*, Next*>> CollectStateReadBeforeWritePairs(
+    const ScheduleGraph& graph);
+
+// Collects all distinct `(source, target)` channel-operation pairs in `graph`
+// matching `constraint`'s source and target channels and directions.
+std::vector<std::pair<Node*, Node*>> CollectIOConstraintPairs(
+    const ScheduleGraph& graph, const IOConstraint& constraint);
+
+// Assigns cycles to all timed dead-after-synthesis nodes in `graph`, updating
+// `cycle_map` in place. Uses ASAP scheduling via `ScheduleBounds` when
+// `initiation_interval` is positive and dead-after-synthesis `Next` nodes exist
+// so
+// simulated non-synthesizable state elements respect the initiation interval.
+absl::Status ScheduleDeadAfterSynthesisNodes(
+    const ScheduleGraph& graph, std::optional<int64_t> initiation_interval,
+    ScheduleCycleMap& cycle_map);
+
+}  // namespace xls
+
+#endif  // XLS_SCHEDULING_SDC_UTIL_H_

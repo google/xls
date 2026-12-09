@@ -20,6 +20,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "absl/container/btree_set.h"
@@ -31,6 +32,7 @@
 #include "absl/status/statusor.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
+#include "xls/common/status/ret_check.h"
 #include "xls/common/status/status_macros.h"
 #include "xls/ir/channel.h"
 #include "xls/ir/function_base.h"
@@ -506,6 +508,48 @@ absl::StatusOr<std::vector<SameChannelPair>> CollectSameChannelPairs(
     }
   }
   return pairs;
+}
+
+absl::StatusOr<std::vector<ResolvedBackedge>> CollectResolvedBackedges(
+    const ScheduleGraph& graph,
+    const absl::flat_hash_map<std::pair<std::string, std::string>, int64_t>&
+        arc_worst_case_throughput,
+    std::optional<int64_t> default_arc_worst_case_throughput,
+    std::optional<int64_t> initiation_interval) {
+  XLS_RETURN_IF_ERROR(
+      CheckAmbiguousArcWorstCaseThroughput(arc_worst_case_throughput));
+
+  std::vector<ResolvedBackedge> resolved;
+  resolved.reserve(graph.backedges().size());
+  for (const ScheduleBackedge& backedge : graph.backedges()) {
+    if (!backedge.distance.has_value() ||
+        !std::holds_alternative<LessThanInitiationInterval>(
+            *backedge.distance)) {
+      return absl::UnimplementedError("Unsupported backedge type in schedule");
+    }
+
+    XLS_RET_CHECK(backedge.source->Is<Next>()) << absl::StreamFormat(
+        "Backedge source is not a next node: %v", *backedge.source);
+    XLS_RET_CHECK(backedge.destination->Is<StateRead>()) << absl::StreamFormat(
+        "Backedge destination is not a state_read node: %v",
+        *backedge.destination);
+
+    Next* next = backedge.source->As<Next>();
+    StateRead* read = backedge.destination->As<StateRead>();
+    std::optional<int64_t> throughput_limit =
+        GetResolvedThroughputLimit(
+            next->label(), read->label(), arc_worst_case_throughput,
+            default_arc_worst_case_throughput, initiation_interval)
+            .limit;
+    if (throughput_limit.has_value()) {
+      resolved.push_back(ResolvedBackedge{
+          .state_read = read,
+          .next_value = next,
+          .throughput_limit = *throughput_limit,
+      });
+    }
+  }
+  return resolved;
 }
 
 }  // namespace xls

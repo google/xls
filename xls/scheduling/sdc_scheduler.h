@@ -46,7 +46,6 @@ class SDCSchedulingModel {
   using DelayMap = absl::flat_hash_map<Node*, int64_t>;
 
   static constexpr double kInfinity = std::numeric_limits<double>::infinity();
-  static constexpr double kMaxStages = (1 << 20);
 
  public:
   SDCSchedulingModel(
@@ -167,13 +166,6 @@ class SDCSchedulingModel {
   AddLowerBoundSlack(operations_research::math_opt::Variable v,
                      std::optional<operations_research::math_opt::Variable>
                          slack = std::nullopt);
-
-  // Place all dead-after-synthesis nodes into cycles as appropriate. We place
-  // these nodes using an ASAP scheduler to ensure that we can respect the II
-  // with any dead-after-synthesis states (since these still need to be
-  // simulated which requires they finish in the appropriate number of stages).
-  absl::Status ScheduleDeadAfterSynthesisNodes(
-      ScheduleCycleMap& cycle_map) const;
 
   const ScheduleGraph& graph_;
 

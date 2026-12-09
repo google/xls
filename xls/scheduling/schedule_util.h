@@ -163,6 +163,23 @@ struct SameChannelPair {
 absl::StatusOr<std::vector<SameChannelPair>> CollectSameChannelPairs(
     const ScheduleGraph& graph);
 
+// A state feedback arc with its resolved effective throughput limit.
+struct ResolvedBackedge {
+  StateRead* state_read;
+  Next* next_value;
+  int64_t throughput_limit;
+};
+
+// Validates `arc_worst_case_throughput` and resolves effective throughput
+// limits for all backedges in `graph`, returning only backedges with an active
+// throughput limit.
+absl::StatusOr<std::vector<ResolvedBackedge>> CollectResolvedBackedges(
+    const ScheduleGraph& graph,
+    const absl::flat_hash_map<std::pair<std::string, std::string>, int64_t>&
+        arc_worst_case_throughput,
+    std::optional<int64_t> default_arc_worst_case_throughput,
+    std::optional<int64_t> initiation_interval);
+
 }  // namespace xls
 
 #endif  // XLS_SCHEDULING_SCHEDULE_UTIL_H_
