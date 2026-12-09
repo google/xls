@@ -65,11 +65,12 @@ def iverilog_test(name, top, main, srcs, execute = True, tick_defines = None):
         # that points at the genfiles' location, we have to add it to the
         # searched set of paths for inclusions so we can include generated
         # verilog files as we can generated C++ files in cc_library rules.
+        # Keep the source file after all Icarus options for POSIX option parsing.
         # Icarus loads VPI modules during compilation and embeds their paths in
         # the output. Rewrite those paths so VVP finds them in the test runfiles.
         cmd = (
             'IVL_BASE="$(execpath %s)" "$(execpath %s)" ' % (ivl_base, iverilog_tool) +
-            "-DIVERILOG -s %s $(execpath %s) %s -o $@.tmp -g2001 -I$(GENDIR) && " % (top, main, defines) +
+            "-DIVERILOG -s %s %s -o $@.tmp -g2001 -I$(GENDIR) $(execpath %s) && " % (top, defines, main) +
             """sed 's|^:vpi_module "$(execpath %s)/|:vpi_module "$(rootpath %s)/|' "$@.tmp" > "$@" && """ % (ivl_base, ivl_base) +
             'rm "$@.tmp"'
         ),
