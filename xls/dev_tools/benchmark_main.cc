@@ -720,13 +720,10 @@ absl::StatusOr<Block*> FindTopBlock(
     return package.GetTop().value()->AsBlockOrDie();
   }
   // Codegen 1.0 and 2.0 do not update package->GetTop() to the top block, so
-  // resolve it from the generated top module signature before falling back.
+  // resolve it by matching the generated top module signature before falling
+  // back.
   std::string_view module_name = codegen_result.signature.module_name();
   if (!module_name.empty()) {
-    if (std::optional<Block*> block = package.TryGetBlock(module_name);
-        block.has_value()) {
-      return *block;
-    }
     for (const std::unique_ptr<Block>& block : package.blocks()) {
       if (block->GetSignature().has_value() &&
           block->GetSignature()->module_name() == module_name) {
