@@ -6482,20 +6482,6 @@ proc slow_counter(counter: bits[32], odd_iteration: bits[1], init={0, 0}) {
                           5, 5, std::nullopt, 6, 6, std::nullopt, 7, 7))));
 }
 
-class AddPredicate : public Proc::StateElementTransformer {
- public:
-  explicit AddPredicate(Node* predicate) : predicate_(predicate) {}
-  ~AddPredicate() override = default;
-
-  absl::StatusOr<std::optional<Node*>> TransformReadPredicate(
-      Proc* proc, StateRead* old_state_read) override {
-    return predicate_;
-  }
-
- private:
-  Node* predicate_;
-};
-
 TEST_F(ProcConversionTestFixture, ProcWithDynamicStateReads) {
   const std::string ir_text = R"(package test
 chan out(bits[32], id=1, kind=streaming, ops=send_only, flow_control=ready_valid)
@@ -6519,16 +6505,12 @@ proc alternating_counter(counter0: bits[32], counter1: bits[32], index: bits[1],
 
   XLS_ASSERT_OK_AND_ASSIGN(Proc * proc,
                            package->GetProc("alternating_counter"));
-  AddPredicate only_on_0(*proc->GetNode("index_is_0"));
-  AddPredicate only_on_1(*proc->GetNode("index_is_1"));
   XLS_ASSERT_OK(
-      proc->TransformStateElement(*proc->GetStateElementByName("counter0"),
-                                  Value(UBits(0, 32)), only_on_0)
-          .status());
+      proc->GetStateReadByStateElement(*proc->GetStateElementByName("counter0"))
+          ->SetPredicate(*proc->GetNode("index_is_0")));
   XLS_ASSERT_OK(
-      proc->TransformStateElement(*proc->GetStateElementByName("counter1"),
-                                  Value(UBits(5, 32)), only_on_1)
-          .status());
+      proc->GetStateReadByStateElement(*proc->GetStateElementByName("counter1"))
+          ->SetPredicate(*proc->GetNode("index_is_1")));
 
   ASSERT_THAT(proc->next_values(*proc->GetStateElementByName("counter0")),
               SizeIs(1));
@@ -6630,16 +6612,12 @@ proc alternating_counter(counter0: bits[32], counter1: bits[32], index: bits[1],
 
   XLS_ASSERT_OK_AND_ASSIGN(Proc * proc,
                            package->GetProc("alternating_counter"));
-  AddPredicate only_on_0(*proc->GetNode("index_is_0"));
-  AddPredicate only_on_1(*proc->GetNode("index_is_1"));
   XLS_ASSERT_OK(
-      proc->TransformStateElement(*proc->GetStateElementByName("counter0"),
-                                  Value(UBits(0, 32)), only_on_0)
-          .status());
+      proc->GetStateReadByStateElement(*proc->GetStateElementByName("counter0"))
+          ->SetPredicate(*proc->GetNode("index_is_0")));
   XLS_ASSERT_OK(
-      proc->TransformStateElement(*proc->GetStateElementByName("counter1"),
-                                  Value(UBits(5, 32)), only_on_1)
-          .status());
+      proc->GetStateReadByStateElement(*proc->GetStateElementByName("counter1"))
+          ->SetPredicate(*proc->GetNode("index_is_1")));
 
   SchedulingOptions scheduling_options =
       SchedulingOptions()
