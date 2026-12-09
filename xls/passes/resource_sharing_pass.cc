@@ -512,13 +512,14 @@ ResourceSharingPass::ComputeFoldingGraph(
 
 bool GreaterBitwidthComparator(const BinaryFoldingAction* a0,
                                const BinaryFoldingAction* a1) {
-  const Node* a0_source = a0->GetFrom();
-  const Node* a1_source = a1->GetFrom();
+  const Node* a0_source = a0->GetFromOrPart();
+  const Node* a1_source = a1->GetFromOrPart();
   int64_t a0_bitwidth = a0_source->BitCountOrDie();
   int64_t a1_bitwidth = a1_source->BitCountOrDie();
   if (a0_bitwidth == a1_bitwidth) {
     // Use ID for a deterministic tiebreaker.
-    return a0_source->id() < a1_source->id();
+    return std::make_pair(a0->GetFromId(), a0->GetToId()) <
+           std::make_pair(a1->GetFromId(), a1->GetToId());
   }
   return a0_bitwidth > a1_bitwidth;
 }
@@ -613,20 +614,21 @@ SelectFoldingActionsBasedOnCliques(
     VLOG(3) << "  New clique";
 
     // Get the destination that is shared among all elements in the clique
-    BinaryFoldingAction* first_action = *clique.begin();
-    Node* to = first_action->GetTo();
+    Node* to = (*clique.begin())->GetTo();
     VLOG(3) << "    To: " << to->ToString();
 
-    // Get the nodes to map into the destination
+    // Get the nodes to map into the destination, grouped by target part. If no
+    // decomposition of the destination is done, this will be a single group. If
+    // a decomposition is done, this will be one group per destination part used
+    // in folding(s) in the clique.
     //
     // This step requires to translate a clique into a star where the center is
     // the common destination chosen for the entire clique.
     // For now, we choose a random element of the clique as the center of the
     // start. Later, we should find a good heuristic to pick a candidate that
     // lead to a better PPA.
-    std::vector<BinaryFoldingAction*> folds;
-    folds.reserve(clique.size());
-    double area_saved = 0;
+    absl::btree_map<NodeOrPartId, std::vector<BinaryFoldingAction*>>
+        folds_by_target;
     for (BinaryFoldingAction* binary_folding : clique) {
       if (binary_folding->GetTo() != to) {
         // We can skip this binary folding because it doesn't target the
@@ -634,25 +636,33 @@ SelectFoldingActionsBasedOnCliques(
         continue;
       }
       VLOG(3) << "    From: " << binary_folding->GetFrom()->ToString();
-      folds.push_back(binary_folding);
-      area_saved += binary_folding->area_saved();
-    }
-    absl::c_sort(folds, GreaterBitwidthComparator);
-
-    // Confirm equivalence mapping can handle the sources simultaneously.
-    XLS_ASSIGN_OR_RETURN(
-        std::optional<NodeToMappings> mappings,
-        ResourceSharingPass::CompatibleNaryMappings(folds, eq_mapper));
-    if (!mappings.has_value()) {
-      continue;
+      folds_by_target[binary_folding->GetToId()].push_back(binary_folding);
     }
 
-    // Create a single n-ary folding action for the whole clique
-    std::unique_ptr<NaryFoldingAction> new_action;
-    XLS_ASSIGN_OR_RETURN(new_action, ResourceSharingPass::MakeNaryFoldingAction(
-                                         folds, area_saved, visibility,
-                                         std::move(*mappings), config));
-    folding_actions_to_perform.push_back(std::move(new_action));
+    for (auto& [target, folds] : folds_by_target) {
+      absl::c_sort(folds, GreaterBitwidthComparator);
+
+      // Confirm equivalence mapping can handle the sources simultaneously.
+      XLS_ASSIGN_OR_RETURN(
+          std::optional<NodeToMappings> mappings,
+          ResourceSharingPass::CompatibleNaryMappings(folds, eq_mapper));
+      if (!mappings.has_value()) {
+        continue;
+      }
+
+      double area_saved = 0;
+      for (BinaryFoldingAction* binary_folding : folds) {
+        area_saved += binary_folding->area_saved();
+      }
+
+      // Create a single n-ary folding action for the whole clique
+      std::unique_ptr<NaryFoldingAction> new_action;
+      XLS_ASSIGN_OR_RETURN(
+          new_action,
+          ResourceSharingPass::MakeNaryFoldingAction(
+              folds, area_saved, visibility, std::move(*mappings), config));
+      folding_actions_to_perform.push_back(std::move(new_action));
+    }
   }
 
   // Sort the cliques based on their size
@@ -720,19 +730,24 @@ bool CanFoldTogether(
     const absl::btree_set<ResourceSharingPass::MutuallyExclPair>&
         mutual_exclusivity,
     const BinaryFoldingAction& next, const BinaryFoldingAction& previous) {
-  if (previous.GetTo() != next.GetTo()) {
+  if (previous.GetTo() != next.GetTo() ||
+      previous.to_composition() != next.to_composition()) {
     return false;
   }
-  Node* prev_node = previous.GetFrom();
-  Node* next_node = next.GetFrom();
+  Node* prev_from = previous.GetFrom();
+  Node* next_from = next.GetFrom();
+  // Don't fold a source into itself.
+  if (prev_from == next_from) {
+    return false;
+  }
   if (mutual_exclusivity.contains(
-          ResourceSharingPass::MutuallyExclPair(prev_node, next_node))) {
+          ResourceSharingPass::MutuallyExclPair(prev_from, next_from))) {
     return true;
   }
   VLOG(4) << "        Excluding the following source because it is not "
              "mutually exclusive with the previous source:";
-  VLOG(4) << "          Source excluded = " << next_node->ToString();
-  VLOG(4) << "          Previous source = " << prev_node->ToString();
+  VLOG(4) << "          Source excluded = " << next_from->ToString();
+  VLOG(4) << "          Previous source = " << prev_from->ToString();
   return false;
 }
 
@@ -753,7 +768,7 @@ absl::StatusOr<NaryFoldEstimate> SelectSubsetOfFolds(
   absl::flat_hash_map<Node*, std::vector<double>> dest_to_input_select_areas;
   for (BinaryFoldingAction* folding : possible_folds) {
     // Get the source of the binary folding
-    Node* from = folding->GetFrom();
+    Node* from = folding->GetFromOrPart();
     VLOG(4) << "        From " << from->ToString();
 
     // Estimate the area this folding will save
@@ -763,7 +778,7 @@ absl::StatusOr<NaryFoldEstimate> SelectSubsetOfFolds(
 
     // Estimate the area overhead that will be paid to forward inputs of
     // the destination of the folding.
-    Node* destination = folding->GetTo();
+    Node* destination = folding->GetToOrPart();
     auto [it_cache, inserted] =
         dest_to_input_select_areas.try_emplace(destination);
     if (inserted) {
@@ -857,8 +872,8 @@ absl::StatusOr<NaryFoldEstimate> SelectSubsetOfFolds(
 //
 // As the number of nodes folded together increases, it becomes very likely
 // that too much delay is introduced and the folding will be discarded. Also,
-// only one n-ary fold upon a given destination node will be selected in the
-// very end.
+// only one n-ary fold upon a given destination node, or part, will be selected
+// in the very end.
 //
 // To bound complexity by some factor of O(folds) instead of O(folds^2) in our
 // search for the best n-ary folds, we limit the number of nodes we attempt to
@@ -869,11 +884,11 @@ struct DestinationFoldingLimits {
   int64_t max_batch_size = 20;
 };
 
-// Return the list of legal and profitable n-ary folding actions that target a
-// given node
+// Returns the list of legal and profitable n-ary folding actions that target a
+// given node, or its decomposed parts.
 absl::StatusOr<std::vector<std::unique_ptr<NaryFoldingAction>>>
 ListOfFoldingActionsWithDestination(
-    Node* n, FoldingGraph* folding_graph,
+    Node* n, std::vector<BinaryFoldingAction*> edges_to_n,
     const absl::btree_set<ResourceSharingPass::MutuallyExclPair>&
         mutual_exclusivity,
     const ResourceSharingPass::VisibilityAnalyses& visibility,
@@ -885,19 +900,11 @@ ListOfFoldingActionsWithDestination(
     DestinationFoldingLimits limits = {}) {
   std::vector<std::unique_ptr<NaryFoldingAction>>
       potential_folding_actions_to_perform;
-
-  // Fetch the in degree of @n
-  uint64_t n_in_degree = folding_graph->GetInDegree(n);
-  if (n_in_degree == 0) {
+  if (edges_to_n.empty()) {
     return potential_folding_actions_to_perform;
   }
   VLOG(3) << "";
-  VLOG(3) << "    [In-degree=" << n_in_degree << "] " << n;
-
-  // Get all edges that end to @n
-  std::vector<BinaryFoldingAction*> edges_to_n = folding_graph->GetEdgesTo(n);
-  XLS_RET_CHECK_GT(edges_to_n.size(), 0);
-  XLS_RET_CHECK_EQ(edges_to_n.size(), n_in_degree);
+  VLOG(3) << "    [In-degree=" << edges_to_n.size() << "] " << n;
 
   // Remove folding actions that are from a node that is not mutually
   // exclusive with all the others.
@@ -911,6 +918,9 @@ ListOfFoldingActionsWithDestination(
   // instruction in the set is mutually exclusive with all other members. as
   // well as with the destination @n of that potential n-ary fold.
   std::vector<std::vector<BinaryFoldingAction*>> subsets_of_edges_to_n;
+  // If a node is decomposed, we want the limit on number of batches to be
+  // counted separately per part.
+  absl::flat_hash_map<Node*, int64_t> batches_for_target;
   for (auto fold : edges_to_n) {
     bool found_batch = false;
     for (auto& batch : subsets_of_edges_to_n) {
@@ -938,10 +948,11 @@ ListOfFoldingActionsWithDestination(
       }
     }
     if (!found_batch) {
-      if (static_cast<int64_t>(subsets_of_edges_to_n.size()) >=
-          limits.max_batches) {
-        break;
+      int64_t& num_batches = batches_for_target[fold->GetToOrPart()];
+      if (num_batches >= limits.max_batches) {
+        continue;
       }
+      ++num_batches;
       subsets_of_edges_to_n.push_back({fold});
     }
   }
@@ -1557,8 +1568,8 @@ void SortFoldingActionsInDescendingOrderOfTheirAreaSavings(
       f1_id *= -1;
     }
 
-    if (auto cmp =
-            std::tie(f0_delay_total, f0_id) <=> std::tie(f1_delay_total, f1_id);
+    if (auto cmp = std::make_tuple(f0_delay_total, f0_id, f0->GetToId()) <=>
+                   std::make_tuple(f1_delay_total, f1_id, f1->GetToId());
         cmp != 0) {
       return cmp < 0;
     }
@@ -1568,43 +1579,45 @@ void SortFoldingActionsInDescendingOrderOfTheirAreaSavings(
         f0->GetFrom(), f1->GetFrom(),
         [](const NaryFoldingAction::NodeVisibility& a,
            const NaryFoldingAction::NodeVisibility& b) {
-          return a.node->id() < b.node->id();
+          return a.GetNodeOrPartId() < b.GetNodeOrPartId();
         });
   };
   absl::c_sort(folding_actions, area_comparator);
 }
 
-// This function sorts the IR nodes in @nodes based on their in-degree withing
-// the folding graph.
-void SortNodesInDescendingOrderOfTheirInDegree(std::vector<Node*>& nodes,
-                                               FoldingGraph* folding_graph) {
-  auto node_degree_comparator = [folding_graph](Node* n0, Node* n1) {
-    // Nodes with higher in-degree comes first
-    uint64_t n0_in_degree = folding_graph->GetInDegree(n0);
-    uint64_t n1_in_degree = folding_graph->GetInDegree(n1);
-    if (n0_in_degree > n1_in_degree) {
-      return true;
-    }
-    if (n0_in_degree < n1_in_degree) {
-      return false;
-    }
+// The edges that fold into the given destination node.
+struct DestinationEdges {
+  Node* destination;
+  std::vector<BinaryFoldingAction*> edges;
+};
 
-    // Sort the nodes with the same in-degree based on their out-degrees: nodes
-    // with lower out-degree comes first.
-    uint64_t n0_out_degree = folding_graph->GetInDegree(n0);
-    uint64_t n1_out_degree = folding_graph->GetInDegree(n1);
-    if (n0_out_degree < n1_out_degree) {
-      return true;
-    }
-    if (n0_out_degree > n1_out_degree) {
-      return false;
-    }
-
-    // Sort the nodes with the same in-degree and out-degree based on their IDs.
-    // This will make the sorting deterministic
-    return n0->id() < n1->id();
-  };
-  absl::c_sort(nodes, node_degree_comparator);
+// Groups folding graph edges by their parent IR destination node (`GetTo()`),
+// sorted in descending order of incoming edge count with ties broken by node
+// ID. Grouping across both [un]decomposed parts of a parent IR node ensures
+// n-ary selection considers competing [un]decomposed foldings on the parent.
+std::vector<DestinationEdges> GroupEdgesByDestinationInDescendingInDegreeOrder(
+    FoldingGraph* folding_graph) {
+  absl::flat_hash_map<Node*, std::vector<BinaryFoldingAction*>>
+      edges_by_destination;
+  for (BinaryFoldingAction* edge : folding_graph->GetEdges()) {
+    edges_by_destination[edge->GetTo()].push_back(edge);
+  }
+  std::vector<DestinationEdges> grouped;
+  grouped.reserve(edges_by_destination.size());
+  for (auto& [destination, edges] : edges_by_destination) {
+    grouped.push_back(DestinationEdges{
+        .destination = destination,
+        .edges = std::move(edges),
+    });
+  }
+  absl::c_sort(grouped,
+               [](const DestinationEdges& a, const DestinationEdges& b) {
+                 if (a.edges.size() != b.edges.size()) {
+                   return a.edges.size() > b.edges.size();
+                 }
+                 return a.destination->id() < b.destination->id();
+               });
+  return grouped;
 }
 
 // This function implements the heuristic that selects the sub-set of legal
@@ -1630,34 +1643,26 @@ SelectFoldingActionsBasedOnInDegree(
     const NodeEquivalenceMapper& eq_mapper,
     const ResourceSharingPass::Config& config,
     VisibilityEstimator* visibility_estimator) {
-  // Get the nodes of the folding graph
-  std::vector<Node*> nodes = folding_graph->GetNodes();
-
-  // Prioritize folding actions where the target is a node with higher
-  // in-degree.
-  //
-  // To do so, the next code sorts the nodes based on their in-degree.
-  SortNodesInDescendingOrderOfTheirInDegree(nodes, folding_graph);
+  std::vector<DestinationEdges> destinations =
+      GroupEdgesByDestinationInDescendingInDegreeOrder(folding_graph);
 
   // Generate a list of all n-ary folding actions starting from targeting as
   // destination the node with the highest in-degree and go through the rest of
   // the nodes (as next potential folding destinations) in descending order of
   // their in-degree.
-  //
-  // The next code assumes @nodes is sorted in descending order based on the
-  // node's in-degree within the folding graph.
   VLOG(3) << "  Generate a list of possible n-ary folding actions to perform";
   std::vector<std::unique_ptr<NaryFoldingAction>>
       potential_folding_actions_to_perform;
-  for (Node* n : nodes) {
-    // Generate the list of profitable n-ary folding actions that have @n as
-    // destination.
+  for (DestinationEdges& dest : destinations) {
+    // Generate the list of profitable n-ary folding actions that have
+    // `dest.destination` as destination.
     XLS_ASSIGN_OR_RETURN(
         std::vector<std::unique_ptr<NaryFoldingAction>>
             foldings_with_n_as_destination,
         ListOfFoldingActionsWithDestination(
-            n, folding_graph, mutual_exclusivity, visibility, area_estimator,
-            critical_path_delay, eq_mapper, config, visibility_estimator));
+            dest.destination, std::move(dest.edges), mutual_exclusivity,
+            visibility, area_estimator, critical_path_delay, eq_mapper, config,
+            visibility_estimator));
 
     // Append such list to the list of all profitable n-ary folding actions.
     for (std::unique_ptr<NaryFoldingAction>& folding :
@@ -1734,22 +1739,13 @@ SelectAllFoldingActions(
     const NodeEquivalenceMapper& eq_mapper,
     const ResourceSharingPass::Config& config,
     VisibilityEstimator* visibility_estimator) {
-  // Get the nodes of the folding graph
-  std::vector<Node*> nodes = folding_graph->GetNodes();
-
-  // Prioritize folding actions where the target is a node with higher
-  // in-degree.
-  //
-  // To do so, the next code sorts the nodes based on their in-degree.
-  SortNodesInDescendingOrderOfTheirInDegree(nodes, folding_graph);
+  std::vector<DestinationEdges> destinations =
+      GroupEdgesByDestinationInDescendingInDegreeOrder(folding_graph);
 
   // Generate a list of all n-ary folding actions starting from targeting as
   // destination the node with the highest in-degree and go through the rest of
   // the nodes (as next potential folding destinations) in descending order of
   // their in-degree.
-  //
-  // The next code assumes @nodes is sorted in descending order based on the
-  // node's in-degree within the folding graph.
   VLOG(3) << "  Generate a list of possible n-ary folding actions to perform";
   std::vector<std::unique_ptr<NaryFoldingAction>>
       potential_folding_actions_to_perform;
@@ -1767,16 +1763,16 @@ SelectAllFoldingActions(
       .max_batches = std::numeric_limits<int64_t>::max(),
       .max_batch_size = std::numeric_limits<int64_t>::max(),
   };
-  for (Node* n : nodes) {
-    // Generate the list of legal n-ary folding actions that have @n as
-    // destination.
+  for (DestinationEdges& dest : destinations) {
+    // Generate the list of legal n-ary folding actions to the destination.
     XLS_ASSIGN_OR_RETURN(
         std::vector<std::unique_ptr<NaryFoldingAction>>
             foldings_with_n_as_destination,
         ListOfFoldingActionsWithDestination(
-            n, folding_graph, mutual_exclusivity, visibility, area_estimator,
-            critical_path_delay, eq_mapper, unlimited_delay_area_config,
-            visibility_estimator, unlimited_batches));
+            dest.destination, std::move(dest.edges), mutual_exclusivity,
+            visibility, area_estimator, critical_path_delay, eq_mapper,
+            unlimited_delay_area_config, visibility_estimator,
+            unlimited_batches));
 
     // Append such list to the list of all profitable n-ary folding actions.
     for (std::unique_ptr<NaryFoldingAction>& folding :
@@ -1840,7 +1836,7 @@ SelectRandomlyFoldingActions(
     BinaryFoldingAction* edge = edges[index];
 
     // Keep track of the current edge
-    indexes_of_selected_edges[edge->GetTo()].push_back(index);
+    indexes_of_selected_edges[edge->GetToOrPart()].push_back(index);
   }
 
   // Merge chosen binary folding actions that have the same destination
@@ -1903,6 +1899,9 @@ SelectFoldingActions(
     const NodeEquivalenceMapper& eq_mapper,
     const ResourceSharingPass::Config& config,
     VisibilityEstimator* visibility_estimator) {
+  // Verify that the folding graph has unique composition ids on decomposition
+  // instances to ensure deterministic ordering.
+  XLS_RETURN_IF_ERROR(VerifyUniqueCompositionIds(folding_graph->GetEdges()));
   std::vector<std::unique_ptr<NaryFoldingAction>> folding_actions_to_perform;
   VLOG(3) << "Choosing the best folding actions";
 
