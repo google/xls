@@ -663,6 +663,8 @@ cc_binary(
     deps = [
         ":pass_metrics",
         "//xls/codegen:codegen_result",
+        "//xls/codegen:module_signature",
+        "//xls/codegen:module_signature_cc_proto",
         "//xls/codegen_v_1_5:passes",
         "//xls/common:exit_status",
         "//xls/common:init_xls",

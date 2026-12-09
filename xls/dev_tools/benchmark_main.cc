@@ -42,6 +42,8 @@
 #include "absl/time/time.h"
 #include "absl/types/span.h"
 #include "xls/codegen/codegen_result.h"
+#include "xls/codegen/module_signature.h"
+#include "xls/codegen/module_signature.pb.h"
 #include "xls/common/exit_status.h"
 #include "xls/common/file/filesystem.h"
 #include "xls/common/init_xls.h"
@@ -712,6 +714,31 @@ absl::Status AnalyzeAndPrintCriticalPath(
   return absl::OkStatus();
 }
 
+absl::StatusOr<Block*> FindTopBlock(
+    const Package& package, const verilog::CodegenResult& codegen_result) {
+  if (package.GetTop().has_value() && package.GetTop().value()->IsBlock()) {
+    return package.GetTop().value()->AsBlockOrDie();
+  }
+  // Codegen 1.0 and 2.0 do not update package->GetTop() to the top block, so
+  // resolve it from the generated top module signature before falling back.
+  std::string_view module_name = codegen_result.signature.module_name();
+  if (!module_name.empty()) {
+    if (std::optional<Block*> block = package.TryGetBlock(module_name);
+        block.has_value()) {
+      return *block;
+    }
+    for (const std::unique_ptr<Block>& block : package.blocks()) {
+      if (block->GetSignature().has_value() &&
+          block->GetSignature()->module_name() == module_name) {
+        return block.get();
+      }
+    }
+  }
+  XLS_RET_CHECK(!package.blocks().empty())
+      << "Expected at least one block after codegen.";
+  return package.blocks()[0].get();
+}
+
 absl::Status RealMain(std::string_view path) {
   VLOG(1) << "Reading contents at path: " << path;
   XLS_ASSIGN_OR_RETURN(std::string contents, GetFileContents(path));
@@ -884,8 +911,10 @@ absl::Status RealMain(std::string_view path) {
     std::cout << proc_info;
 
     if (absl::GetFlag(FLAGS_run_evaluators)) {
-      XLS_RETURN_IF_ERROR(
-          RunInterpreterAndJit(package->blocks()[0].get(), "block"));
+      XLS_ASSIGN_OR_RETURN(Block * top_block,
+                           FindTopBlock(*package, codegen_result));
+      VLOG(1) << "Evaluating block: " << top_block->name();
+      XLS_RETURN_IF_ERROR(RunInterpreterAndJit(top_block, "block"));
     }
   }
 

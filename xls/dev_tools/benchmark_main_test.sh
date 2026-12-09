@@ -7,8 +7,11 @@ die () {
   exit 1
 }
 
-# Run the benchmark
-${MY_BENCHMARK_FILE} || die "Failed in ${MY_BENCHMARK_FILE}"
+# Run the benchmark and verify that block evaluation elaborates the top
+# container block (ProcName) rather than blocks()[0].
+BENCHMARK_LOG="${TEST_TMPDIR}/proc_network_benchmark.log"
+${MY_BENCHMARK_FILE} --vmodule=benchmark_main=1 --stderrthreshold=0 2> "${BENCHMARK_LOG}" || die "Failed in ${MY_BENCHMARK_FILE}: $(cat "${BENCHMARK_LOG}")"
+grep -E "Evaluating block: ProcName$" "${BENCHMARK_LOG}" || die "Expected benchmark_main to evaluate top block ProcName, got: $(cat "${BENCHMARK_LOG}")"
 
 # Verify fractional square-micron area is preserved without integer truncation.
 BENCHMARK_MAIN="./xls/dev_tools/benchmark_main"
@@ -57,5 +60,37 @@ echo -e 'top: "__benchmark_main_flags_test__inv"\narea_model: "asap7"\ndelay_mod
 PIPELINE_OUTPUT=$("${BENCHMARK_MAIN}" --opt_options_proto="${OPT_PIPELINE_PROTO}" --pipeline_stages=2 --run_evaluators=false "${MULTI_FN_IR}") || die "Failed running pipeline benchmark_main with delay_model from --opt_options_proto"
 echo "${PIPELINE_OUTPUT}" | grep -F "Total area: 0.0437 um2" || die "Expected inv Total area 0.0437 um2 for pipeline run, got: ${PIPELINE_OUTPUT}"
 echo "${PIPELINE_OUTPUT}" | grep -E "Lines of Verilog: [0-9]+" || die "Expected Lines of Verilog in pipeline output, got: ${PIPELINE_OUTPUT}"
+
+# Verify Codegen 1.0 multi-proc stitching also evaluates the stitched top block
+# (where package->GetTop() remains a Proc) rather than blocks()[0]. Even with
+# the top proc declared last, blocks()[0] is the top proc's leaf block (renamed
+# to stitched_top__1), while the stitched container is appended last.
+MULTI_PROC_V1_IR="${TEST_TMPDIR}/multi_proc_v1.ir"
+cat > "${MULTI_PROC_V1_IR}" <<EOF
+package multi_proc_v1
+
+chan data_in(bits[8], id=0, kind=streaming, ops=receive_only, flow_control=ready_valid)
+chan data_out(bits[8], id=1, kind=streaming, ops=send_only, flow_control=ready_valid)
+chan mid(bits[8], id=2, kind=streaming, ops=send_receive, flow_control=ready_valid, fifo_depth=1, bypass=false, register_push_outputs=true, register_pop_outputs=false)
+
+proc p1() {
+  tok: token = literal(value=token)
+  rcv: (token, bits[8]) = receive(tok, channel=mid)
+  rcv_tok: token = tuple_index(rcv, index=0)
+  data: bits[8] = tuple_index(rcv, index=1)
+  snd: token = send(rcv_tok, data, channel=data_out)
+}
+
+top proc p0() {
+  tok: token = literal(value=token)
+  rcv: (token, bits[8]) = receive(tok, channel=data_in)
+  rcv_tok: token = tuple_index(rcv, index=0)
+  data: bits[8] = tuple_index(rcv, index=1)
+  snd: token = send(rcv_tok, data, channel=mid)
+}
+EOF
+V1_BENCHMARK_LOG="${TEST_TMPDIR}/multi_proc_v1_benchmark.log"
+"${BENCHMARK_MAIN}" --codegen_version=1 --module_name=stitched_top --pipeline_stages=1 --delay_model=unit --reset=rst --vmodule=benchmark_main=1 --stderrthreshold=0 "${MULTI_PROC_V1_IR}" 2> "${V1_BENCHMARK_LOG}" || die "Failed running Codegen 1.0 multi-proc benchmark_main: $(cat "${V1_BENCHMARK_LOG}")"
+grep -E "Evaluating block: stitched_top$" "${V1_BENCHMARK_LOG}" || die "Expected Codegen 1.0 benchmark_main to evaluate stitched_top, got: $(cat "${V1_BENCHMARK_LOG}")"
 
 echo "PASS"
