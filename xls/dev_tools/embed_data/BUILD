@@ -34,7 +34,6 @@ py_binary(
         "//xls/common:runfiles",
         "@abseil-py//absl:app",
         "@abseil-py//absl/flags",
-        "@xls_pip_deps//jinja2",
     ],
 )
 

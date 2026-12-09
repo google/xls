@@ -1,11 +1,11 @@
-#include "{{embed.header_file}}"
+#include "${header_file}"
 
 #include <cstdint>
 #include "absl/types/span.h"
 
-namespace {{embed.namespace}} {
+namespace ${namespace} {
 
-absl::Span<uint8_t const> {{embed.accessor}}() {
+absl::Span<uint8_t const> ${accessor}() {
   static constexpr uint8_t data[] = {
     // TODO(allight): Also allow gcc to use this?
 #if (defined(__clang_major__) && __clang_major__ >= 19) && !defined(XLS_TEST_FORCE_DISABLE_HASH_EMBED)
@@ -16,7 +16,7 @@ absl::Span<uint8_t const> {{embed.accessor}}() {
     // Technically we are using a c23 feature here but clang and gcc both
     // support it already so not really a big deal. It's also a lot faster to
     // compile.
-    #embed "{{embed.embed_path}}"
+    #embed "${embed_path}"
 
 #pragma clang diagnostic pop
 #else
@@ -24,11 +24,11 @@ absl::Span<uint8_t const> {{embed.accessor}}() {
 #pragma clang diagnostic warning "-W#warnings"
 #warning "Unable to use #embed. Maybe update to a clang >= 19."
     // Just in case the compiler can't handle embed.
-    {{ embed.data_file_contents }}
+    ${data_file_contents}
 #pragma clang diagnostic pop
 #endif
   };
   return absl::MakeConstSpan(data);
 }
 
-}  // namespace {{embed.namespace}}
+}  // namespace ${namespace}

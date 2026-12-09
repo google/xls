@@ -18,10 +18,10 @@
 from collections.abc import Sequence
 import dataclasses
 import os
+import string
 
 from absl import app
 from absl import flags
-import jinja2
 
 from xls.common import runfiles
 
@@ -93,24 +93,24 @@ def main(argv: Sequence[str]) -> None:
       header_file=_HEADER_INCLUDE_PATH.value or _OUTPUT_HEADER.value,
       data_file_contents=", ".join(str(int(x)) for x in contents),
   )
-  env = jinja2.Environment(undefined=jinja2.StrictUndefined)
+  mapping = dataclasses.asdict(emb)
   with open(_OUTPUT_SOURCE.value, "wt") as cc_file:
-    cc_template = env.from_string(
+    cc_template = string.Template(
         runfiles.get_contents_as_text(
             "xls/dev_tools/embed_data/embedded_data.cc.tmpl"
-        )
+        ).rstrip("\n")
     )
     cc_file.write("// Generated File. Do not edit.\n")
-    cc_file.write(cc_template.render({"embed": emb}))
+    cc_file.write(cc_template.substitute(mapping))
     cc_file.write("\n")
   with open(_OUTPUT_HEADER.value, "wt") as h_file:
-    h_template = env.from_string(
+    h_template = string.Template(
         runfiles.get_contents_as_text(
             "xls/dev_tools/embed_data/embedded_data.h.tmpl"
-        )
+        ).rstrip("\n")
     )
     h_file.write("// Generated File. Do not edit.\n")
-    h_file.write(h_template.render({"embed": emb}))
+    h_file.write(h_template.substitute(mapping))
     h_file.write("\n")
 
 

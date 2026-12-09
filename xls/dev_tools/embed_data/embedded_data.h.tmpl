@@ -3,7 +3,7 @@
 #include <cstdint>
 #include "absl/types/span.h"
 
-namespace {{embed.namespace}} {
-// Get the contents of {{embed.data_file}}.
-absl::Span<uint8_t const> {{embed.accessor}}();
-}  // namespace {{embed.namespace}}
+namespace ${namespace} {
+// Get the contents of ${data_file}.
+absl::Span<uint8_t const> ${accessor}();
+}  // namespace ${namespace}
