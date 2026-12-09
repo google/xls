@@ -32,6 +32,7 @@
 #include "xls/ir/nodes.h"
 #include "xls/ir/op.h"
 #include "xls/ir/topo_sort.h"
+#include "xls/ir/type.h"
 #include "xls/ir/value.h"
 #include "xls/passes/bdd_query_engine.h"
 #include "xls/passes/pass_base.h"
@@ -59,6 +60,13 @@ absl::StatusOr<bool> PrioritySelectReductionPass::RunInternal(
       PrioritySelect* sel = node->As<PrioritySelect>();
       Node* selector = sel->selector();
       XLS_RET_CHECK(selector->GetType()->IsBits());
+      if (selector->BitCountOrDie() == 0) {
+        VLOG(2) << absl::StreamFormat(
+            "Replacing empty priority_sel with default value: %v", *node);
+        XLS_RETURN_IF_ERROR(sel->ReplaceUsesWith(sel->default_value()));
+        changed = true;
+        continue;
+      }
       if (selector->BitCountOrDie() == 1) {
         // This can be converted to a select, which converts to neater Verilog.
         VLOG(2) << absl::StreamFormat("Rewriting to one-bit select: %v", *node);
@@ -72,6 +80,10 @@ absl::StatusOr<bool> PrioritySelectReductionPass::RunInternal(
         continue;
       }
 
+      if (TypeHasToken(sel->GetType())) {
+        // OneHotSelect cannot have a token-containing type.
+        continue;
+      }
       if (!query_engine.AtMostOneBitTrue(selector)) {
         // Selector may not be one-hot, so we need to be able to reject the
         // lower-priority cases.

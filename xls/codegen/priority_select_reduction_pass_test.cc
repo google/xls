@@ -31,6 +31,7 @@
 #include "xls/ir/ir_test_base.h"
 #include "xls/ir/nodes.h"
 #include "xls/ir/package.h"
+#include "xls/ir/value.h"
 #include "xls/passes/dce_pass.h"
 #include "xls/passes/optimization_pass.h"
 #include "xls/passes/pass_base.h"
@@ -145,6 +146,58 @@ TEST_P(PrioritySelectReductionPassTest, AssertEmissionMatchesFlag) {
     }
   }
   EXPECT_EQ(found_assert, enable_asserts);
+}
+
+TEST_P(PrioritySelectReductionPassTest, EmptyCasesPrioritySelect) {
+  auto p = CreatePackage();
+  FunctionBuilder fb("f", p.get());
+  BValue sel = fb.Literal(UBits(0, 0));
+  BValue zero_def = fb.Literal(UBits(0, 8));
+  BValue param_def = fb.Param("def", p->GetBitsType(8));
+  BValue psel_zero = fb.PrioritySelect(sel, /*cases=*/{}, zero_def);
+  BValue psel_param = fb.PrioritySelect(sel, /*cases=*/{}, param_def);
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Function * f, fb.BuildWithReturnValue(fb.Tuple({psel_zero, psel_param})));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      CodegenContext context,
+      FunctionBaseToCombinationalBlock(
+          f, CodegenOptions().add_invariant_assertions(GetParam())));
+  const CodegenPassOptions pass_opts = {
+      .codegen_options = CodegenOptions().add_invariant_assertions(GetParam()),
+  };
+  PassResults results;
+  PrioritySelectReductionPass pass;
+  ASSERT_THAT(pass.Run(p.get(), pass_opts, &results, context),
+              IsOkAndHolds(true));
+  Block* block = context.top_block();
+  XLS_ASSERT_OK_AND_ASSIGN(Node * out_port, block->GetOutputPort("out"));
+  Node* out_tuple = out_port->operand(0);
+  ASSERT_TRUE(out_tuple->Is<Tuple>());
+  EXPECT_TRUE(out_tuple->operand(0)->Is<Literal>());
+  EXPECT_EQ(out_tuple->operand(0)->As<Literal>()->value(), Value(UBits(0, 8)));
+  EXPECT_TRUE(out_tuple->operand(1)->Is<InputPort>());
+  EXPECT_EQ(out_tuple->operand(1)->As<InputPort>()->GetName(), "def");
+}
+
+TEST_P(PrioritySelectReductionPassTest, TokenTypedPrioritySelectNotLowered) {
+  auto p = CreatePackage();
+  BlockBuilder bb(TestName(), p.get());
+  BValue one_hot_sel = bb.Literal(UBits(0b01, 2));
+  BValue t0 = bb.Literal(Value::Token());
+  BValue t1 = bb.Literal(Value::Token());
+  BValue td = bb.Literal(Value::Token());
+  bb.PrioritySelect(one_hot_sel, {t0, t1}, td);
+  XLS_ASSERT_OK_AND_ASSIGN(Block * block, bb.Build());
+
+  CodegenContext context(block);
+  context.GetMetadataForBlock(block);
+  const CodegenPassOptions pass_opts = {
+      .codegen_options = CodegenOptions().add_invariant_assertions(GetParam()),
+  };
+  PassResults results;
+  PrioritySelectReductionPass pass;
+  EXPECT_THAT(pass.Run(p.get(), pass_opts, &results, context),
+              IsOkAndHolds(false));
 }
 
 INSTANTIATE_TEST_SUITE_P(AllConfigurations, PrioritySelectReductionPassTest,
