@@ -103,8 +103,8 @@ class RegisterCombiningPassTest : public IrTestBase {
     // TODO(allight): Recreates a block-conversion function.
     if (v.node()->Is<StateRead>()) {
       StateElement* state_element = v.node()->As<StateRead>()->state_element();
-      return Reg(MatchesRegex(
-          absl::StrFormat("p%d___%s__[0-9]+", s, state_element->name())));
+      return Reg(
+          MatchesRegex(absl::StrFormat("p%d___%s", s, state_element->name())));
     }
     return Reg(MatchesRegex(absl::StrFormat("p%d_%s", s, NodeName(v))));
   }

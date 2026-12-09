@@ -41,6 +41,7 @@
 #include "xls/data_structures/leaf_type_tree.h"
 #include "xls/ir/bits.h"
 #include "xls/ir/bits_ops.h"
+#include "xls/ir/block.h"
 #include "xls/ir/channel.h"
 #include "xls/ir/channel_ops.h"
 #include "xls/ir/function.h"
@@ -51,6 +52,7 @@
 #include "xls/ir/nodes.h"
 #include "xls/ir/op.h"
 #include "xls/ir/package.h"
+#include "xls/ir/register.h"
 #include "xls/ir/source_location.h"
 #include "xls/ir/ternary.h"
 #include "xls/ir/type_manager.h"
@@ -1610,6 +1612,28 @@ TEST_F(NodeUtilTest, PrioritySelectOfConcatIfNeeded) {
   EXPECT_THAT(solver_result, solvers::IsProvenTrue())
       << f->DumpIr(solvers::CounterExampleAnnotator(
              std::get<solvers::ProvenFalse>(solver_result)));
+}
+
+TEST_F(NodeUtilTest, RegisterOrNodeName) {
+  auto p = CreatePackage();
+  BlockBuilder bb(TestName(), p.get());
+  XLS_ASSERT_OK(bb.block()->AddClockPort("clk"));
+  BValue in = bb.InputPort("in", p->GetBitsType(32));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Register * reg, bb.block()->AddRegister("p0_v0", p->GetBitsType(32)));
+  bb.RegisterWrite(reg, in);
+  BValue reg_read = bb.RegisterRead(reg, SourceInfo(), "p0_v0__1");
+  BValue named_add = bb.Add(in, reg_read, SourceInfo(), "my_add");
+  BValue unnamed_add = bb.Add(named_add, in);
+  bb.OutputPort("out", unnamed_add);
+  XLS_ASSERT_OK(bb.Build().status());
+
+  EXPECT_EQ(reg_read.node()->GetName(), "p0_v0__1");
+  EXPECT_EQ(RegisterOrNodeName(reg_read.node()), "p0_v0");
+  EXPECT_EQ(RegisterOrNodeName(named_add.node()), "my_add");
+  EXPECT_FALSE(unnamed_add.node()->HasAssignedName());
+  EXPECT_EQ(RegisterOrNodeName(unnamed_add.node()),
+            unnamed_add.node()->GetName());
 }
 
 }  // namespace

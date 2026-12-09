@@ -1015,6 +1015,16 @@ std::string NodeNameFormat(
       .value_or("");
 }
 
+// Returns the backing register's name for a `RegisterRead` node, or
+// `node->GetName()` otherwise.
+//
+// When `Register` declarations and `RegisterRead` nodes share a block node
+// namespace, a `RegisterRead` may receive a disambiguation suffix such as
+// `foo__1` while its `Register` keeps `foo`. Using the register's name avoids
+// propagating that suffix when deriving downstream names (for example, chained
+// pipeline register names).
+std::string RegisterOrNodeName(const Node* node);
+
 }  // namespace xls
 
 #endif  // XLS_IR_NODE_UTIL_H_

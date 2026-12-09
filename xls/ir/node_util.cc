@@ -53,6 +53,7 @@
 #include "xls/ir/nodes.h"
 #include "xls/ir/op.h"
 #include "xls/ir/proc.h"
+#include "xls/ir/register.h"
 #include "xls/ir/source_location.h"
 #include "xls/ir/ternary.h"
 #include "xls/ir/type.h"
@@ -1818,6 +1819,13 @@ absl::StatusOr<Node*> GenericSelect::CloneSelectLike(
                                                           new_cases, name);
               }},
       sel_);
+}
+
+std::string RegisterOrNodeName(const Node* node) {
+  if (node->Is<RegisterRead>()) {
+    return std::string(node->As<RegisterRead>()->GetRegister()->name());
+  }
+  return node->GetName();
 }
 
 }  // namespace xls

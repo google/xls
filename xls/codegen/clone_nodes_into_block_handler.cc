@@ -635,10 +635,11 @@ absl::Status CloneNodesIntoBlockHandler::AddNextPipelineStage(int64_t stage) {
     if (GetSchedule().IsLiveOutOfCycle(function_base_node, stage)) {
       Node* node = node_map_.at(function_base_node);
 
-      XLS_ASSIGN_OR_RETURN(Node * node_after_stage,
-                           CreatePipelineRegistersForNode(
-                               PipelineSignalName(node->GetName(), stage), node,
-                               stage, result_.pipeline_registers.at(stage)));
+      XLS_ASSIGN_OR_RETURN(
+          Node * node_after_stage,
+          CreatePipelineRegistersForNode(
+              PipelineSignalName(RegisterOrNodeName(node), stage), node, stage,
+              result_.pipeline_registers.at(stage)));
 
       node_map_[function_base_node] = node_after_stage;
     }

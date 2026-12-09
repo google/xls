@@ -1069,5 +1069,37 @@ TEST_F(PipelineRegisterInsertionPassTest,
               ElementsAre(m2::Register("p0_v0", m::Type("bits[32]"))));
 }
 
+TEST_F(PipelineRegisterInsertionPassTest,
+       PipelinedRegisterReadUsesRegisterName) {
+  auto p = CreatePackage();
+  ScheduledBlockBuilder sbb(TestName(), p.get());
+  XLS_ASSERT_OK(sbb.block()->AddClockPort("clk"));
+  BValue x = sbb.InputPort("x", p->GetBitsType(32));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Register * reg, sbb.block()->AddRegister("p0_v0", p->GetBitsType(32)));
+
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  sbb.RegisterWrite(reg, x);
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  BValue reg_read = sbb.RegisterRead(reg, SourceInfo(), "p0_v0__1");
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  sbb.OutputPort("out", reg_read);
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduledBlock * sb, sbb.Build());
+
+  EXPECT_THAT(Run(p.get()), IsOkAndHolds(true));
+  EXPECT_THAT(sb->GetRegisters(),
+              ElementsAre(m2::Register("p0_v0", m::Type("bits[32]")),
+                          m2::Register("p1_v0", m::Type("bits[32]"))));
+}
+
 }  // namespace
 }  // namespace xls::codegen
