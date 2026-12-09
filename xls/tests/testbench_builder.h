@@ -108,7 +108,7 @@ class TestbenchBuilder {
     return *this;
   }
 
-  Testbench<InputT, ResultT, ShardDataT, EnableT> Build();
+  Testbench<InputT, ResultT, ShardDataT> Build();
 
  private:
   uint64_t num_samples_ = 16 * 1024;
@@ -198,7 +198,7 @@ class TestbenchBuilder<
 // Shard-data-containing Build() implementation.
 template <typename InputT, typename ResultT, typename ShardDataT,
           typename EnableT>
-Testbench<InputT, ResultT, ShardDataT, EnableT>
+Testbench<InputT, ResultT, ShardDataT>
 TestbenchBuilder<InputT, ResultT, ShardDataT, EnableT>::Build() {
   auto index_to_input = this->index_to_input_.has_value()
                             ? this->index_to_input_.value()
