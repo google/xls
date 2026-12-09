@@ -108,12 +108,11 @@ class VisibilityExprBuilderTest : public IrTestBase {
       VLOG(3) << "edge: " << edge.operand->ToString() << " -> "
               << edge.node->ToString() << "\n";
     }
-    int64_t last_node_id = f->nodes_reversed().begin()->id();
     XLS_ASSIGN_OR_RETURN(AreaEstimator * ae, GetAreaEstimator("unit"));
     XLS_ASSIGN_OR_RETURN(DelayEstimator * de, GetDelayEstimator("unit"));
     BitProvenanceAnalysis bpa;
-    VisibilityEstimator estimator(last_node_id, analyses.bdd_engine.get(),
-                                  *analyses.nda, bpa, ae, de);
+    VisibilityEstimator estimator(analyses.bdd_engine.get(), *analyses.nda, bpa,
+                                  ae, de);
     XLS_ASSIGN_OR_RETURN(Node * expr,
                          estimator.BuildVisibilityIRExpr(
                              f, node, analyses.conditional_edges, sinks));
@@ -441,8 +440,7 @@ TEST_F(VisibilityExprBuilderTest, LivenessHalting) {
   // A callback that says 'and1' is not live!
   auto is_live_source = [&](Node* n) { return n != and1.node(); };
 
-  VisibilityEstimator estimator(f->nodes_reversed().begin()->id(),
-                                analyses.bdd_engine.get(), *analyses.nda, bpa,
+  VisibilityEstimator estimator(analyses.bdd_engine.get(), *analyses.nda, bpa,
                                 ae, de, is_live_source);
 
   XLS_ASSERT_OK_AND_ASSIGN(
@@ -458,8 +456,7 @@ TEST_F(VisibilityExprBuilderTest, LivenessHalting) {
 
   // Meanwhile, if we remove the liveness check, we should get the more general
   // visibility expression.
-  VisibilityEstimator unconstrained_estimator(f->nodes_reversed().begin()->id(),
-                                              analyses.bdd_engine.get(),
+  VisibilityEstimator unconstrained_estimator(analyses.bdd_engine.get(),
                                               *analyses.nda, bpa, ae, de);
   XLS_ASSERT_OK_AND_ASSIGN(Node * general_expr,
                            unconstrained_estimator.BuildVisibilityIRExpr(
@@ -530,8 +527,7 @@ TEST_F(VisibilityExprBuilderTest, AndPruning) {
   };
 
   VisibilityEstimator estimator(
-      f->nodes_reversed().begin()->id(), analyses.bdd_engine.get(),
-      *analyses.nda, bpa, ae, de,
+      analyses.bdd_engine.get(), *analyses.nda, bpa, ae, de,
       /*is_live_source=*/[](Node*) { return true; }, get_remaining_delay);
 
   XLS_ASSERT_OK_AND_ASSIGN(
@@ -543,8 +539,7 @@ TEST_F(VisibilityExprBuilderTest, AndPruning) {
   EXPECT_THAT(expr, m::And(m::Param("a"), m::Param("b")));
 
   // Without delay constraints, we should get the expected expression.
-  VisibilityEstimator unconstrained_estimator(f->nodes_reversed().begin()->id(),
-                                              analyses.bdd_engine.get(),
+  VisibilityEstimator unconstrained_estimator(analyses.bdd_engine.get(),
                                               *analyses.nda, bpa, ae, de);
   XLS_ASSERT_OK_AND_ASSIGN(
       Node * unconstrained_expr,
@@ -587,8 +582,7 @@ TEST_F(VisibilityExprBuilderTest, OrPruning) {
   };
 
   VisibilityEstimator estimator(
-      f->nodes_reversed().begin()->id(), analyses.bdd_engine.get(),
-      *analyses.nda, bpa, ae, de,
+      analyses.bdd_engine.get(), *analyses.nda, bpa, ae, de,
       /*is_live_source=*/[](Node*) { return true; }, get_remaining_delay);
   XLS_ASSERT_OK_AND_ASSIGN(
       Node * expr,
@@ -599,8 +593,7 @@ TEST_F(VisibilityExprBuilderTest, OrPruning) {
   EXPECT_THAT(expr, m::Literal(1));
 
   // Without delay constraints, we should get the expected OR expression.
-  VisibilityEstimator unconstrained_estimator(f->nodes_reversed().begin()->id(),
-                                              analyses.bdd_engine.get(),
+  VisibilityEstimator unconstrained_estimator(analyses.bdd_engine.get(),
                                               *analyses.nda, bpa, ae, de);
   XLS_ASSERT_OK_AND_ASSIGN(
       Node * unconstrained_expr,
@@ -633,8 +626,7 @@ TEST_F(VisibilityExprBuilderTest, SelectPruning) {
   };
 
   VisibilityEstimator estimator(
-      f->nodes_reversed().begin()->id(), analyses.bdd_engine.get(),
-      *analyses.nda, bpa, ae, de,
+      analyses.bdd_engine.get(), *analyses.nda, bpa, ae, de,
       /*is_live_source=*/[](Node*) { return true; }, get_remaining_delay);
 
   XLS_ASSERT_OK_AND_ASSIGN(
@@ -645,8 +637,7 @@ TEST_F(VisibilityExprBuilderTest, SelectPruning) {
   EXPECT_THAT(expr, m::Literal(1));
 
   // Without delay constraints, we should get the expected expression.
-  VisibilityEstimator unconstrained_estimator(f->nodes_reversed().begin()->id(),
-                                              analyses.bdd_engine.get(),
+  VisibilityEstimator unconstrained_estimator(analyses.bdd_engine.get(),
                                               *analyses.nda, bpa, ae, de);
   XLS_ASSERT_OK_AND_ASSIGN(
       Node * unconstrained_expr,
@@ -681,8 +672,7 @@ TEST_F(VisibilityExprBuilderTest, PriorityAndOneHotSelectPruning) {
   };
 
   VisibilityEstimator strict_estimator(
-      f->nodes_reversed().begin()->id(), analyses.bdd_engine.get(),
-      *analyses.nda, bpa, ae, de,
+      analyses.bdd_engine.get(), *analyses.nda, bpa, ae, de,
       /*is_live_source=*/[](Node*) { return true; }, strict_remaining_delay);
   EXPECT_THAT(strict_estimator.BuildVisibilityIRExpr(
                   f, x.node(), analyses.conditional_edges, /*sinks=*/{}),
@@ -696,8 +686,7 @@ TEST_F(VisibilityExprBuilderTest, PriorityAndOneHotSelectPruning) {
   };
 
   VisibilityEstimator flexible_estimator(
-      f->nodes_reversed().begin()->id(), analyses.bdd_engine.get(),
-      *analyses.nda, bpa, ae, de,
+      analyses.bdd_engine.get(), *analyses.nda, bpa, ae, de,
       /*is_live_source=*/[](Node*) { return true; }, flexible_remaining_delay);
   EXPECT_THAT(flexible_estimator.BuildVisibilityIRExpr(
                   f, x.node(), analyses.conditional_edges, /*sinks=*/{}),
@@ -725,8 +714,8 @@ TEST_F(VisibilityExprBuilderTest, TargetStageEnforcement) {
   XLS_ASSERT_OK_AND_ASSIGN(AreaEstimator * ae, GetAreaEstimator("unit"));
   XLS_ASSERT_OK_AND_ASSIGN(DelayEstimator * de, GetDelayEstimator("unit"));
   BitProvenanceAnalysis bpa;
-  VisibilityEstimator estimator(last_node_id, analyses.bdd_engine.get(),
-                                *analyses.nda, bpa, ae, de);
+  VisibilityEstimator estimator(analyses.bdd_engine.get(), *analyses.nda, bpa,
+                                ae, de);
 
   int64_t kTargetStage = 2;
   XLS_ASSERT_OK_AND_ASSIGN(
@@ -778,8 +767,7 @@ TEST_F(VisibilityExprBuilderTest, ConservativeVisibilityWithLivePruning) {
   XLS_ASSERT_OK_AND_ASSIGN(AreaEstimator * ae, GetAreaEstimator("unit"));
   XLS_ASSERT_OK_AND_ASSIGN(DelayEstimator * de, GetDelayEstimator("unit"));
   BitProvenanceAnalysis bpa;
-  VisibilityEstimator estimator(f->nodes_reversed().begin()->id(),
-                                analyses.bdd_engine.get(), *analyses.nda, bpa,
+  VisibilityEstimator estimator(analyses.bdd_engine.get(), *analyses.nda, bpa,
                                 ae, de, is_live_source);
 
   XLS_ASSERT_OK_AND_ASSIGN(Node * expr, estimator.BuildVisibilityIRExpr(
@@ -790,8 +778,7 @@ TEST_F(VisibilityExprBuilderTest, ConservativeVisibilityWithLivePruning) {
   EXPECT_THAT(expr, m::Literal(1));
 
   // Without live constraints, we should get the expected expression.
-  VisibilityEstimator unconstrained_estimator(f->nodes_reversed().begin()->id(),
-                                              analyses.bdd_engine.get(),
+  VisibilityEstimator unconstrained_estimator(analyses.bdd_engine.get(),
                                               *analyses.nda, bpa, ae, de);
   XLS_ASSERT_OK_AND_ASSIGN(
       absl::flat_hash_set<OperandNode> unconstrained_edges,
@@ -824,7 +811,6 @@ TEST_F(VisibilityExprBuilderTest, ConservativeVisibilityWithDelayPruning) {
   XLS_ASSERT_OK_AND_ASSIGN(VisibilityAnalyses analyses,
                            CreateVisibilityAnalyses(f, y.node()));
 
-  auto last_node_id = f->nodes_reversed().begin()->id();
   XLS_ASSERT_OK_AND_ASSIGN(AreaEstimator * ae, GetAreaEstimator("unit"));
   XLS_ASSERT_OK_AND_ASSIGN(DelayEstimator * de, GetDelayEstimator("unit"));
   BitProvenanceAnalysis bpa;
@@ -847,7 +833,7 @@ TEST_F(VisibilityExprBuilderTest, ConservativeVisibilityWithDelayPruning) {
   };
 
   VisibilityEstimator estimator(
-      last_node_id, analyses.bdd_engine.get(), *analyses.nda, bpa, ae, de,
+      analyses.bdd_engine.get(), *analyses.nda, bpa, ae, de,
       /*is_live_source=*/[](Node*) { return true; }, get_remaining_delay);
 
   XLS_ASSERT_OK_AND_ASSIGN(
@@ -860,8 +846,8 @@ TEST_F(VisibilityExprBuilderTest, ConservativeVisibilityWithDelayPruning) {
   EXPECT_THAT(expr, m::Literal(1));
 
   // Without delay constraints, we should get the expected expression.
-  VisibilityEstimator unconstrained_estimator(
-      last_node_id, analyses.bdd_engine.get(), *analyses.nda, bpa, ae, de);
+  VisibilityEstimator unconstrained_estimator(analyses.bdd_engine.get(),
+                                              *analyses.nda, bpa, ae, de);
   XLS_ASSERT_OK_AND_ASSIGN(
       Node * unconstrained_expr,
       unconstrained_estimator.BuildVisibilityIRExpr(
@@ -900,8 +886,7 @@ TEST_F(VisibilityExprBuilderTest,
   XLS_ASSERT_OK_AND_ASSIGN(AreaEstimator * ae, GetAreaEstimator("unit"));
   XLS_ASSERT_OK_AND_ASSIGN(DelayEstimator * de, GetDelayEstimator("unit"));
   BitProvenanceAnalysis bpa;
-  VisibilityEstimator estimator(f->nodes_reversed().begin()->id(),
-                                analyses.bdd_engine.get(), *analyses.nda, bpa,
+  VisibilityEstimator estimator(analyses.bdd_engine.get(), *analyses.nda, bpa,
                                 ae, de, is_live_source);
   XLS_ASSERT_OK_AND_ASSIGN(Node * expr, estimator.BuildVisibilityIRExpr(
                                             f, x.node(), conditional_edges,
@@ -910,8 +895,7 @@ TEST_F(VisibilityExprBuilderTest,
   EXPECT_THAT(expr, m::Or(m::Param("y1"), m::Param("y2")));
 
   // Without live constraints, we should get the expected expression.
-  VisibilityEstimator unconstrained_estimator(f->nodes_reversed().begin()->id(),
-                                              analyses.bdd_engine.get(),
+  VisibilityEstimator unconstrained_estimator(analyses.bdd_engine.get(),
                                               *analyses.nda, bpa, ae, de);
   XLS_ASSERT_OK_AND_ASSIGN(Node * unconstrained_expr,
                            unconstrained_estimator.BuildVisibilityIRExpr(

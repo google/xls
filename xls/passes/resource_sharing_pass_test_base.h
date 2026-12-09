@@ -1531,11 +1531,10 @@ inline absl::StatusOr<bool> ApplyBinaryFoldings(
           selected_folds, /*area_saved=*/1.0, visibilities,
           std::move(*mappings), ResourceSharingPass::kDefaultConfig));
 
-  int64_t next_node_id = f->node_count() + 1;
   BitProvenanceAnalysis bpa;
   XLS_RETURN_IF_ERROR(bpa.Populate(f));
-  VisibilityBuilder visibility_builder(
-      next_node_id, visibilities.bdd_engine.get(), *visibilities.nda, bpa);
+  VisibilityBuilder visibility_builder(visibilities.bdd_engine.get(),
+                                       *visibilities.nda, bpa);
   NodeBackwardDependencyAnalysis nda_backwards;
   XLS_RETURN_IF_ERROR(nda_backwards.Attach(f).status());
 
@@ -1545,8 +1544,7 @@ inline absl::StatusOr<bool> ApplyBinaryFoldings(
   XLS_ASSIGN_OR_RETURN(
       std::vector<const NaryFoldingAction*> performed_folding_actions,
       ResourceSharingPass::PerformFoldingActions(
-          f, next_node_id, &visibility_builder, nda_backwards,
-          folding_actions));
+          f, &visibility_builder, nda_backwards, folding_actions));
   return !performed_folding_actions.empty();
 }
 

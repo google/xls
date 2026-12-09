@@ -113,12 +113,11 @@ INSTANTIATE_TYPED_TEST_SUITE_P(Baseline, ResourceSharingPassTestBase,
 
 class ResourceSharingPassTest : public IrTestBase {
  protected:
-  absl::StatusOr<VisibilityBuilder*> CreateVisibilityBuilder(
-      FunctionBase* f, int64_t next_node_id) {
+  absl::StatusOr<VisibilityBuilder*> CreateVisibilityBuilder(FunctionBase* f) {
     XLS_RETURN_IF_ERROR(bdd_engine_.Populate(f).status());
     XLS_RETURN_IF_ERROR(nda_.Attach(f).status());
     XLS_RETURN_IF_ERROR(bpa_.Populate(f));
-    visibility_builder_.emplace(next_node_id, &bdd_engine_, nda_, bpa_);
+    visibility_builder_.emplace(&bdd_engine_, nda_, bpa_);
     return &*visibility_builder_;
   }
 
@@ -142,9 +141,8 @@ TEST_F(ResourceSharingPassTest, CatchesCyclesBeforeTransforming) {
   BValue sel =
       fb.Select(cond, {X, Y, fb.Literal(UBits(0, 8)), fb.Literal(UBits(0, 8))});
   XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(sel));
-  int64_t next_node_id = 10;
   XLS_ASSERT_OK_AND_ASSIGN(VisibilityBuilder * visibility_builder,
-                           CreateVisibilityBuilder(f, next_node_id));
+                           CreateVisibilityBuilder(f));
 
   // Exercise producing a cycle by requesting to fold X into Y; yes, they are
   // not mutually exclusive, but the transformation doesn't have a feasible way
@@ -164,8 +162,7 @@ TEST_F(ResourceSharingPassTest, CatchesCyclesBeforeTransforming) {
   XLS_ASSERT_OK(nda_backwards.Attach(f));
   EXPECT_THAT(
       ResourceSharingPass::PerformFoldingActions(
-          f, next_node_id, visibility_builder, nda_backwards,
-          folding_actions_to_perform),
+          f, visibility_builder, nda_backwards, folding_actions_to_perform),
       StatusIs(absl::StatusCode::kInternal, HasSubstr("would create a cycle")));
 }
 
@@ -183,9 +180,8 @@ TEST_F(ResourceSharingPassTest,
   BValue A2 = fb.Add(x, x, SourceInfo(), "t");
   BValue sel = fb.Select(cond, {B0, B1, A2, fb.Literal(UBits(0, 8))});
   XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(sel));
-  int64_t next_node_id = f->node_count() + 1;
   XLS_ASSERT_OK_AND_ASSIGN(VisibilityBuilder * visibility_builder,
-                           CreateVisibilityBuilder(f, next_node_id));
+                           CreateVisibilityBuilder(f));
 
   // Action 1: Fold A1 into A0.
   VisibilityEdges edges_A1 = {
@@ -215,8 +211,7 @@ TEST_F(ResourceSharingPassTest,
   NodeBackwardDependencyAnalysis nda_backwards;
   XLS_ASSERT_OK(nda_backwards.Attach(f));
   XLS_EXPECT_OK(ResourceSharingPass::PerformFoldingActions(
-      f, next_node_id, visibility_builder, nda_backwards,
-      folding_actions_to_perform));
+      f, visibility_builder, nda_backwards, folding_actions_to_perform));
 }
 
 TEST_F(ResourceSharingPassTest,
@@ -233,9 +228,8 @@ TEST_F(ResourceSharingPassTest,
   BValue A2 = fb.Add(x, x, SourceInfo(), "t");
   BValue sel = fb.Select(cond, {B0, B1, A2, fb.Literal(UBits(0, 8))});
   XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(sel));
-  int64_t next_node_id = f->node_count() + 1;
   XLS_ASSERT_OK_AND_ASSIGN(VisibilityBuilder * visibility_builder,
-                           CreateVisibilityBuilder(f, next_node_id));
+                           CreateVisibilityBuilder(f));
 
   // Action 1: Fold A1 into A0.
   VisibilityEdges edges_A1{
@@ -263,10 +257,10 @@ TEST_F(ResourceSharingPassTest,
   folding_actions_to_perform.push_back(std::move(fold_2));
   NodeBackwardDependencyAnalysis nda_backwards;
   XLS_ASSERT_OK(nda_backwards.Attach(f));
-  EXPECT_THAT(ResourceSharingPass::PerformFoldingActions(
-                  f, next_node_id, visibility_builder, nda_backwards,
-                  folding_actions_to_perform),
-              IsOkAndHolds(ElementsAre(performed_folding)));
+  EXPECT_THAT(
+      ResourceSharingPass::PerformFoldingActions(
+          f, visibility_builder, nda_backwards, folding_actions_to_perform),
+      IsOkAndHolds(ElementsAre(performed_folding)));
 }
 
 TEST_F(ResourceSharingPassTest,
@@ -295,9 +289,8 @@ TEST_F(ResourceSharingPassTest,
   BValue out = fb.PrioritySelect(outer_sel, {cmp_other}, inner);
   XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(out));
 
-  int64_t next_node_id = f->node_count() + 1;
   XLS_ASSERT_OK_AND_ASSIGN(VisibilityBuilder * visibility_builder,
-                           CreateVisibilityBuilder(f, next_node_id - 1));
+                           CreateVisibilityBuilder(f));
 
   std::vector<std::unique_ptr<NaryFoldingAction>> actions;
   std::vector<const NaryFoldingAction*> expected;
@@ -319,7 +312,7 @@ TEST_F(ResourceSharingPassTest,
   XLS_ASSERT_OK(nda_backwards.Attach(f));
   ScopedVerifyEquivalence check_equivalent(f, absl::Seconds(1));
   EXPECT_THAT(ResourceSharingPass::PerformFoldingActions(
-                  f, next_node_id, visibility_builder, nda_backwards, actions),
+                  f, visibility_builder, nda_backwards, actions),
               IsOkAndHolds(ElementsAreArray(expected)));
   EXPECT_THAT(f->nodes(), Each(Property(&Node::IsDead, false)));
 }
@@ -633,8 +626,8 @@ TEST_F(ResourceSharingPassTest, SelectSubsetOfFoldsEachInputMuxEstimated) {
   XLS_ASSERT_OK(nda.Attach(f));
   BitProvenanceAnalysis bpa;
   XLS_ASSERT_OK(bpa.Populate(f));
-  VisibilityEstimator visibility_estimator(
-      f->node_count(), &bdd_engine, nda, bpa, &area_estimator, delay_estimator);
+  VisibilityEstimator visibility_estimator(&bdd_engine, nda, bpa,
+                                           &area_estimator, delay_estimator);
 
   // The shifted value is the same, so only the 6-bit shift amount needs muxing.
   absl::flat_hash_map<Node*, std::unique_ptr<EquivalenceMapping>> mappings;

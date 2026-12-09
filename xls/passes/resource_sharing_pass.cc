@@ -2016,14 +2016,6 @@ ResourceSharingPass::SelectFoldingActions(
   return folding_actions_to_perform;
 }
 
-int64_t GetNextNodeId(FunctionBase* f) {
-  int64_t next_node_id = 0;
-  for (Node* node : f->nodes()) {
-    next_node_id = std::max(next_node_id, node->id());
-  }
-  return next_node_id + 1;
-}
-
 absl::StatusOr<std::vector<std::unique_ptr<NaryFoldingAction>>>
 ResourceSharingPass::SelectFoldingActionsForGraph(
     FunctionBase* f, FoldingGraph* folding_graph,
@@ -2045,10 +2037,9 @@ ResourceSharingPass::SelectFoldingActionsForGraph(
       std::make_unique<CriticalPathDelayAnalysis>(options.delay_estimator);
   XLS_RETURN_IF_ERROR(critical_path_delay->Attach(f).status());
 
-  int64_t next_node_id = GetNextNodeId(f);
   VisibilityEstimator visibility_estimator(
-      next_node_id - 1, visibility.bdd_engine.get(), *visibility.nda,
-      *visibility.bpa, options.area_estimator, options.delay_estimator);
+      visibility.bdd_engine.get(), *visibility.nda, *visibility.bpa,
+      options.area_estimator, options.delay_estimator);
 
   return SelectFoldingActions(context, folding_graph, mutual_exclusivity,
                               visibility, *visibility.nda_backwards,
@@ -2262,13 +2253,13 @@ absl::StatusOr<MappedFoldingAction> MapFoldingAction(
 // predicate for the corresponding source, concatenated in reverse order so
 // index 0 occupies the LSB of the `PrioritySelect` selector.
 absl::StatusOr<Node*> BuildSelectorForFolding(
-    FunctionBase* f, Node* target_to_node, int64_t next_node_id,
+    FunctionBase* f, Node* target_to_node, int64_t prior_existing_id,
     absl::Span<Node* const> from_used_expressions) {
   XLS_RET_CHECK(!from_used_expressions.empty());
   for (Node* from_used : from_used_expressions) {
     VLOG(4) << "        From used: "
             << ToMathNotation(from_used, [&](const Node* n) -> bool {
-                 return n->id() < next_node_id;
+                 return n->id() <= prior_existing_id;
                });
   }
   Node* new_selector = nullptr;
@@ -2463,8 +2454,7 @@ absl::Status TransferAccumulatedVisibility(
 
 absl::StatusOr<std::vector<const NaryFoldingAction*>>
 ResourceSharingPass::PerformFoldingActions(
-    FunctionBase* f, int64_t next_node_id,
-    VisibilityBuilder* visibility_builder,
+    FunctionBase* f, VisibilityBuilder* visibility_builder,
     const NodeBackwardDependencyAnalysis& nda,
     const std::vector<std::unique_ptr<NaryFoldingAction>>&
         folding_actions_to_perform) {
@@ -2554,7 +2544,8 @@ ResourceSharingPass::PerformFoldingActions(
     VLOG(3) << "      Step 0: generate the new selector";
     XLS_ASSIGN_OR_RETURN(
         Node * new_selector,
-        BuildSelectorForFolding(f, mapped_folding.to.node, next_node_id,
+        BuildSelectorForFolding(f, mapped_folding.to.node,
+                                visibility_builder->prior_existing_id(),
                                 from_used_expressions));
 
     VLOG(3) << "      Step 1: generate the priority selects, one per input of "
@@ -2594,11 +2585,9 @@ ResourceSharingPass::PerformFoldingActions(
     FunctionBase* f, const VisibilityAnalyses& visibility,
     const std::vector<std::unique_ptr<NaryFoldingAction>>&
         folding_actions_to_perform) {
-  int64_t next_node_id = GetNextNodeId(f);
-  VisibilityBuilder visibility_builder(next_node_id - 1,
-                                       visibility.bdd_engine.get(),
+  VisibilityBuilder visibility_builder(visibility.bdd_engine.get(),
                                        *visibility.nda, *visibility.bpa);
-  return PerformFoldingActions(f, next_node_id, &visibility_builder,
+  return PerformFoldingActions(f, &visibility_builder,
                                *visibility.nda_backwards,
                                folding_actions_to_perform);
 }

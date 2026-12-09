@@ -30,6 +30,7 @@
 #include "xls/ir/function_base.h"
 #include "xls/ir/node.h"
 #include "xls/ir/nodes.h"
+#include "xls/ir/package.h"
 #include "xls/passes/area_accumulated_analysis.h"
 #include "xls/passes/bdd_query_engine.h"
 #include "xls/passes/bit_provenance_analysis.h"
@@ -45,25 +46,27 @@ class VisibilityBuilder : public ExpressionBuilder {
   static constexpr int64_t kMaxCasesToCheckImplyNoPrevCase = 100;
 
   VisibilityBuilder(
-      int64_t prior_existing_id, const BddQueryEngine* bdd_engine,
+      const BddQueryEngine* bdd_engine,
       const NodeForwardDependencyAnalysis& nda,
       const BitProvenanceAnalysis& bpa,
       std::function<bool(Node*)> is_live_source = [](Node*) { return true; },
       std::function<int64_t(Node*)> get_remaining_delay =
           [](Node*) { return 0; })
       : ExpressionBuilder(nda.bound_function(), bdd_engine),
-        prior_existing_id_(prior_existing_id),
+        prior_existing_id_(nda.bound_function()->package()->next_node_id() - 1),
         nda_(nda),
         bpa_(bpa),
         is_live_source_(is_live_source),
         get_remaining_delay_(get_remaining_delay),
         visibility_expr_cache_{} {}
 
+  int64_t prior_existing_id() const { return prior_existing_id_; }
+
  private:
   // The largest node id that existed in the function before visibility
   // expressions began being added; used to ignore nodes added during
   // visibility expression construction.
-  int64_t prior_existing_id_;
+  const int64_t prior_existing_id_;
   // Dependency analysis is used to prevent creating visibility expressions
   // that include the source as a term in the expression.
   const NodeForwardDependencyAnalysis& nda_;
@@ -181,15 +184,15 @@ class VisibilityBuilder : public ExpressionBuilder {
 class VisibilityEstimator : public VisibilityBuilder {
  public:
   VisibilityEstimator(
-      int64_t prior_existing_id, const BddQueryEngine* bdd_engine,
+      const BddQueryEngine* bdd_engine,
       const NodeForwardDependencyAnalysis& nda,
       const BitProvenanceAnalysis& bpa, const AreaEstimator* area_estimator,
       const DelayEstimator* delay_estimator,
       std::function<bool(Node*)> is_live_source = [](Node*) { return true; },
       std::function<int64_t(Node*)> get_remaining_delay =
           [](Node*) { return 0; })
-      : VisibilityBuilder(prior_existing_id, bdd_engine, nda, bpa,
-                          is_live_source, get_remaining_delay),
+      : VisibilityBuilder(bdd_engine, nda, bpa, is_live_source,
+                          get_remaining_delay),
         area_analysis_(area_estimator),
         delay_analysis_(delay_estimator) {
     CHECK_OK(area_analysis_.Attach(TmpFunc()).status());
