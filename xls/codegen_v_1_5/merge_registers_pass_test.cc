@@ -28,10 +28,14 @@
 #include "xls/ir/block.h"
 #include "xls/ir/function_builder.h"
 #include "xls/ir/ir_test_base.h"
+#include "xls/ir/node.h"
 #include "xls/ir/nodes.h"
+#include "xls/ir/op.h"
 #include "xls/ir/package.h"
 #include "xls/ir/register.h"
+#include "xls/ir/scheduled_builder.h"
 #include "xls/ir/value.h"
+#include "xls/ir/verifier.h"
 #include "xls/passes/cse_pass.h"
 #include "xls/passes/dce_pass.h"
 #include "xls/passes/pass_base.h"
@@ -254,6 +258,280 @@ TEST_F(MergeRegistersPassTest,
   EXPECT_EQ(block->GetRegisters().size(), 2);
   EXPECT_EQ(block->GetOutputPorts()[0]->operand(0),
             block->GetOutputPorts()[1]->operand(0));
+}
+
+TEST_F(MergeRegistersPassTest,
+       ScheduledBlockPrefersUnstagedRegisterOverStagedRegister) {
+  auto p = CreatePackage();
+  ScheduledBlockBuilder sbb(TestName(), p.get());
+  XLS_ASSERT_OK(sbb.block()->AddClockPort("clk"));
+  BValue in = sbb.InputPort("in", p->GetBitsType(1));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Register * reg_staged,
+      sbb.block()->AddRegister("reg_staged", p->GetBitsType(1)));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Register * reg_unstaged,
+      sbb.block()->AddRegister("reg_unstaged", p->GetBitsType(1)));
+  sbb.RegisterWrite(reg_staged, in);
+  sbb.RegisterWrite(reg_unstaged, in);
+  // `unstaged_read` is unstaged (e.g. a scoreboard register read used in stage
+  // control logic outside stages), even though `reg_unstaged` was added later.
+  BValue unstaged_read = sbb.RegisterRead(reg_unstaged);
+  sbb.OutputPort("out_unstaged", unstaged_read);
+
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  BValue staged_read = sbb.RegisterRead(reg_staged);
+  sbb.OutputPort("out_staged", staged_read);
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduledBlock * sb, sbb.Build());
+  ASSERT_TRUE(sb->IsStaged(staged_read.node()));
+  ASSERT_FALSE(sb->IsStaged(unstaged_read.node()));
+
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+  XLS_EXPECT_OK(VerifyScheduledBlock(sb));
+  EXPECT_THAT(sb->GetRegisters(), testing::ElementsAre(reg_unstaged));
+  EXPECT_EQ(sb->GetOutputPorts()[0]->operand(0), unstaged_read.node());
+  EXPECT_EQ(sb->GetOutputPorts()[1]->operand(0), unstaged_read.node());
+  EXPECT_FALSE(sb->IsStaged(unstaged_read.node()));
+}
+
+TEST_F(MergeRegistersPassTest,
+       ScheduledBlockPrefersEarlierStagedRegisterAsAuthoritative) {
+  auto p = CreatePackage();
+  ScheduledBlockBuilder sbb(TestName(), p.get());
+  XLS_ASSERT_OK(sbb.block()->AddClockPort("clk"));
+  BValue in = sbb.InputPort("in", p->GetBitsType(32));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Register * reg_late,
+      sbb.block()->AddRegister("reg_late", p->GetBitsType(32)));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Register * reg_early,
+      sbb.block()->AddRegister("reg_early", p->GetBitsType(32)));
+  sbb.RegisterWrite(reg_late, in);
+  sbb.RegisterWrite(reg_early, in);
+
+  // Stage 0 reads `reg_early`, while Stage 1 reads `reg_late`.
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  BValue early_read = sbb.RegisterRead(reg_early);
+  sbb.OutputPort("out_early", early_read);
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  BValue late_read = sbb.RegisterRead(reg_late);
+  sbb.OutputPort("out_late", late_read);
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduledBlock * sb, sbb.Build());
+  ASSERT_THAT(sb->GetStageIndex(early_read.node()), IsOkAndHolds(0));
+  ASSERT_THAT(sb->GetStageIndex(late_read.node()), IsOkAndHolds(1));
+
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+  XLS_EXPECT_OK(VerifyScheduledBlock(sb));
+  EXPECT_THAT(sb->GetRegisters(), testing::ElementsAre(reg_early));
+  EXPECT_EQ(sb->GetOutputPorts()[0]->operand(0), early_read.node());
+  EXPECT_EQ(sb->GetOutputPorts()[1]->operand(0), early_read.node());
+  EXPECT_THAT(sb->GetStageIndex(early_read.node()), IsOkAndHolds(0));
+}
+
+TEST_F(MergeRegistersPassTest,
+       ScheduledBlockDetachesLateStageControlWhenMergingIntoUnstagedRegister) {
+  auto p = CreatePackage();
+  ScheduledBlockBuilder sbb(TestName(), p.get());
+  XLS_ASSERT_OK(sbb.block()->AddClockPort("clk"));
+  BValue in = sbb.InputPort("in", p->GetBitsType(1));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Register * reg_staged,
+      sbb.block()->AddRegister("reg_staged", p->GetBitsType(1)));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Register * reg_unstaged,
+      sbb.block()->AddRegister("reg_unstaged", p->GetBitsType(1)));
+  sbb.RegisterWrite(reg_staged, in);
+  sbb.RegisterWrite(reg_unstaged, in);
+  BValue unstaged_read = sbb.RegisterRead(reg_unstaged);
+  sbb.OutputPort("out_unstaged", unstaged_read);
+
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  BValue staged_read = sbb.RegisterRead(reg_staged);
+  sbb.OutputPort("out_staged", staged_read);
+  sbb.EndStage(staged_read, sbb.Literal(UBits(1, 1)), staged_read);
+
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduledBlock * sb, sbb.Build());
+  ASSERT_TRUE(sb->IsStaged(staged_read.node()));
+  ASSERT_FALSE(sb->IsStaged(unstaged_read.node()));
+
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+  XLS_EXPECT_OK(VerifyScheduledBlock(sb));
+  EXPECT_THAT(sb->GetRegisters(), testing::ElementsAre(reg_unstaged));
+  EXPECT_FALSE(sb->IsStaged(unstaged_read.node()));
+  EXPECT_EQ(sb->GetOutputPorts()[0]->operand(0), unstaged_read.node());
+  EXPECT_EQ(sb->GetOutputPorts()[1]->operand(0), unstaged_read.node());
+
+  Node* active_inputs_valid = sb->stages()[0].active_inputs_valid();
+  Node* outputs_valid = sb->stages()[0].outputs_valid();
+  EXPECT_NE(active_inputs_valid, outputs_valid);
+  ASSERT_EQ(active_inputs_valid->op(), Op::kIdentity);
+  EXPECT_EQ(active_inputs_valid->operand(0), unstaged_read.node());
+  EXPECT_THAT(sb->GetStageIndex(active_inputs_valid), IsOkAndHolds(0));
+  ASSERT_EQ(outputs_valid->op(), Op::kIdentity);
+  EXPECT_EQ(outputs_valid->operand(0), unstaged_read.node());
+  EXPECT_THAT(sb->GetStageIndex(outputs_valid), IsOkAndHolds(0));
+}
+
+TEST_F(MergeRegistersPassTest,
+       ScheduledBlockDetachesDupeReadStageControlWhenAuthReadIsEarlier) {
+  auto p = CreatePackage();
+  ScheduledBlockBuilder sbb(TestName(), p.get());
+  XLS_ASSERT_OK(sbb.block()->AddClockPort("clk"));
+  BValue in = sbb.InputPort("in", p->GetBitsType(1));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Register * reg_auth,
+      sbb.block()->AddRegister("reg_auth", p->GetBitsType(1)));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Register * reg_dupe,
+      sbb.block()->AddRegister("reg_dupe", p->GetBitsType(1)));
+  sbb.RegisterWrite(reg_auth, in);
+  sbb.RegisterWrite(reg_dupe, in);
+
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  BValue auth_read = sbb.RegisterRead(reg_auth);
+  sbb.OutputPort("out_auth", auth_read);
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  BValue dupe_read = sbb.RegisterRead(reg_dupe);
+  BValue not_dupe = sbb.Not(dupe_read);
+  sbb.OutputPort("out_dupe", not_dupe);
+  sbb.EndStage(dupe_read, sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduledBlock * sb, sbb.Build());
+  ASSERT_THAT(sb->GetStageIndex(auth_read.node()), IsOkAndHolds(0));
+  ASSERT_THAT(sb->GetStageIndex(dupe_read.node()), IsOkAndHolds(1));
+
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+  XLS_EXPECT_OK(VerifyScheduledBlock(sb));
+  EXPECT_EQ(sb->GetRegisters().size(), 1);
+  EXPECT_THAT(sb->GetStageIndex(auth_read.node()), IsOkAndHolds(0));
+  // Ordinary data consumers still read `auth_read` directly (no identity),
+  // preserving cascading multi-stage register merging.
+  EXPECT_EQ(not_dupe.node()->operand(0), auth_read.node());
+
+  Node* active_inputs_valid = sb->stages()[1].active_inputs_valid();
+  ASSERT_EQ(active_inputs_valid->op(), Op::kIdentity);
+  EXPECT_EQ(active_inputs_valid->operand(0), auth_read.node());
+  EXPECT_THAT(sb->GetStageIndex(active_inputs_valid), IsOkAndHolds(1));
+}
+
+TEST_F(MergeRegistersPassTest,
+       ScheduledBlockDetachesDupeReadStageControlWhenAuthReadIsUnstaged) {
+  auto p = CreatePackage();
+  ScheduledBlockBuilder sbb(TestName(), p.get());
+  XLS_ASSERT_OK(sbb.block()->AddClockPort("clk"));
+  BValue in = sbb.InputPort("in", p->GetBitsType(1));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Register * reg_auth,
+      sbb.block()->AddRegister("reg_auth", p->GetBitsType(1)));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Register * reg_dupe,
+      sbb.block()->AddRegister("reg_dupe", p->GetBitsType(1)));
+  sbb.RegisterWrite(reg_auth, in);
+  sbb.RegisterWrite(reg_dupe, in);
+  BValue auth_read = sbb.RegisterRead(reg_auth);
+
+  // Stage 0 consumes the unstaged `auth_read`; pulling `auth_read` into stage 1
+  // during replacement would violate stage ordering.
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  BValue s0_use = sbb.Not(auth_read);
+  sbb.OutputPort("out_auth", s0_use);
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  BValue dupe_read = sbb.RegisterRead(reg_dupe);
+  sbb.OutputPort("out_dupe", dupe_read);
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), dupe_read, sbb.Literal(UBits(1, 1)));
+
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduledBlock * sb, sbb.Build());
+  ASSERT_FALSE(sb->IsStaged(auth_read.node()));
+  ASSERT_THAT(sb->GetStageIndex(dupe_read.node()), IsOkAndHolds(1));
+
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+  XLS_EXPECT_OK(VerifyScheduledBlock(sb));
+  EXPECT_EQ(sb->GetRegisters().size(), 1);
+  EXPECT_FALSE(sb->IsStaged(auth_read.node()));
+  EXPECT_EQ(s0_use.node()->operand(0), auth_read.node());
+  EXPECT_EQ(sb->GetOutputPorts()[1]->operand(0), auth_read.node());
+
+  Node* active_outputs_ready = sb->stages()[1].active_outputs_ready();
+  ASSERT_EQ(active_outputs_ready->op(), Op::kIdentity);
+  EXPECT_EQ(active_outputs_ready->operand(0), auth_read.node());
+  EXPECT_THAT(sb->GetStageIndex(active_outputs_ready), IsOkAndHolds(1));
+}
+
+TEST_F(MergeRegistersPassTest,
+       ScheduledBlockPrefersReadRegisterOverUnreadRegister) {
+  auto p = CreatePackage();
+  ScheduledBlockBuilder sbb(TestName(), p.get(), /*should_verify=*/false);
+  XLS_ASSERT_OK(sbb.block()->AddClockPort("clk"));
+  BValue in = sbb.InputPort("in", p->GetBitsType(32));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Register * reg_unread,
+      sbb.block()->AddRegister("reg_unread", p->GetBitsType(32)));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Register * reg_read,
+      sbb.block()->AddRegister("reg_read", p->GetBitsType(32)));
+  sbb.RegisterWrite(reg_unread, in);
+  sbb.RegisterWrite(reg_read, in);
+
+  // Only `reg_read` has a read, staged in stage 0.
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  BValue read = sbb.RegisterRead(reg_read);
+  sbb.OutputPort("out", read);
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduledBlock * sb, sbb.Build());
+  ASSERT_THAT(sb->GetStageIndex(read.node()), IsOkAndHolds(0));
+
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+  XLS_EXPECT_OK(VerifyScheduledBlock(sb));
+  EXPECT_THAT(sb->GetRegisters(), testing::ElementsAre(reg_read));
+  EXPECT_EQ(sb->GetOutputPorts()[0]->operand(0), read.node());
+  EXPECT_THAT(sb->GetStageIndex(read.node()), IsOkAndHolds(0));
+}
+
+TEST_F(MergeRegistersPassTest,
+       ScheduledBlockSameStageControlSignalReplacedDirectlyWithoutIdentity) {
+  auto p = CreatePackage();
+  ScheduledBlockBuilder sbb(TestName(), p.get());
+  XLS_ASSERT_OK(sbb.block()->AddClockPort("clk"));
+  BValue in = sbb.InputPort("in", p->GetBitsType(1));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Register * reg_a, sbb.block()->AddRegister("reg_a", p->GetBitsType(1)));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Register * reg_b, sbb.block()->AddRegister("reg_b", p->GetBitsType(1)));
+  sbb.RegisterWrite(reg_a, in);
+  sbb.RegisterWrite(reg_b, in);
+
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  BValue read_a = sbb.RegisterRead(reg_a);
+  BValue read_b = sbb.RegisterRead(reg_b);
+  sbb.OutputPort("out_a", read_a);
+  sbb.OutputPort("out_b", read_b);
+  sbb.EndStage(read_b, sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduledBlock * sb, sbb.Build());
+  ASSERT_THAT(sb->GetStageIndex(read_a.node()), IsOkAndHolds(0));
+  ASSERT_THAT(sb->GetStageIndex(read_b.node()), IsOkAndHolds(0));
+
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+  XLS_EXPECT_OK(VerifyScheduledBlock(sb));
+  EXPECT_THAT(sb->GetRegisters(), testing::ElementsAre(reg_a));
+  EXPECT_EQ(sb->stages()[0].active_inputs_valid(), read_a.node());
 }
 
 }  // namespace

@@ -16,6 +16,8 @@
 
 #include <algorithm>
 #include <compare>
+#include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <tuple>
@@ -26,15 +28,17 @@
 #include "absl/container/linked_hash_map.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
-#include "absl/strings/str_cat.h"
 #include "absl/strings/str_join.h"
 #include "absl/types/span.h"
 #include "xls/codegen/codegen_options.h"
 #include "xls/codegen_v_1_5/block_conversion_pass.h"
+#include "xls/common/status/ret_check.h"
 #include "xls/common/status/status_macros.h"
 #include "xls/ir/block.h"
+#include "xls/ir/function_base.h"
 #include "xls/ir/node.h"
 #include "xls/ir/nodes.h"
+#include "xls/ir/op.h"
 #include "xls/ir/package.h"
 #include "xls/ir/register.h"
 #include "xls/ir/type.h"
@@ -144,20 +148,105 @@ absl::StatusOr<RegisterSignature> GetRegisterSignature(Register* reg,
   };
 }
 
+// Detaches `node` from stage-owned control signal pointers
+// (`active_inputs_valid`, `active_outputs_ready`, `outputs_valid`) in `block`
+// by redirecting each matching signal to a stage-local `Op::kIdentity` of
+// `replacement`.
+absl::Status DetachStageControlUses(Block* block, Node* node,
+                                    Node* replacement) {
+  for (int64_t s = 0; s < block->stages().size(); ++s) {
+    Stage& stage = block->stages()[s];
+    if (stage.active_inputs_valid() == node) {
+      XLS_ASSIGN_OR_RETURN(Node * ident,
+                           block->MakeNodeInStage<UnOp>(
+                               s, node->loc(), replacement, Op::kIdentity));
+      stage.set_active_inputs_valid(ident);
+    }
+    if (stage.active_outputs_ready() == node) {
+      XLS_ASSIGN_OR_RETURN(Node * ident,
+                           block->MakeNodeInStage<UnOp>(
+                               s, node->loc(), replacement, Op::kIdentity));
+      stage.set_active_outputs_ready(ident);
+    }
+    if (stage.outputs_valid() == node) {
+      XLS_ASSIGN_OR_RETURN(Node * ident,
+                           block->MakeNodeInStage<UnOp>(
+                               s, node->loc(), replacement, Op::kIdentity));
+      stage.set_outputs_valid(ident);
+    }
+  }
+  return absl::OkStatus();
+}
+
+// Ranks equivalent registers by how early their `RegisterRead` is available:
+//   -1               : unstaged read (or any read on an unscheduled block)
+//   0 .. num_stages-1: staged read at that stage index
+//   int64_t::max()   : unread register (no `RegisterRead`)
+//
+// Choosing the minimum-rank register as authoritative ensures every duplicate's
+// consumers can legally read it without moving, unstaging, or synthesizing
+// `auth_read`.
+absl::StatusOr<int64_t> GetRegisterReadRank(Register* reg, Block* block) {
+  auto read_status = block->GetRegisterRead(reg);
+  if (!read_status.ok()) {
+    return std::numeric_limits<int64_t>::max();
+  }
+  RegisterRead* read = *read_status;
+  if (!block->IsScheduled() || !block->IsStaged(read)) {
+    return -1;
+  }
+  return block->GetStageIndex(read);
+}
+
+absl::StatusOr<Register*> SelectAuthoritativeRegister(
+    absl::Span<Register* const> equivalents, Block* block) {
+  XLS_RET_CHECK(!equivalents.empty());
+  Register* best_reg = equivalents[0];
+  XLS_ASSIGN_OR_RETURN(int64_t best_rank, GetRegisterReadRank(best_reg, block));
+  for (Register* candidate : equivalents.subspan(1)) {
+    XLS_ASSIGN_OR_RETURN(int64_t candidate_rank,
+                         GetRegisterReadRank(candidate, block));
+    if (candidate_rank < best_rank) {
+      best_reg = candidate;
+      best_rank = candidate_rank;
+    }
+  }
+  return best_reg;
+}
+
 absl::Status MergeRegisters(Register* authoritative_reg, Register* dupe_reg,
                             Block* block) {
   auto dupe_read_status = block->GetRegisterRead(dupe_reg);
   if (dupe_read_status.ok()) {
     RegisterRead* dupe_read = *dupe_read_status;
-    auto auth_read_status = block->GetRegisterRead(authoritative_reg);
-    RegisterRead* auth_read = nullptr;
-    if (auth_read_status.ok()) {
-      auth_read = *auth_read_status;
-    } else {
-      XLS_ASSIGN_OR_RETURN(
-          auth_read, block->MakeNodeWithName<RegisterRead>(
-                         dupe_read->loc(), authoritative_reg,
-                         absl::StrCat(authoritative_reg->name(), "_read")));
+    XLS_ASSIGN_OR_RETURN(RegisterRead * auth_read,
+                         block->GetRegisterRead(authoritative_reg));
+    if (block->IsScheduled()) {
+      bool same_stage = false;
+      if (block->IsStaged(auth_read)) {
+        XLS_RET_CHECK(block->IsStaged(dupe_read))
+            << "Authoritative register read " << auth_read->GetName()
+            << " is staged, but duplicate register read "
+            << dupe_read->GetName() << " is unstaged.";
+        XLS_ASSIGN_OR_RETURN(int64_t auth_stage,
+                             block->GetStageIndex(auth_read));
+        XLS_ASSIGN_OR_RETURN(int64_t dupe_stage,
+                             block->GetStageIndex(dupe_read));
+        XLS_RET_CHECK_LE(auth_stage, dupe_stage)
+            << "Authoritative register read " << auth_read->GetName()
+            << " (stage " << auth_stage
+            << ") must not be scheduled after duplicate register read "
+            << dupe_read->GetName() << " (stage " << dupe_stage << ").";
+        same_stage = (auth_stage == dupe_stage);
+      }
+      if (!same_stage) {
+        // Detach stage-owned control uses of `dupe_read` before
+        // `ReplaceUsesWith` so `ReplaceImplicitUsesWith` neither fails a
+        // cross-stage check nor implicitly pulls an unstaged `auth_read` into
+        // `dupe_read`'s stage.
+        XLS_RETURN_IF_ERROR(
+            DetachStageControlUses(block, dupe_read, auth_read));
+      }
     }
     XLS_RETURN_IF_ERROR(dupe_read->ReplaceUsesWith(auth_read));
     XLS_RETURN_IF_ERROR(block->RemoveNode(dupe_read));
@@ -188,8 +277,15 @@ absl::StatusOr<bool> MergeRegistersInBlock(Block* block) {
   }
 
   for (const auto& [sig, equivalents] : equivalent_registers) {
-    Register* authoritative_reg = equivalents[0];
-    for (Register* dupe_reg : absl::MakeConstSpan(equivalents).subspan(1)) {
+    if (equivalents.size() < 2) {
+      continue;
+    }
+    XLS_ASSIGN_OR_RETURN(Register * authoritative_reg,
+                         SelectAuthoritativeRegister(equivalents, block));
+    for (Register* dupe_reg : equivalents) {
+      if (dupe_reg == authoritative_reg) {
+        continue;
+      }
       XLS_RETURN_IF_ERROR(MergeRegisters(authoritative_reg, dupe_reg, block));
       changed = true;
     }
