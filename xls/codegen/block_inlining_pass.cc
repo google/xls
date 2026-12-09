@@ -18,6 +18,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "absl/algorithm/container.h"
@@ -42,6 +43,16 @@ namespace xls::verilog {
 
 namespace {
 
+template <typename PortT>
+std::vector<std::string> PortNames(absl::Span<PortT* const> ports) {
+  std::vector<std::string> names;
+  names.reserve(ports.size());
+  for (const PortT* port : ports) {
+    names.push_back(std::string(port->name()));
+  }
+  return names;
+}
+
 class InlineVisitor : public ElaboratedBlockDfsVisitorWithDefault {
  public:
   explicit InlineVisitor(Block* out) : new_block_(out) {}
@@ -50,6 +61,30 @@ class InlineVisitor : public ElaboratedBlockDfsVisitorWithDefault {
   reg_map() const {
     return reg_map_;
   }
+
+  // The visitor adds top-level ports in DFS visitation order. Once the
+  // traversal is complete, reorder them to match `original_top` so the
+  // stitched block keeps the original port interface (as `Block::Clone` does).
+  absl::Status RestoreTopPortOrder(const Block* original_top) {
+    std::vector<std::string> port_order;
+    port_order.reserve(new_block_->GetPorts().size());
+    if (new_block_->GetClockPort().has_value() &&
+        !original_top->GetClockPort().has_value()) {
+      // The clock port was taken from a sub-block; keep it first.
+      port_order.push_back(new_block_->GetClockPort()->name);
+    }
+    for (const Block::Port& port : original_top->GetPorts()) {
+      port_order.push_back(std::holds_alternative<ClockPort*>(port)
+                               ? new_block_->GetClockPort()->name
+                               : Block::PortName(port));
+    }
+    XLS_RETURN_IF_ERROR(new_block_->ReorderPorts(port_order));
+    XLS_RETURN_IF_ERROR(new_block_->ReorderInputPorts(
+        PortNames(original_top->GetInputPorts())));
+    return new_block_->ReorderOutputPorts(
+        PortNames(original_top->GetOutputPorts()));
+  }
+
   absl::Status DefaultHandler(const ElaboratedNode& n) override {
     std::vector<Node*> new_ops;
     new_ops.reserve(n.node->operand_count());
@@ -290,6 +325,8 @@ absl::StatusOr<Block*> InlineElaboration(
 
   InlineVisitor vis(stitched);
   XLS_RETURN_IF_ERROR(elab.Accept(vis));
+
+  XLS_RETURN_IF_ERROR(vis.RestoreTopPortOrder(old_top));
 
   // Record new register names.
   for (const auto& [orig_reg_and_instance, new_reg] : vis.reg_map()) {

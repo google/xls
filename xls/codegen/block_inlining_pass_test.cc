@@ -16,6 +16,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -35,6 +36,7 @@
 #include "xls/ir/instantiation.h"
 #include "xls/ir/ir_matcher.h"
 #include "xls/ir/ir_test_base.h"
+#include "xls/ir/nodes.h"
 #include "xls/ir/value.h"
 #include "xls/passes/pass_base.h"
 
@@ -42,6 +44,8 @@ namespace m = xls::op_matchers;
 namespace xls::verilog {
 namespace {
 using Instantiation = xls::Instantiation;
+using ::absl_testing::IsOkAndHolds;
+using ::testing::ElementsAre;
 using ::testing::IsEmpty;
 using ::testing::Pair;
 using ::testing::UnorderedElementsAre;
@@ -344,6 +348,61 @@ TEST_F(BlockInliningPassTest, InlineBlocksWithExtern) {
                                  "return", left_foobar_inst)),
                              testing::Contains(m::InstantiationOutput(
                                  "return", right_foobar_inst))));
+}
+
+TEST_F(BlockInliningPassTest, PreservesTopBlockPortOrder) {
+  auto p = CreatePackage();
+
+  BlockBuilder bb_leaf("leaf", p.get());
+  bb_leaf.AddClockPort("clk");
+  bb_leaf.OutputPort("out_payload",
+                     bb_leaf.InputPort("payload", p->GetBitsType(32)));
+  bb_leaf.OutputPort("out_flag", bb_leaf.InputPort("flag", p->GetBitsType(1)));
+  XLS_ASSERT_OK_AND_ASSIGN(Block * leaf, bb_leaf.Build());
+
+  BlockBuilder bb_top(TestName(), p.get());
+  XLS_ASSERT_OK_AND_ASSIGN(Instantiation * sub,
+                           bb_top.block()->AddBlockInstantiation("sub", leaf));
+  // Declare input ports in order [flag, payload], but wire output ports so DFS
+  // visits payload (via out_payload) before flag (via out_flag).
+  BValue flag = bb_top.InputPort("flag", p->GetBitsType(1));
+  bb_top.AddClockPort("clk");
+  BValue payload = bb_top.InputPort("payload", p->GetBitsType(32));
+  bb_top.InstantiationInput(sub, "flag", flag);
+  bb_top.InstantiationInput(sub, "payload", payload);
+  bb_top.OutputPort("out_payload",
+                    bb_top.InstantiationOutput(sub, "out_payload"));
+  bb_top.OutputPort("out_flag", bb_top.InstantiationOutput(sub, "out_flag"));
+  XLS_ASSERT_OK_AND_ASSIGN(Block * top, bb_top.Build());
+  XLS_ASSERT_OK(top->ReorderOutputPorts({"out_flag", "out_payload"}));
+  XLS_ASSERT_OK(
+      top->ReorderPorts({"flag", "clk", "payload", "out_flag", "out_payload"}));
+
+  BlockInliningPass bip;
+  CodegenContext context(top);
+  PassResults results;
+  const CodegenPassOptions opt;
+  ASSERT_THAT(bip.Run(p.get(), opt, &results, context), IsOkAndHolds(true));
+
+  Block* inlined = context.top_block();
+  std::vector<std::string> input_port_names;
+  for (const InputPort* port : inlined->GetInputPorts()) {
+    input_port_names.push_back(std::string(port->name()));
+  }
+  EXPECT_THAT(input_port_names, ElementsAre("flag", "payload"));
+
+  std::vector<std::string> output_port_names;
+  for (const OutputPort* port : inlined->GetOutputPorts()) {
+    output_port_names.push_back(std::string(port->name()));
+  }
+  EXPECT_THAT(output_port_names, ElementsAre("out_flag", "out_payload"));
+
+  std::vector<std::string> port_names;
+  for (const Block::Port& port : inlined->GetPorts()) {
+    port_names.push_back(Block::PortName(port));
+  }
+  EXPECT_THAT(port_names,
+              ElementsAre("flag", "clk", "payload", "out_flag", "out_payload"));
 }
 }  // namespace
 }  // namespace xls::verilog

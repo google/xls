@@ -18,6 +18,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
@@ -201,6 +202,57 @@ TEST_F(BlockJitTest, SetInputsWithViews) {
 
   EXPECT_THAT(cont->GetOutputPorts(),
               testing::ElementsAre(Value(UBits(42, 16))));
+}
+
+TEST_F(BlockJitTest, ElaboratedBlockPreservesPositionalPortOrder) {
+  auto p = CreatePackage();
+
+  BlockBuilder bb_leaf("leaf", p.get());
+  bb_leaf.OutputPort("out_payload",
+                     bb_leaf.InputPort("payload", p->GetBitsType(32)));
+  bb_leaf.OutputPort("out_flag", bb_leaf.InputPort("flag", p->GetBitsType(1)));
+  XLS_ASSERT_OK_AND_ASSIGN(Block * leaf, bb_leaf.Build());
+
+  BlockBuilder bb_top(TestName(), p.get());
+  XLS_ASSERT_OK_AND_ASSIGN(Instantiation * sub,
+                           bb_top.block()->AddBlockInstantiation("sub", leaf));
+  // Declare a 1-bit input port before a 32-bit input port, while wiring the
+  // 32-bit output first so DFS visits payload before flag during inlining.
+  BValue flag = bb_top.InputPort("flag", p->GetBitsType(1));
+  BValue payload = bb_top.InputPort("payload", p->GetBitsType(32));
+  bb_top.InstantiationInput(sub, "flag", flag);
+  bb_top.InstantiationInput(sub, "payload", payload);
+  bb_top.OutputPort("out_payload",
+                    bb_top.InstantiationOutput(sub, "out_payload"));
+  bb_top.OutputPort("out_flag", bb_top.InstantiationOutput(sub, "out_flag"));
+  XLS_ASSERT_OK_AND_ASSIGN(Block * top, bb_top.Build());
+  XLS_ASSERT_OK(top->ReorderOutputPorts({"out_flag", "out_payload"}));
+
+  XLS_ASSERT_OK_AND_ASSIGN(std::unique_ptr<BlockJit> jit,
+                           BlockJit::Create(top));
+  std::unique_ptr<BlockJitContinuation> cont =
+      jit->NewContinuation(kAtLastPosEdgeClock);
+
+  // Positional Value-based API must follow top->GetInputPorts() order.
+  XLS_ASSERT_OK(
+      cont->SetInputPorts({Value(UBits(1, 1)), Value(UBits(0x12345678, 32))}));
+  XLS_ASSERT_OK(jit->RunOneCycle(*cont));
+  EXPECT_THAT(cont->GetOutputPorts(),
+              ElementsAre(Value(UBits(1, 1)), Value(UBits(0x12345678, 32))));
+
+  // Positional raw-buffer API must also follow top->GetInputPorts() order
+  // (using exact-sized heap buffers so ASan catches any size/order mismatch).
+  std::vector<uint8_t> flag_buf(1, 0);
+  std::vector<uint8_t> payload_buf(4, 0);
+  XLS_ASSERT_OK(jit->runtime()->PackArgs(
+      {Value(UBits(1, 1)), Value(UBits(0xdeadbeef, 32))},
+      {p->GetBitsType(1), p->GetBitsType(32)},
+      {flag_buf.data(), payload_buf.data()}));
+  XLS_ASSERT_OK(cont->SetInputPorts(
+      absl::Span<const uint8_t* const>{flag_buf.data(), payload_buf.data()}));
+  XLS_ASSERT_OK(jit->RunOneCycle(*cont));
+  EXPECT_THAT(cont->GetOutputPorts(),
+              ElementsAre(Value(UBits(1, 1)), Value(UBits(0xdeadbeef, 32))));
 }
 
 TEST_F(BlockJitTest, SetRegistersImmediatelyVisible) {
