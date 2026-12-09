@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "absl/algorithm/container.h"
+#include "absl/base/attributes.h"
 #include "absl/container/btree_map.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
@@ -466,93 +467,123 @@ class ConditionMap {
       implied_conditions_;
 };
 
-// Returns the value for node logically implied by the given conditions if a
-// value can be implied. Returns std::nullopt otherwise.
-std::optional<Bits> ImpliedNodeValue(const ConditionSet& condition_set,
-                                     Node* node,
-                                     const QueryEngine& query_engine) {
-  if (!node->GetType()->IsBits()) {
-    return std::nullopt;
-  }
-  if (condition_set.impossible()) {
-    VLOG(4) << absl::StreamFormat(
-        "%s is impossible, so %s can be anything; we chose zero",
-        condition_set.ToString(), node->GetName());
-    return ZeroOfType(node->GetType()).bits();
+// Pairs a `ConditionSet` with a `QueryEngine` already specialized to it, so
+// queries under the edge's own conditions do not redundantly re-pass and
+// re-conjoin `condition_set`'s predicates.
+class SpecializedConditionQuery {
+ public:
+  // `condition_set` must not be mutated while this object is in use.
+  SpecializedConditionQuery(
+      const QueryEngine& base_engine ABSL_ATTRIBUTE_LIFETIME_BOUND,
+      const ConditionSet& condition_set ABSL_ATTRIBUTE_LIFETIME_BOUND)
+      : condition_set_(condition_set),
+        query_engine_(
+            base_engine.SpecializeGiven(condition_set.GetAsGivens())) {}
+
+  SpecializedConditionQuery(const SpecializedConditionQuery&) = delete;
+  SpecializedConditionQuery& operator=(const SpecializedConditionQuery&) =
+      delete;
+
+  // Returns the value for `node` logically implied by `condition_set_`, if any.
+  std::optional<Bits> ImpliedNodeValue(Node* node) const {
+    return ImpliedNodeValueImpl(condition_set_, node, [&]() {
+      return query_engine_->ImpliedNodeValue({}, node);
+    });
   }
 
-  if (std::optional<Condition> condition = condition_set.condition(node);
-      condition.has_value() && condition->partial.Ternary().has_value() &&
-      ternary_ops::IsFullyKnown(*condition->partial.Ternary())) {
-    VLOG(4) << absl::StreamFormat("%s trivially implies %s==%s",
-                                  condition_set.ToString(), node->GetName(),
-                                  xls::ToString(*condition->partial.Ternary()));
-    return ternary_ops::ToKnownBitsValues(*condition->partial.Ternary());
+  // Returns the value for `node` logically implied by `condition_set_` together
+  // with `extra_conditions`, if any.
+  std::optional<Bits> ImpliedNodeValueWithExtra(
+      const ConditionSet& extra_conditions, Node* node) const {
+    return ImpliedNodeValueImpl(extra_conditions, node, [&]() {
+      return query_engine_->ImpliedNodeValue(extra_conditions.GetPredicates(),
+                                             node);
+    });
   }
 
-  std::vector<std::pair<TreeBitLocation, bool>> predicates =
-      condition_set.GetPredicates();
-  std::optional<Bits> implied_value =
-      query_engine.ImpliedNodeValue(predicates, node);
-
-  if (implied_value.has_value()) {
-    VLOG(4) << absl::StreamFormat("%s implies %s==%v", condition_set.ToString(),
-                                  node->GetName(), implied_value.value());
-  }
-  return implied_value;
-}
-
-// Returns the value for node logically implied by the given conditions if a
-// value can be implied. Returns std::nullopt otherwise.
-std::optional<TernaryVector> ImpliedNodeTernary(
-    const ConditionSet& condition_set, Node* node,
-    const QueryEngine& query_engine) {
-  if (!node->GetType()->IsBits()) {
-    return std::nullopt;
-  }
-  if (condition_set.impossible()) {
-    // This is impossible, as the conditions contradict each other. For
-    // now, we can't do anything about this; it might be worth finding a
-    // way to propagate this information.
-    VLOG(1) << "This condition is impossible: " << condition_set.ToString();
-    return std::nullopt;
-  }
-
-  PartialInformation partial =
-      PartialInformation::Unconstrained(node->BitCountOrDie());
-  std::optional<Condition> condition = condition_set.condition(node);
-  if (condition.has_value() && !condition->partial.IsUnconstrained()) {
-    VLOG(4) << absl::StreamFormat("%s trivially implies %s==%s",
-                                  condition_set.ToString(), node->GetName(),
-                                  condition->partial.ToString());
-    partial = condition->partial;
-  }
-  if (partial.Ternary().has_value() &&
-      ternary_ops::IsFullyKnown(*partial.Ternary())) {
-    return std::move(partial).Ternary();
-  }
-
-  std::vector<std::pair<TreeBitLocation, bool>> predicates =
-      condition_set.GetPredicates();
-  std::optional<TernaryVector> implied_ternary =
-      query_engine.ImpliedNodeTernary(predicates, node);
-  if (implied_ternary.has_value()) {
-    VLOG(4) << absl::StreamFormat("%s implies %s==%s", condition_set.ToString(),
-                                  node->GetName(),
-                                  xls::ToString(*implied_ternary));
-    partial.JoinWith(PartialInformation(*implied_ternary));
-    if (partial.IsImpossible()) {
+  // Returns the ternary value for `node` logically implied by `condition_set_`,
+  // if any.
+  std::optional<TernaryVector> ImpliedNodeTernary(Node* node) const {
+    if (!node->GetType()->IsBits()) {
+      return std::nullopt;
+    }
+    if (condition_set_.impossible()) {
       // This is impossible, as the conditions contradict each other. For
       // now, we can't do anything about this; it might be worth finding a
       // way to propagate this information.
-      VLOG(1) << "Proved this condition is impossible: "
-              << condition_set.ToString();
+      VLOG(1) << "This condition is impossible: " << condition_set_.ToString();
       return std::nullopt;
     }
+
+    PartialInformation partial =
+        PartialInformation::Unconstrained(node->BitCountOrDie());
+    std::optional<Condition> condition = condition_set_.condition(node);
+    if (condition.has_value() && !condition->partial.IsUnconstrained()) {
+      VLOG(4) << absl::StreamFormat("%s trivially implies %s==%s",
+                                    condition_set_.ToString(), node->GetName(),
+                                    condition->partial.ToString());
+      partial = condition->partial;
+    }
+    if (partial.Ternary().has_value() &&
+        ternary_ops::IsFullyKnown(*partial.Ternary())) {
+      return std::move(partial).Ternary();
+    }
+
+    std::optional<TernaryVector> implied_ternary =
+        query_engine_->ImpliedNodeTernary({}, node);
+    if (implied_ternary.has_value()) {
+      VLOG(4) << absl::StreamFormat("%s implies %s==%s",
+                                    condition_set_.ToString(), node->GetName(),
+                                    xls::ToString(*implied_ternary));
+      partial.JoinWith(PartialInformation(*implied_ternary));
+      if (partial.IsImpossible()) {
+        // This is impossible, as the conditions contradict each other. For
+        // now, we can't do anything about this; it might be worth finding a
+        // way to propagate this information.
+        VLOG(1) << "Proved this condition is impossible: "
+                << condition_set_.ToString();
+        return std::nullopt;
+      }
+    }
+
+    return std::move(partial).Ternary();
   }
 
-  return std::move(partial).Ternary();
-}
+ private:
+  template <typename QueryFn>
+  static std::optional<Bits> ImpliedNodeValueImpl(
+      const ConditionSet& condition_set, Node* node, QueryFn&& query_fn) {
+    if (!node->GetType()->IsBits()) {
+      return std::nullopt;
+    }
+    if (condition_set.impossible()) {
+      VLOG(4) << absl::StreamFormat(
+          "%s is impossible, so %s can be anything; we chose zero",
+          condition_set.ToString(), node->GetName());
+      return ZeroOfType(node->GetType()).bits();
+    }
+
+    if (std::optional<Condition> condition = condition_set.condition(node);
+        condition.has_value() && condition->partial.Ternary().has_value() &&
+        ternary_ops::IsFullyKnown(*condition->partial.Ternary())) {
+      VLOG(4) << absl::StreamFormat(
+          "%s trivially implies %s==%s", condition_set.ToString(),
+          node->GetName(), xls::ToString(*condition->partial.Ternary()));
+      return ternary_ops::ToKnownBitsValues(*condition->partial.Ternary());
+    }
+
+    std::optional<Bits> implied_value = std::forward<QueryFn>(query_fn)();
+    if (implied_value.has_value()) {
+      VLOG(4) << absl::StreamFormat("%s implies %s==%v",
+                                    condition_set.ToString(), node->GetName(),
+                                    implied_value.value());
+    }
+    return implied_value;
+  }
+
+  const ConditionSet& condition_set_;
+  std::unique_ptr<QueryEngine> query_engine_;
+};
 
 // Returns the case arm node of the given select which is selected when the
 // selector has the given value.
@@ -1369,13 +1400,12 @@ absl::StatusOr<bool> ConditionalSpecializationPass::RunOnFunctionBaseInternal(
         continue;
       }
 
-      std::unique_ptr<QueryEngine> specialized_query_engine =
-          query_engine.SpecializeGiven(edge_set().GetAsGivens());
+      SpecializedConditionQuery edge_query(query_engine, edge_set());
 
       // First check to see if the condition set directly implies a value for
       // the operand. If so replace with the implied value.
       if (std::optional<Bits> implied_value =
-              ImpliedNodeValue(edge_set(), operand, *specialized_query_engine);
+              edge_query.ImpliedNodeValue(operand);
           implied_value.has_value()) {
         // If the implied value is the absorbing element for the operation, we
         // can replace the entire operation with the absorbing element (or its
@@ -1449,8 +1479,8 @@ absl::StatusOr<bool> ConditionalSpecializationPass::RunOnFunctionBaseInternal(
             if (select->selector()->Is<Literal>()) {
               break;
             }
-            std::optional<Bits> implied_selector = ImpliedNodeValue(
-                edge_set(), select->selector(), *specialized_query_engine);
+            std::optional<Bits> implied_selector =
+                edge_query.ImpliedNodeValue(select->selector());
             if (!implied_selector.has_value()) {
               break;
             }
@@ -1469,8 +1499,8 @@ absl::StatusOr<bool> ConditionalSpecializationPass::RunOnFunctionBaseInternal(
             if (select->selector()->Is<Literal>()) {
               break;
             }
-            std::optional<TernaryVector> implied_selector = ImpliedNodeTernary(
-                edge_set(), select->selector(), *specialized_query_engine);
+            std::optional<TernaryVector> implied_selector =
+                edge_query.ImpliedNodeTernary(select->selector());
             if (!implied_selector.has_value()) {
               break;
             }
@@ -1493,8 +1523,8 @@ absl::StatusOr<bool> ConditionalSpecializationPass::RunOnFunctionBaseInternal(
             if (ohs->selector()->Is<Literal>()) {
               break;
             }
-            std::optional<TernaryVector> implied_selector = ImpliedNodeTernary(
-                edge_set(), ohs->selector(), *specialized_query_engine);
+            std::optional<TernaryVector> implied_selector =
+                edge_query.ImpliedNodeTernary(ohs->selector());
             if (!implied_selector.has_value()) {
               break;
             }
@@ -1507,10 +1537,11 @@ absl::StatusOr<bool> ConditionalSpecializationPass::RunOnFunctionBaseInternal(
 
               // This case could be selected - but if it's definitely zero when
               // selected, then we can ignore it.
-              std::optional<Bits> implied_case = ImpliedNodeValue(
-                  condition_map.GetEdgeConditionSet(ohs,
-                                                    /*operand_no=*/case_no + 1),
-                  ohs->cases()[case_no], *specialized_query_engine);
+              std::optional<Bits> implied_case =
+                  edge_query.ImpliedNodeValueWithExtra(
+                      condition_map.GetEdgeConditionSet(
+                          ohs, /*operand_no=*/case_no + 1),
+                      ohs->cases()[case_no]);
               if (implied_case.has_value() && implied_case->IsZero()) {
                 implied_selector.value()[case_no] = TernaryValue::kKnownZero;
               }
@@ -1546,8 +1577,8 @@ absl::StatusOr<bool> ConditionalSpecializationPass::RunOnFunctionBaseInternal(
             std::optional<Node*> nonidentity_operand = std::nullopt;
             for (Node* potential_src : bitwise_op->operands()) {
               XLS_RET_CHECK(potential_src->GetType()->IsBits());
-              std::optional<Bits> implied_src = ImpliedNodeValue(
-                  edge_set(), potential_src, *specialized_query_engine);
+              std::optional<Bits> implied_src =
+                  edge_query.ImpliedNodeValue(potential_src);
               if (implied_src.has_value() && is_identity(*implied_src)) {
                 continue;
               }
