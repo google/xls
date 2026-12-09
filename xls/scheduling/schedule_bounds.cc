@@ -89,6 +89,42 @@ int64_t ClampedSub(int64_t a, int64_t b, int64_t max_ub) {
                     SaturatingAdd(max_ub, int64_t{1}).result);
 }
 
+// Invokes `on_edge(read, next, clamped_max)` for each backedge in `graph` that
+// has an effective worst-case throughput limit under `ii` and overrides.
+template <typename Callback>
+absl::Status ForEachBackedgeLimit(
+    const ScheduleGraph& graph, std::optional<int64_t> ii,
+    int64_t max_upper_bound,
+    const absl::flat_hash_map<std::pair<std::string, std::string>, int64_t>&
+        arc_worst_case_throughput,
+    std::optional<int64_t> default_arc_worst_case_throughput,
+    Callback&& on_edge) {
+  XLS_RETURN_IF_ERROR(
+      CheckAmbiguousArcWorstCaseThroughput(arc_worst_case_throughput));
+  for (const ScheduleBackedge& backedge : graph.backedges()) {
+    if (!backedge.distance.has_value() ||
+        !std::holds_alternative<LessThanInitiationInterval>(
+            *backedge.distance)) {
+      return absl::UnimplementedError(
+          "Unsupported backedge type in schedule bounds");
+    }
+    XLS_RET_CHECK(backedge.source->Is<Next>()) << backedge.source->ToString();
+    XLS_RET_CHECK(backedge.destination->Is<StateRead>())
+        << backedge.destination->ToString();
+    Next* next = backedge.source->As<Next>();
+    StateRead* read = backedge.destination->As<StateRead>();
+    ResolvedThroughput resolved = GetResolvedThroughputLimit(
+        next->label(), read->label(), arc_worst_case_throughput,
+        default_arc_worst_case_throughput, ii);
+    if (!resolved.limit.has_value()) {
+      continue;
+    }
+    int64_t clamped_max = ClampMaxAfter(*resolved.limit - 1, max_upper_bound);
+    on_edge(read, next, clamped_max);
+  }
+  return absl::OkStatus();
+}
+
 class ConstraintConverter {
  public:
   static absl::StatusOr<ConstraintConverter> Create(
@@ -221,31 +257,16 @@ class ConstraintConverter {
   }
 
   absl::Status AddSpecificConstraint(const BackedgeConstraint& /*other*/) {
-    XLS_RETURN_IF_ERROR(
-        CheckAmbiguousArcWorstCaseThroughput(arc_worst_case_throughput_));
-    for (const ScheduleBackedge& backedge : graph_.backedges()) {
-      if (!backedge.distance.has_value() ||
-          !std::holds_alternative<LessThanInitiationInterval>(
-              *backedge.distance)) {
-        return absl::UnimplementedError(
-            "Unsupported backedge type in schedule bounds");
-      }
-      XLS_RET_CHECK(backedge.source->Is<Next>()) << backedge.source->ToString();
-      XLS_RET_CHECK(backedge.destination->Is<StateRead>())
-          << backedge.destination->ToString();
-      Next* next = backedge.source->As<Next>();
-      StateRead* read = backedge.destination->As<StateRead>();
-      ResolvedThroughput resolved = GetResolvedThroughputLimit(
-          next->label(), read->label(), arc_worst_case_throughput_,
-          default_arc_worst_case_throughput_, ii_);
-      if (!resolved.limit.has_value()) {
-        continue;
-      }
-      int64_t clamped_max =
-          ClampMaxAfter(*resolved.limit - 1, max_upper_bound_);
-      RecordStateEdge(read, next).backedge_max_after = clamped_max;
+    if (backedge_constraint_added_) {
+      return absl::OkStatus();
     }
-    return absl::OkStatus();
+    backedge_constraint_added_ = true;
+    return ForEachBackedgeLimit(
+        graph_, ii_, max_upper_bound_, arc_worst_case_throughput_,
+        default_arc_worst_case_throughput_,
+        [&](StateRead* read, Next* next, int64_t clamped_max) {
+          RecordStateEdge(read, next).backedge_max_after = clamped_max;
+        });
   }
 
   absl::Status AddSpecificConstraint(const SameChannelConstraint& other) {
@@ -270,6 +291,13 @@ class ConstraintConverter {
   }
 
   absl::StatusOr<std::vector<NodeSchedulingConstraint>> Finalize() && {
+    if (ii_.has_value()) {
+      // An explicit worst-case throughput is a hard requirement: each state
+      // element's next must land within `ii` cycles of its read for the
+      // pipeline to sustain it. Enforce it even if BackedgeConstraint was
+      // cleared from options.constraints().
+      XLS_RETURN_IF_ERROR(AddSpecificConstraint(BackedgeConstraint()));
+    }
     for (const auto& [read, next] : state_edge_order_) {
       const StateEdgeInfo& info = state_edges_.at({read, next});
       node_constraints_.emplace_back(NodeDifferenceConstraint{
@@ -353,6 +381,7 @@ class ConstraintConverter {
       channel_nodes_by_name_;
   std::vector<std::pair<Node*, Node*>> state_edge_order_;
   absl::flat_hash_map<std::pair<Node*, Node*>, StateEdgeInfo> state_edges_;
+  bool backedge_constraint_added_ = false;
 };
 
 }  // namespace
@@ -386,9 +415,18 @@ ScheduleBounds::ConvertSchedulingConstraints(
   }
   for (const ScheduleNode& node : graph.nodes()) {
     if (node.node->Is<MinDelay>()) {
+      Node* operand = node.node->operand(0);
+      // An unused MinDelay on a dead-after-synthesis operand has no
+      // observable effect, so don't let it stretch the schedule. If it has
+      // users (e.g. Assert, Trace, Cover), keep the constraint so they still
+      // observe the delay.
+      if (graph.GetScheduleNode(operand).is_dead_after_synthesis &&
+          node.node->users().empty()) {
+        continue;
+      }
       converter.AddNodeConstraint(
           NodeSchedulingConstraint(NodeDifferenceConstraint{
-              .anchor = node.node->operand(0),
+              .anchor = operand,
               .subject = node.node,
               .min_after = ClampMinAfter(node.node->As<MinDelay>()->delay(),
                                          max_upper_bound),
@@ -401,6 +439,29 @@ ScheduleBounds::ConvertSchedulingConstraints(
   VLOG(2) << "  Node constraints are: ["
           << absl::StrJoin(node_constraints, ", ") << "]";
   return node_constraints;
+}
+
+/* static */ absl::StatusOr<std::vector<NodeSchedulingConstraint>>
+ScheduleBounds::ConvertBackedgeConstraints(
+    const ScheduleGraph& graph, std::optional<int64_t> ii,
+    int64_t max_upper_bound,
+    const absl::flat_hash_map<std::pair<std::string, std::string>, int64_t>&
+        arc_worst_case_throughput,
+    std::optional<int64_t> default_arc_worst_case_throughput) {
+  std::vector<NodeSchedulingConstraint> constraints;
+  constraints.reserve(graph.backedges().size());
+  XLS_RETURN_IF_ERROR(ForEachBackedgeLimit(
+      graph, ii, max_upper_bound, arc_worst_case_throughput,
+      default_arc_worst_case_throughput,
+      [&](StateRead* read, Next* next, int64_t clamped_max) {
+        constraints.emplace_back(NodeDifferenceConstraint{
+            .anchor = read,
+            .subject = next,
+            .min_after = -max_upper_bound,
+            .max_after = clamped_max,
+        });
+      }));
+  return constraints;
 }
 
 /* static */ absl::StatusOr<ScheduleBounds> ScheduleBounds::Create(
@@ -454,6 +515,24 @@ void ScheduleBounds::Reset() {
   }
 }
 
+absl::Status ScheduleBounds::TightenLastStage(int64_t last_stage) {
+  for (const ScheduleNode& sn : graph_.nodes()) {
+    XLS_RETURN_IF_ERROR(TightenNodeUb(sn.node, last_stage));
+  }
+  for (const ScheduleNode& sn : graph_.nodes()) {
+    auto it = constraints_by_subject_lower_bound_.find(sn.node);
+    if (it == constraints_by_subject_lower_bound_.end()) {
+      continue;
+    }
+    for (const NodeSchedulingConstraint& constraint : it->second) {
+      if (constraint.Is<LastStageConstraint>()) {
+        XLS_RETURN_IF_ERROR(TightenNodeLb(sn.node, last_stage));
+      }
+    }
+  }
+  return absl::OkStatus();
+}
+
 std::string ScheduleBounds::ToString() const {
   std::string out = "Bounds:\n";
   for (const ScheduleNode& sn : graph_.nodes()) {
@@ -466,8 +545,9 @@ std::string ScheduleBounds::ToString() const {
 }
 
 absl::StatusOr<int64_t> ScheduleBounds::GetDelay(Node* node) const {
-  // Treat nodes that will be dead after synthesis as having a delay of 0.
-  if (graph_.GetScheduleNode(node).is_dead_after_synthesis) {
+  // Treat untimed nodes and nodes that will be dead after synthesis as having a
+  // delay of 0.
+  if (IsUntimed(node) || graph_.GetScheduleNode(node).is_dead_after_synthesis) {
     return 0;
   }
   return delay_estimator_->GetOperationDelayInPs(node);
@@ -550,7 +630,7 @@ absl::StatusOr<BoundPropagationResult> PropagateGenericBounds(
     int64_t max_upper_bound) {
   VLOG(4) << "PropagateInternalBounds()";
   auto get_delay = [&](const ScheduleNode& node) -> absl::StatusOr<int64_t> {
-    if (node.is_dead_after_synthesis) {
+    if (IsUntimed(node.node) || node.is_dead_after_synthesis) {
       return 0;
     }
     return delay_estimator.GetOperationDelayInPs(node.node);

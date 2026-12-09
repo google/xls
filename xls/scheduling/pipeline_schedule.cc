@@ -348,6 +348,9 @@ absl::Status PipelineSchedule::VerifyTiming(
   XLS_ASSIGN_OR_RETURN(std::vector<Node*> topo_sort_nodes,
                        TopoSort(function_base_));
   for (Node* node : topo_sort_nodes) {
+    if (IsUntimed(node)) {
+      continue;
+    }
     // The critical-path delay from the start of the stage to the start of the
     // node.
     int64_t cp_to_node_start = 0;
@@ -377,7 +380,7 @@ absl::Status PipelineSchedule::VerifyTiming(
     }
   }
 
-  if (node_cp[max_cp_node] > clock_period_ps) {
+  if (max_cp_node != nullptr && node_cp[max_cp_node] > clock_period_ps) {
     std::vector<Node*> path;
     Node* node = max_cp_node;
     do {

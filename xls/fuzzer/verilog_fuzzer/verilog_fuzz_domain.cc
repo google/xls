@@ -127,7 +127,12 @@ NoFdoSchedulingOptionsFlagsDomain() {
       .WithFieldUnset("fdo_sta_path")
       .WithFieldUnset("fdo_synthesis_libraries")
       .WithFieldUnset("fdo_default_driver_cell")
-      .WithFieldUnset("fdo_default_load");
+      .WithFieldUnset("fdo_default_load")
+      // Arbitrary solver limits (e.g., objective_limit=0, iteration_limit=1)
+      // and negative solution tolerances intentionally return INTERNAL errors
+      // from SDCScheduler.
+      .WithFieldUnset("solve_parameters")
+      .WithFieldUnset("sdc_solution_tolerance");
 }
 
 SchedulingOptionsFlagsProto DefaultSchedulingOptions() {

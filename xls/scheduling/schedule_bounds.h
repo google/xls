@@ -279,6 +279,11 @@ class ScheduleBounds {
     return TightenNodeUbInternal(node, value).status();
   }
 
+  // Tightens every node's upper bound to `last_stage` and pins any node with a
+  // `LastStageConstraint` to `last_stage`, matching `SDCSchedulingModel`'s
+  // fixed `last_stage_` semantics when `pipeline_stages` is explicitly set.
+  absl::Status TightenLastStage(int64_t last_stage);
+
   // Returns the maximum lower (upper) bound of any node in the function.
   int64_t max_lower_bound() const { return max_lower_bound_; }
   int64_t min_upper_bound() const {
@@ -307,6 +312,17 @@ class ScheduleBounds {
       const ScheduleGraph& graph,
       absl::Span<const SchedulingConstraint> constraints,
       std::optional<int64_t> ii, int64_t max_upper_bound,
+      const absl::flat_hash_map<std::pair<std::string, std::string>, int64_t>&
+          arc_worst_case_throughput = {},
+      std::optional<int64_t> default_arc_worst_case_throughput = std::nullopt);
+
+  // Converts `BackedgeConstraint`s for `graph` under `ii` and per-arc
+  // throughput overrides into `NodeSchedulingConstraint`s. Useful when
+  // `ii`-independent constraints are cached across probes.
+  static absl::StatusOr<std::vector<NodeSchedulingConstraint>>
+  ConvertBackedgeConstraints(
+      const ScheduleGraph& graph, std::optional<int64_t> ii,
+      int64_t max_upper_bound,
       const absl::flat_hash_map<std::pair<std::string, std::string>, int64_t>&
           arc_worst_case_throughput = {},
       std::optional<int64_t> default_arc_worst_case_throughput = std::nullopt);

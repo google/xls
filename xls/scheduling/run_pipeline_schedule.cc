@@ -30,6 +30,7 @@
 #include "absl/base/log_severity.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
+#include "absl/functional/function_ref.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/log/vlog_is_on.h"
@@ -80,7 +81,9 @@ namespace {
 // target clock period.
 absl::StatusOr<int64_t> FindMinimumWorstCaseThroughput(
     Proc* proc, std::optional<int64_t> pipeline_stages, int64_t clock_period_ps,
-    Scheduler& scheduler, SchedulingFailureBehavior failure_behavior) {
+    Scheduler& scheduler, SchedulingFailureBehavior failure_behavior,
+    std::optional<ExplainSchedulerFactory> explain_scheduler_factory =
+        std::nullopt) {
   VLOG(4) << "FindMinimumWorstCaseThroughput()";
   VLOG(4) << "  pipeline stages = "
           << (pipeline_stages.has_value() ? absl::StrCat(*pipeline_stages)
@@ -90,11 +93,14 @@ absl::StatusOr<int64_t> FindMinimumWorstCaseThroughput(
   // Check that it is in fact possible to schedule this function at all, with no
   // worst-case throughput bound; if not, return a useful error.
   XLS_ASSIGN_OR_RETURN(
-      ScheduleCycleMap schedule_cycle_map,
-      scheduler.Schedule(pipeline_stages, clock_period_ps, failure_behavior,
-                         /*worst_case_throughput=*/std::nullopt),
+      FeasibleSchedule feasible,
+      CheckFeasibleOrExplain(
+          scheduler, pipeline_stages, clock_period_ps, failure_behavior,
+          /*worst_case_throughput=*/std::nullopt, explain_scheduler_factory),
       _.SetPrepend() << absl::StrFormat(
           "Impossible to schedule proc %s as specified; proc ", proc->name()));
+  Scheduler* active_scheduler = feasible.scheduler;
+  ScheduleCycleMap& schedule_cycle_map = feasible.cycle_map;
 
   // Extract the worst-case throughput from this schedule as an upper bound.
   int64_t pessimistic_worst_case_throughput = 1;
@@ -119,7 +125,7 @@ absl::StatusOr<int64_t> FindMinimumWorstCaseThroughput(
       1, pessimistic_worst_case_throughput,
       [&](int64_t worst_case_throughput) {
         CHECK(!failure_behavior.explain_infeasibility);
-        auto sched = scheduler.Schedule(
+        auto sched = active_scheduler->Schedule(
             pipeline_stages, clock_period_ps, failure_behavior,
             /*worst_case_throughput=*/worst_case_throughput);
         VLOG(4) << "FindMinimumWorstCaseThroughput("
@@ -197,13 +203,28 @@ absl::Status HandleScheduleFailure(
     std::optional<int64_t> worst_case_throughput,
     const DelayEstimator& io_delay_added,
     std::optional<int64_t>& min_clock_period_ps_for_tracing,
-    int64_t clock_period_ps, Scheduler& bounds_scheduler) {
+    int64_t clock_period_ps, Scheduler& bounds_scheduler,
+    std::optional<ExplainSchedulerFactory> explain_scheduler_factory) {
   if (absl::IsInvalidArgument(schedule_status)) {
     // The scheduler was able to explain the failure; report it up without
     // further analysis.
     return schedule_status;
   }
   if (options.clock_period_ps().has_value()) {
+    if (options.strategy() != options.find_bounds_strategy()) {
+      SchedulingFailureBehavior probe_behavior = options.failure_behavior();
+      probe_behavior.explain_infeasibility = false;
+      if (bounds_scheduler
+              .Schedule(options.pipeline_stages(), clock_period_ps,
+                        probe_behavior, worst_case_throughput)
+              .ok()) {
+        // The bounds scheduler considers the requested clock period feasible,
+        // so the primary scheduler's failure is not a clock-period
+        // infeasibility (e.g., a solver timeout or tolerance error); preserve
+        // it instead of blaming `--clock_period_ps`.
+        return schedule_status;
+      }
+    }
     // The user specified a specific clock period; see if we can confirm
     // that that's the issue.
 
@@ -219,7 +240,7 @@ absl::Status HandleScheduleFailure(
       absl::StatusOr<int64_t> min_clock_period_ps = FindMinimumClockPeriod(
           graph, options.pipeline_stages(), worst_case_throughput,
           io_delay_added, bounds_scheduler, options.failure_behavior(),
-          target_clock_period_ps);
+          target_clock_period_ps, explain_scheduler_factory);
       VLOG(4) << "FindMinimumClockPeriod() returned " << min_clock_period_ps;
       if (min_clock_period_ps.ok()) {
         min_clock_period_ps_for_tracing = *min_clock_period_ps;
@@ -254,9 +275,10 @@ absl::Status HandleScheduleFailure(
         options.failure_behavior();
     pessimistic_failure_behavior.explain_infeasibility = true;
     absl::Status pessimistic_status =
-        bounds_scheduler
-            .Schedule(options.pipeline_stages(), pessimistic_clock_period_ps,
-                      pessimistic_failure_behavior)
+        CheckFeasibleOrExplain(bounds_scheduler, options.pipeline_stages(),
+                               pessimistic_clock_period_ps,
+                               pessimistic_failure_behavior,
+                               worst_case_throughput, explain_scheduler_factory)
             .status();
     if (pessimistic_status.ok()) {
       // Just increasing the clock period suffices.
@@ -451,6 +473,9 @@ absl::StatusOr<PipelineSchedule> RunPipelineScheduleInternal(
 
   DecoratingDelayEstimator io_delay_added(
       "io_delay_added", delay_estimator, [&](Node* node, int64_t base_delay) {
+        if (IsUntimed(node)) {
+          return int64_t{0};
+        }
         if (node->Is<ChannelNode>()) {
           std::string_view channel_name =
               node->As<ChannelNode>()->channel_name();
@@ -602,6 +627,17 @@ absl::StatusOr<PipelineSchedule> RunPipelineScheduleInternal(
     VLOG(4) << "Using scheduler " << bounds_scheduler->name() << " for bounds.";
     return absl::OkStatus();
   };
+  auto create_explain_scheduler = [&]() {
+    return create_scheduler(
+        SchedulingStrategy::SDC,
+        /*dynamic_throughput_objective_weight=*/std::nullopt,
+        /*check_feasibility=*/true);
+  };
+  std::optional<ExplainSchedulerFactory> explain_scheduler_factory;
+  if (options.strategy() == SchedulingStrategy::SDC &&
+      options.find_bounds_strategy() != SchedulingStrategy::SDC) {
+    explain_scheduler_factory = create_explain_scheduler;
+  }
 
   std::optional<int64_t> min_clock_period_ps_for_tracing;
   int64_t clock_period_ps;
@@ -614,10 +650,6 @@ absl::StatusOr<PipelineSchedule> RunPipelineScheduleInternal(
     // function can be scheduled in the given pipeline length (adjusted for the
     // user-specified relaxation percent if needed), and use that if it's
     // smaller than the target clock period.
-    //
-    // TODO(allight): Ideally we'd always use the ASAP scheduler but it is
-    // possible to create graphs that are not ASAP schedulable. For now just
-    // use the configured bounds strategy.
     VLOG(4) << "Finding min clock due to "
             << (!options.clock_period_ps().has_value()
                     ? "no target clock period"
@@ -628,7 +660,9 @@ absl::StatusOr<PipelineSchedule> RunPipelineScheduleInternal(
         min_clock_period_ps_for_tracing,
         FindMinimumClockPeriod(graph, options.pipeline_stages(),
                                worst_case_throughput, io_delay_added,
-                               *bounds_scheduler, options.failure_behavior()));
+                               *bounds_scheduler, options.failure_behavior(),
+                               /*target_clock_period_ps=*/std::nullopt,
+                               explain_scheduler_factory));
 
     // Pad the minimum clock period to account for the clock margin.
     if (options.clock_margin_percent().has_value()) {
@@ -704,7 +738,8 @@ absl::StatusOr<PipelineSchedule> RunPipelineScheduleInternal(
     absl::StatusOr<int64_t> wct = FindMinimumWorstCaseThroughput(
         f->AsProcOrDie(), options.pipeline_stages(), clock_period_ps,
         *bounds_scheduler,
-        /*failure_behavior=*/{.explain_infeasibility = false});
+        /*failure_behavior=*/{.explain_infeasibility = false},
+        explain_scheduler_factory);
     if (wct.ok()) {
       worst_case_throughput = *wct;
       LOG(INFO) << "Minimized worst-case throughput for proc '" << f->name()
@@ -752,10 +787,10 @@ absl::StatusOr<PipelineSchedule> RunPipelineScheduleInternal(
 
   if (!schedule_cycle_map.ok()) {
     XLS_RETURN_IF_ERROR(initialize_bounds_scheduler());
-    return HandleScheduleFailure(std::move(schedule_cycle_map).status(), graph,
-                                 options, worst_case_throughput, io_delay_added,
-                                 min_clock_period_ps_for_tracing,
-                                 clock_period_ps, *bounds_scheduler);
+    return HandleScheduleFailure(
+        std::move(schedule_cycle_map).status(), graph, options,
+        worst_case_throughput, io_delay_added, min_clock_period_ps_for_tracing,
+        clock_period_ps, *bounds_scheduler, explain_scheduler_factory);
   }
   cycle_map = *std::move(schedule_cycle_map);
 

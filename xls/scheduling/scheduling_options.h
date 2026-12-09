@@ -390,7 +390,8 @@ class SchedulingOptions {
       SchedulingStrategy strategy = SchedulingStrategy::SDC,
       std::optional<SchedulingStrategy> find_bounds_strategy = std::nullopt)
       : strategy_(strategy),
-        find_bounds_strategy_(find_bounds_strategy.value_or(strategy_)),
+        find_bounds_strategy_(
+            find_bounds_strategy.value_or(SchedulingStrategy::ASAP)),
         opt_level_(kMaxOptLevel),
         minimize_clock_on_failure_(true),
         recover_after_minimizing_clock_(false),

@@ -151,16 +151,13 @@ ABSL_FLAG(std::optional<xls::SchedulingStrategy>, find_bounds_strategy,
           "\n"
           "The options are the same as the `--scheduling_strategy` flag and "
           "have the same restrictions and behaviors as described for that "
-          "flag. If unspecified, the default is to use the same strategy as "
-          "`--scheduling_strategy`.\n"
+          "flag. Defaults to `asap`, which is significantly faster than "
+          "`sdc` for finding feasible bounds. Specify `sdc` to use the SDC "
+          "scheduler for bounds search instead.\n"
           "\n"
-          "If possible, one should consider using the 'asap' strategy for "
-          "finding bounds, as it is much faster than the other strategies. It "
-          "is possible the asap schedule will be unable to find equivalent "
-          "bounds to the sdc one depending on set of io and other constraints "
-          "in the design.\n"
-          "\n"
-          "This flag is only used if one of the --minimize flags is set.");
+          "This flag is used when finding bounds such as minimum clock "
+          "period (including when `--clock_period_ps` is unset) or minimum "
+          "worst-case throughput.");
 ABSL_FLAG(int64_t, clock_margin_percent, 0,
           "The percentage of clock period to set aside as a margin to ensure "
           "timing is met. Effectively, this lowers the clock period by this "
@@ -399,10 +396,13 @@ static absl::StatusOr<bool> SetOptionsFromFlags(
   }
   {
     any_flags_set |= FLAGS_find_bounds_strategy.IsSpecifiedOnCommandLine();
-    ProtoSchedulingStrategy find_bounds_strategy = ToProtoSchedulingStrategy(
-        absl::GetFlag(FLAGS_find_bounds_strategy)
-            .value_or(absl::GetFlag(FLAGS_scheduling_strategy)));
-    proto.set_find_bounds_strategy(find_bounds_strategy);
+    // Leave unset when unspecified so `SchedulingOptions` applies its default.
+    if (std::optional<xls::SchedulingStrategy> find_bounds_strategy =
+            absl::GetFlag(FLAGS_find_bounds_strategy);
+        find_bounds_strategy.has_value()) {
+      proto.set_find_bounds_strategy(
+          ToProtoSchedulingStrategy(*find_bounds_strategy));
+    }
   }
   POPULATE_FLAG(clock_period_ps);
   POPULATE_FLAG(pipeline_stages);

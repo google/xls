@@ -302,5 +302,92 @@ TEST_F(ASAPSchedulerTest, WithArcWorstCaseThroughput) {
   }
 }
 
+// Bounds-search probes run with `explain_infeasibility = false`, so ASAP must
+// skip the extra unconstrained `ComputeBounds` pass that only serves to suggest
+// a minimum `--pipeline_stages`.
+TEST_F(ASAPSchedulerTest, ExplainInfeasibilityControlsPipelineStagesHint) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(32));
+  BValue a = fb.Add(x, x);
+  fb.Add(a, a);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  TestDelayEstimator delay_estimator;
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ScheduleGraph graph,
+      ScheduleGraph::Create(f, /*dead_after_synthesis=*/{}));
+  ASAPScheduler scheduler(graph, delay_estimator);
+  EXPECT_THAT(
+      scheduler.Schedule(
+          /*pipeline_stages=*/1, /*clock_period_ps=*/1,
+          SchedulingFailureBehavior{.explain_infeasibility = true}),
+      absl_testing::StatusIs(
+          absl::StatusCode::kInvalidArgument,
+          testing::HasSubstr("Computed minimum is --pipeline_stages=2")));
+  EXPECT_THAT(scheduler.Schedule(
+                  /*pipeline_stages=*/1, /*clock_period_ps=*/1,
+                  SchedulingFailureBehavior{.explain_infeasibility = false}),
+              absl_testing::StatusIs(
+                  absl::StatusCode::kResourceExhausted,
+                  testing::Not(testing::HasSubstr("Computed minimum"))));
+}
+
+TEST_F(ASAPSchedulerTest,
+       CachedBaseConstraintsRespectWorstCaseThroughputAndAddConstraints) {
+  auto p = CreatePackage();
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * in_ch, p->CreateStreamingChannel("in", ChannelOps::kReceiveOnly,
+                                                 p->GetBitsType(32)));
+  ProcBuilder pb(TestName(), p.get());
+  BValue tok0 = pb.Literal(Value::Token());
+  BValue r0 = pb.Receive(in_ch, tok0);
+  BValue r1 = pb.Receive(in_ch, pb.TupleIndex(r0, 0));
+  BStateElement st = pb.StateElement("st", Value(UBits(0, 32)));
+  BValue sr = pb.StateRead(st);
+  BValue a1 = pb.Add(sr, pb.TupleIndex(r0, 1));
+  BValue a2 = pb.Add(a1, pb.TupleIndex(r1, 1));
+  BValue nxt = pb.Next(sr, a2);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+
+  TestDelayEstimator delay_estimator;
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ScheduleGraph graph,
+      ScheduleGraph::Create(proc, /*dead_after_synthesis=*/{}));
+  ASAPScheduler scheduler(graph, delay_estimator);
+  XLS_ASSERT_OK(scheduler.AddConstraints(
+      {SameChannelConstraint(1), BackedgeConstraint()}));
+
+  // First probe populates cached base constraints and enforces ii=1 (infeasible
+  // because r0 -> r1 requires >= 1 cycle and a1 -> a2 spans 2 stages at 1ps).
+  EXPECT_THAT(scheduler.Schedule(
+                  /*pipeline_stages=*/std::nullopt, /*clock_period_ps=*/1,
+                  SchedulingFailureBehavior{.explain_infeasibility = false},
+                  /*worst_case_throughput=*/1),
+              absl_testing::StatusIs(absl::StatusCode::kResourceExhausted));
+
+  // Second probe reuses cached base constraints with a looser ii=3.
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ScheduleCycleMap cycle_map,
+      scheduler.Schedule(
+          /*pipeline_stages=*/std::nullopt, /*clock_period_ps=*/1,
+          SchedulingFailureBehavior{.explain_infeasibility = false},
+          /*worst_case_throughput=*/3));
+  EXPECT_GE(cycle_map.at(r1.node()) - cycle_map.at(r0.node()), 1);
+  EXPECT_LE(cycle_map.at(nxt.node()) - cycle_map.at(sr.node()), 2);
+
+  // Adding a new constraint invalidates the cached base constraints.
+  XLS_ASSERT_OK(
+      scheduler.AddConstraints({NodeInCycleConstraint(r0.node(), 4)}));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ScheduleCycleMap updated_cycle_map,
+      scheduler.Schedule(
+          /*pipeline_stages=*/std::nullopt, /*clock_period_ps=*/1,
+          SchedulingFailureBehavior{.explain_infeasibility = false},
+          /*worst_case_throughput=*/3));
+  EXPECT_EQ(updated_cycle_map.at(r0.node()), 4);
+  EXPECT_GE(updated_cycle_map.at(r1.node()), 5);
+}
+
 }  // namespace
 }  // namespace xls

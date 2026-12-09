@@ -62,13 +62,14 @@ namespace math_opt = ::operations_research::math_opt;
 constexpr double kObjectiveScaling = 1024;
 
 // A helper function to compute each node's delay by calling the delay
-// estimator; treats all dead-after-synthesis nodes as having a delay of 0.
+// estimator; treats untimed and dead-after-synthesis nodes as having a delay of
+// 0.
 absl::StatusOr<DelayMap> ComputeNodeDelays(
     const ScheduleGraph& graph, const DelayEstimator& delay_estimator) {
   DelayMap result;
   for (const ScheduleNode& schedule_node : graph.nodes()) {
     Node* node = schedule_node.node;
-    if (schedule_node.is_dead_after_synthesis) {
+    if (IsUntimed(node) || schedule_node.is_dead_after_synthesis) {
       result[node] = 0;
     } else {
       XLS_ASSIGN_OR_RETURN(result[node],
@@ -1007,7 +1008,7 @@ absl::Status SDCSchedulingModel::ExtractError(
     for (const auto& [nodes, node_backedge_var] : node_backedge_slack_) {
       double node_backedge = variable_values.at(node_backedge_var);
       if (node_backedge > 0.001) {
-        if (problems.back() != "full throughput") {
+        if (problems.empty() || problems.back() != "full throughput") {
           problems.push_back("full throughput");
         }
         suggestions.push_back(absl::StrFormat(

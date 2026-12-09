@@ -19,6 +19,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "absl/container/flat_hash_map.h"
@@ -47,8 +48,13 @@ class ASAPScheduler : public Scheduler {
 
   absl::Status AddConstraints(
       absl::Span<const SchedulingConstraint> constraints) override {
-    constraints_.insert(constraints_.end(), constraints.begin(),
-                        constraints.end());
+    for (const SchedulingConstraint& constraint : constraints) {
+      if (std::holds_alternative<BackedgeConstraint>(constraint)) {
+        has_backedge_constraint_ = true;
+      }
+      constraints_.push_back(constraint);
+    }
+    cached_base_constraints_.reset();
     return absl::OkStatus();
   }
 
@@ -76,14 +82,18 @@ class ASAPScheduler : public Scheduler {
         arc_worst_case_throughput_(std::move(arc_worst_case_throughput)),
         default_arc_worst_case_throughput_(default_arc_worst_case_throughput) {}
 
+  // If `explain_infeasibility` is false, skips the extra unconstrained
+  // `ComputeBounds` pass used to suggest a minimum `--pipeline_stages`.
   absl::Status GenerateHelpfulError(
       absl::Status&& orig_status, std::optional<int64_t> pipeline_stages,
-      int64_t clock_period_ps, std::optional<int64_t> worst_case_throughput);
+      int64_t clock_period_ps, std::optional<int64_t> worst_case_throughput,
+      bool explain_infeasibility);
 
   // Exposed to allow for Min-cut and random to be built on top of this.
   absl::StatusOr<sched::ScheduleBounds> ComputeBounds(
       std::optional<int64_t> pipeline_stages, int64_t clock_period_ps,
-      std::optional<int64_t> worst_case_throughput);
+      std::optional<int64_t> worst_case_throughput,
+      bool explain_infeasibility = true);
 
   // Helper to tighten bounds using the ASAP/ALAP bounds.
   static absl::Status TightenBounds(sched::ScheduleBounds& bounds,
@@ -91,6 +101,12 @@ class ASAPScheduler : public Scheduler {
   const ScheduleGraph& graph_;
   DelayEstimator& delay_estimator_;
   std::vector<SchedulingConstraint> constraints_;
+  bool has_backedge_constraint_ = false;
+  // Clock-period- and `ii`-independent node constraints (converted from
+  // `constraints_` excluding `BackedgeConstraint`, plus first/last-stage
+  // constraints), cached across probes and invalidated by `AddConstraints`.
+  std::optional<std::vector<sched::ScheduleBounds::NodeSchedulingConstraint>>
+      cached_base_constraints_;
   absl::flat_hash_map<std::pair<std::string, std::string>, int64_t>
       arc_worst_case_throughput_;
   std::optional<int64_t> default_arc_worst_case_throughput_;

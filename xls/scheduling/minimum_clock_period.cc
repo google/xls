@@ -16,7 +16,9 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <memory>
 #include <optional>
+#include <utility>
 
 #include "absl/container/flat_hash_map.h"
 #include "absl/log/log.h"
@@ -115,12 +117,42 @@ absl::StatusOr<int64_t> ComputeCriticalPath(
   return bounds.critical_path_ps;
 }
 
+absl::StatusOr<FeasibleSchedule> CheckFeasibleOrExplain(
+    Scheduler& bounds_scheduler, std::optional<int64_t> pipeline_stages,
+    int64_t clock_period_ps, SchedulingFailureBehavior failure_behavior,
+    std::optional<int64_t> worst_case_throughput,
+    std::optional<ExplainSchedulerFactory> explain_scheduler_factory) {
+  absl::StatusOr<ScheduleCycleMap> cycle_map =
+      bounds_scheduler.Schedule(pipeline_stages, clock_period_ps,
+                                failure_behavior, worst_case_throughput);
+  if (cycle_map.ok()) {
+    return FeasibleSchedule{.scheduler = &bounds_scheduler,
+                            .cycle_map = *std::move(cycle_map)};
+  }
+  if (explain_scheduler_factory.has_value()) {
+    XLS_ASSIGN_OR_RETURN(std::unique_ptr<Scheduler> explain_scheduler,
+                         (*explain_scheduler_factory)());
+    absl::StatusOr<ScheduleCycleMap> explain_cycle_map =
+        explain_scheduler->Schedule(pipeline_stages, clock_period_ps,
+                                    failure_behavior, worst_case_throughput);
+    if (!explain_cycle_map.ok()) {
+      return explain_cycle_map.status();
+    }
+    Scheduler* scheduler_ptr = explain_scheduler.get();
+    return FeasibleSchedule{.owned_scheduler = std::move(explain_scheduler),
+                            .scheduler = scheduler_ptr,
+                            .cycle_map = *std::move(explain_cycle_map)};
+  }
+  return cycle_map.status();
+}
+
 absl::StatusOr<int64_t> FindMinimumClockPeriod(
     const ScheduleGraph& graph, std::optional<int64_t> pipeline_stages,
     std::optional<int64_t> worst_case_throughput,
     const DelayEstimator& delay_estimator, Scheduler& scheduler,
     SchedulingFailureBehavior failure_behavior,
-    std::optional<int64_t> target_clock_period_ps) {
+    std::optional<int64_t> target_clock_period_ps,
+    std::optional<ExplainSchedulerFactory> explain_scheduler_factory) {
   VLOG(4) << "FindMinimumClockPeriod()";
   VLOG(4) << "  graph = " << graph.name();
   VLOG(4) << "  scheduler = " << scheduler.name();
@@ -167,16 +199,17 @@ absl::StatusOr<int64_t> FindMinimumClockPeriod(
   // Check that it is in fact possible to schedule this graph at all; if not,
   // return a useful error.
   XLS_ASSIGN_OR_RETURN(
-      ScheduleCycleMap pessimistic_schedule,
-      scheduler.Schedule(pipeline_stages, pessimistic_clk_period_ps,
-                         failure_behavior, worst_case_throughput),
+      FeasibleSchedule feasible,
+      CheckFeasibleOrExplain(scheduler, pipeline_stages,
+                             pessimistic_clk_period_ps, failure_behavior,
+                             worst_case_throughput, explain_scheduler_factory),
       _.SetPrepend() << absl::StrFormat(
           "Impossible to schedule %s %s as specified with clock period %d",
           (graph.IsSingleProc() ? "proc" : "function"), graph.name(),
           pessimistic_clk_period_ps));
   XLS_ASSIGN_OR_RETURN(
       int64_t achieved_pessimistic_clk_period_ps,
-      ComputeMaxStageDelay(graph, pessimistic_schedule, delay_estimator));
+      ComputeMaxStageDelay(graph, feasible.cycle_map, delay_estimator));
   XLS_RET_CHECK_LE(achieved_pessimistic_clk_period_ps,
                    pessimistic_clk_period_ps);
   pessimistic_clk_period_ps =
@@ -194,8 +227,9 @@ absl::StatusOr<int64_t> FindMinimumClockPeriod(
           optimistic_clk_period_ps, pessimistic_clk_period_ps,
           [&](int64_t clk_period_ps) -> absl::StatusOr<std::optional<int64_t>> {
             absl::StatusOr<ScheduleCycleMap> sched =
-                scheduler.Schedule(pipeline_stages, clk_period_ps,
-                                   failure_behavior, worst_case_throughput);
+                feasible.scheduler->Schedule(pipeline_stages, clk_period_ps,
+                                             failure_behavior,
+                                             worst_case_throughput);
             VLOG(4) << "FindMinClockPeriod(" << graph.name()
                     << ", pipeline_stages=" << pipeline_stages.value_or(-1)
                     << ", worst_case_throughput="

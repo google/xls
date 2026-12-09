@@ -196,9 +196,12 @@ ResolvedThroughput GetResolvedThroughputLimit(
   }
 
   // Enforce worst_case_throughput as strict upper bound (clamping), if
-  // globally enabled.
-  if (throughput_limit.has_value() && worst_case_throughput.value_or(0) > 0) {
-    throughput_limit = std::min(*throughput_limit, *worst_case_throughput);
+  // globally enabled (including when a specific arc override was <= 0 /
+  // unconstrained).
+  if (worst_case_throughput.value_or(0) > 0) {
+    throughput_limit = throughput_limit.has_value()
+                           ? std::min(*throughput_limit, *worst_case_throughput)
+                           : *worst_case_throughput;
   }
 
   return ResolvedThroughput{

@@ -14,6 +14,7 @@
 
 #include "xls/scheduling/pipeline_schedule.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -25,6 +26,7 @@
 
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
+#include "xls/common/fuzzing/fuzztest.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
 #include "absl/status/status.h"
@@ -38,7 +40,9 @@
 #include "xls/estimators/delay_model/delay_estimator.h"
 #include "xls/estimators/delay_model/delay_estimators.h"
 #include "xls/fdo/delay_manager.h"
+#include "xls/fuzzer/ir_fuzzer/ir_fuzz_domain.h"
 #include "xls/ir/bits.h"
+#include "xls/ir/channel.h"
 #include "xls/ir/channel_ops.h"
 #include "xls/ir/function_builder.h"
 #include "xls/ir/ir_matcher.h"
@@ -51,6 +55,8 @@
 #include "xls/ir/value.h"
 #include "xls/scheduling/pipeline_schedule.pb.h"
 #include "xls/scheduling/run_pipeline_schedule.h"
+#include "xls/scheduling/schedule_graph.h"
+#include "xls/scheduling/schedule_util.h"
 #include "xls/scheduling/scheduling_options.h"
 
 namespace m = ::xls::op_matchers;
@@ -525,13 +531,13 @@ TEST_P(PipelineScheduleTest, ClockPeriodAndPipelineLengthGiven) {
     EXPECT_THAT(scheduled_ops(2), UnorderedElementsAre(Op::kConcat, Op::kUMul));
     EXPECT_THAT(scheduled_ops(3), UnorderedElementsAre(Op::kNeg));
   } else if (is_asap()) {
-    // Since ASAP doesn't minimize regs the assignments are slightly different.
+    // Since ASAP doesn't minimize regs, intermediate ops stay as early as
+    // possible while the return value (neg) is pinned to the final stage.
     EXPECT_THAT(scheduled_ops(0),
                 UnorderedElementsAre(Op::kParam, Op::kOr, Op::kNeg, Op::kAdd));
     EXPECT_THAT(scheduled_ops(1), UnorderedElementsAre(Op::kNot, Op::kSub));
-    EXPECT_THAT(scheduled_ops(2),
-                UnorderedElementsAre(Op::kConcat, Op::kUMul, Op::kNeg));
-    EXPECT_THAT(scheduled_ops(3), IsEmpty());
+    EXPECT_THAT(scheduled_ops(2), UnorderedElementsAre(Op::kConcat, Op::kUMul));
+    EXPECT_THAT(scheduled_ops(3), UnorderedElementsAre(Op::kNeg));
   } else {
     EXPECT_TRUE(is_random());
   }
@@ -609,26 +615,17 @@ TEST_P(PipelineScheduleTest, LongPipelineLength) {
     return;
   }
   EXPECT_TRUE(is_sdc() || is_asap());
-  if (is_sdc()) {
-    EXPECT_THAT(schedule.nodes_in_cycle(0),
-                UnorderedElementsAre(x.node(), bitslice.node()));
-  } else {
-    EXPECT_THAT(
-        schedule.nodes_in_cycle(0),
-        UnorderedElementsAre(x.node(), bitslice.node(), zero_ext.node()));
-  }
+  EXPECT_THAT(schedule.nodes_in_cycle(0),
+              UnorderedElementsAre(x.node(), bitslice.node()));
   // The bitslice is the narrowest among the chain of operations so it should
-  // precede the long chain of empty stages if we are SDC. It can fit in the
-  // first stage so ASAP will place it there.
+  // precede the long chain of empty stages if we are SDC. ASAP also places
+  // bitslice in cycle 0 and pins the return value (zero_ext) to the final stage
+  // to match SDC's fixed pipeline_stages semantics.
   for (int64_t i = 1; i < 99; ++i) {
     EXPECT_THAT(schedule.nodes_in_cycle(i), UnorderedElementsAre());
   }
-  if (is_sdc()) {
-    EXPECT_THAT(schedule.nodes_in_cycle(99),
-                UnorderedElementsAre(zero_ext.node()));
-  } else {
-    EXPECT_THAT(schedule.nodes_in_cycle(99), IsEmpty());
-  }
+  EXPECT_THAT(schedule.nodes_in_cycle(99),
+              UnorderedElementsAre(zero_ext.node()));
 }
 
 TEST_P(PipelineScheduleTest, ClockPeriodMargin) {
@@ -1387,6 +1384,47 @@ TEST_P(SdcOnlyPipelineScheduleErrorTest,
               StatusIs(absl::StatusCode::kInvalidArgument,
                        AllOf(HasSubstr("--worst_case_throughput=3"),
                              Not(HasSubstr("--pipeline_stages")))));
+}
+
+TEST_P(SdcOnlyPipelineScheduleErrorTest,
+       SuggestReducedThroughputWhenPessimisticCheckExplainsInfeasibility) {
+  Package package = Package(TestName());
+
+  Type* u32 = package.GetBitsType(32);
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_in,
+      package.CreateStreamingChannel("in", ChannelOps::kReceiveOnly, u32));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_out,
+      package.CreateStreamingChannel("out", ChannelOps::kSendOnly, u32));
+
+  ProcBuilder pb(TestName(), &package);
+  BValue tkn = pb.Literal(Value::Token());
+  BValue state = pb.ReadStateElement("state", Value(Bits(32)));
+
+  BValue send = pb.Send(ch_out, tkn, state);
+  BValue delay = pb.MinDelay(send, /*delay=*/2);
+  BValue rcv = pb.Receive(ch_in, /*token=*/delay);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build({pb.TupleIndex(rcv, 1)}));
+
+  XLS_ASSERT_OK_AND_ASSIGN(const DelayEstimator* delay_estimator,
+                           GetDelayEstimator("unit"));
+  EXPECT_THAT(RunPipelineSchedule(
+                  proc, *delay_estimator,
+                  options()
+                      .clock_period_ps(1)
+                      .worst_case_throughput(1)
+                      .minimize_clock_on_failure(false)
+                      // Disable explanation on the initial SDC solve so
+                      // it returns an unexplained ResourceExhaustedError
+                      // and exercises HandleScheduleFailure's
+                      // pessimistic-clock re-run (which forces
+                      // explain_infeasibility = true).
+                      .failure_behavior(SchedulingFailureBehavior{
+                          .explain_infeasibility = false})),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       AllOf(HasSubstr("--clock_period_ps"),
+                             HasSubstr("--worst_case_throughput=3"))));
 }
 
 TEST_P(SdcOnlyPipelineScheduleErrorTest,
@@ -2547,7 +2585,9 @@ INSTANTIATE_TEST_SUITE_P(
 INSTANTIATE_TEST_SUITE_P(SdcOnlyPipelineScheduleErrorTest,
                          SdcOnlyPipelineScheduleErrorTest,
                          testing::Values(Strategies{SchedulingStrategy::SDC,
-                                                    SchedulingStrategy::SDC}),
+                                                    SchedulingStrategy::SDC},
+                                         Strategies{SchedulingStrategy::SDC,
+                                                    SchedulingStrategy::ASAP}),
                          testing::PrintToStringParamName());
 
 INSTANTIATE_TEST_SUITE_P(AsapPipelineScheduleTest, AsapPipelineScheduleTest,
@@ -3034,5 +3074,906 @@ TEST_F(PipelineScheduleTest, ProcFeedbackArcTooLongFailsVerification) {
               StatusIs(absl::StatusCode::kInternal,
                        testing::HasSubstr("scheduled too late after")));
 }
+
+class PerNodeDelayEstimator : public DelayEstimator {
+ public:
+  explicit PerNodeDelayEstimator(absl::flat_hash_map<Node*, int64_t> delays)
+      : DelayEstimator("per_node"), delays_(std::move(delays)) {}
+
+  absl::StatusOr<int64_t> GetOperationDelayInPs(Node* node) const override {
+    if (auto it = delays_.find(node); it != delays_.end()) {
+      return it->second;
+    }
+    return 0;
+  }
+
+ private:
+  absl::flat_hash_map<Node*, int64_t> delays_;
+};
+
+// Certifies that ASAP and SDC agree on schedule feasibility (in particular,
+// whenever SDC finds a feasible schedule, ASAP finds one as well) and, when
+// minimizing clock period or worst-case throughput, `find_bounds_strategy=ASAP`
+// yields the exact same result as `find_bounds_strategy=SDC`.
+void VerifyAsapMatchesSdcFeasibility(FunctionBase* f,
+                                     const DelayEstimator& delay_estimator,
+                                     const SchedulingOptions& base_options) {
+  std::optional<int64_t> saved_ii =
+      f->IsProc() ? f->AsProcOrDie()->GetInitiationInterval() : std::nullopt;
+  auto restore_ii = [&]() {
+    if (!f->IsProc()) {
+      return;
+    }
+    if (saved_ii.has_value()) {
+      f->AsProcOrDie()->SetInitiationInterval(*saved_ii);
+    } else {
+      f->AsProcOrDie()->ClearInitiationInterval();
+    }
+  };
+  auto run_with = [&](SchedulingStrategy primary, SchedulingStrategy bounds)
+      -> std::pair<absl::StatusOr<PipelineSchedule>, std::optional<int64_t>> {
+    restore_ii();
+    SchedulingOptions opts = base_options;
+    opts.strategy(primary)
+        .find_bounds_strategy(bounds)
+        .minimize_clock_on_failure(false)
+        .failure_behavior(
+            SchedulingFailureBehavior{.explain_infeasibility = false});
+    absl::StatusOr<PipelineSchedule> schedule =
+        RunPipelineSchedule(f, delay_estimator, opts);
+    std::optional<int64_t> resulting_ii =
+        f->IsProc() ? f->AsProcOrDie()->GetInitiationInterval() : std::nullopt;
+    return {std::move(schedule), resulting_ii};
+  };
+
+  auto [sdc_schedule, sdc_ii] =
+      run_with(SchedulingStrategy::SDC, SchedulingStrategy::SDC);
+  auto [asap_schedule, asap_ii] =
+      run_with(SchedulingStrategy::ASAP, SchedulingStrategy::ASAP);
+
+  EXPECT_EQ(asap_schedule.ok(), sdc_schedule.ok())
+      << "Feasibility mismatch for " << f->name()
+      << "\nSDC status: " << sdc_schedule.status()
+      << "\nASAP status: " << asap_schedule.status() << "\nIR:\n"
+      << f->DumpIr();
+  if (sdc_schedule.ok() && asap_schedule.ok()) {
+    EXPECT_EQ(asap_schedule->length(), sdc_schedule->length());
+    if (f->IsProc()) {
+      EXPECT_EQ(asap_ii, sdc_ii);
+    }
+  }
+
+  if (!base_options.clock_period_ps().has_value() ||
+      base_options.minimize_worst_case_throughput()) {
+    auto [sdc_asap_bounds, sdc_asap_ii] =
+        run_with(SchedulingStrategy::SDC, SchedulingStrategy::ASAP);
+    EXPECT_EQ(sdc_asap_bounds.ok(), sdc_schedule.ok())
+        << "Bounds feasibility mismatch for " << f->name()
+        << "\nSDC(SDC bounds) status: " << sdc_schedule.status()
+        << "\nSDC(ASAP bounds) status: " << sdc_asap_bounds.status();
+    if (sdc_schedule.ok() && sdc_asap_bounds.ok()) {
+      if (!base_options.clock_period_ps().has_value()) {
+        EXPECT_EQ(sdc_asap_bounds->min_clock_period_ps(),
+                  sdc_schedule->min_clock_period_ps());
+      }
+      if (f->IsProc()) {
+        EXPECT_EQ(sdc_asap_ii, sdc_ii);
+      }
+    }
+  }
+  restore_ii();
+}
+
+// Function with DifferenceConstraint (positive, zero, negative, chained),
+// NodeInCycleConstraint, MinDelay, and additional I/O delays.
+TEST_F(PipelineScheduleTest, AsapFeasibilityMatchesSdcForFunctionConstraints) {
+  Package p("func_parity");
+  Type* u32 = p.GetBitsType(32);
+  FunctionBuilder fb("f", &p);
+  BValue x = fb.Param("x", u32);
+  BValue y = fb.Param("y", u32);
+  BValue tkn = fb.Param("tkn", p.GetTokenType());
+  BValue a = fb.Add(x, y);
+  BValue b = fb.Subtract(a, y);
+  BValue d_tkn = fb.MinDelay(tkn, /*delay=*/2);
+  BValue c = fb.Add(b, x);
+  BValue e = fb.Negate(c);
+  BValue ret = fb.Tuple({e, d_tkn});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(ret));
+
+  TestDelayEstimator delay_estimator;
+  std::vector<SchedulingOptions> option_sets;
+  option_sets.push_back(
+      SchedulingOptions()
+          .add_constraint(DifferenceConstraint(b.node(), a.node(), 1))
+          .add_constraint(DifferenceConstraint(a.node(), b.node(), 0))
+          .add_constraint(DifferenceConstraint(e.node(), c.node(), 2))
+          .add_constraint(DifferenceConstraint(d_tkn.node(), e.node(), 1)));
+  option_sets.push_back(
+      SchedulingOptions()
+          .add_constraint(NodeInCycleConstraint(b.node(), 1))
+          .add_constraint(DifferenceConstraint(b.node(), c.node(), -2))
+          .additional_input_delay_ps(1)
+          .additional_output_delay_ps(1));
+  option_sets.push_back(
+      SchedulingOptions()
+          .add_constraint(NodeInCycleConstraint(c.node(), 2))
+          .add_constraint(DifferenceConstraint(e.node(), a.node(), 1)));
+
+  for (const SchedulingOptions& base : option_sets) {
+    for (int64_t clk : {1, 2, 3, 5}) {
+      VerifyAsapMatchesSdcFeasibility(
+          f, delay_estimator, SchedulingOptions(base).clock_period_ps(clk));
+      for (int64_t stages : {1, 2, 3, 5}) {
+        VerifyAsapMatchesSdcFeasibility(
+            f, delay_estimator,
+            SchedulingOptions(base).clock_period_ps(clk).pipeline_stages(
+                stages));
+      }
+    }
+    for (int64_t stages : {1, 2, 3, 5}) {
+      VerifyAsapMatchesSdcFeasibility(
+          f, delay_estimator, SchedulingOptions(base).pipeline_stages(stages));
+    }
+  }
+}
+
+// Proc exercising IOConstraint (forward, negative/reverse, mutual, unbounded,
+// missing channel, unsatisfiable), RecvsFirstSendsLastConstraint,
+// SendThenRecvConstraint, SameChannelConstraint, BackedgeConstraint,
+// arc_worst_case_throughput, dead-after-synthesis state, and syntactically
+// negated state predicates.
+TEST_F(PipelineScheduleTest, AsapFeasibilityMatchesSdcForProcConstraints) {
+  Package p("proc_parity");
+  Type* u32 = p.GetBitsType(32);
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_in_a,
+      p.CreateStreamingChannel("in_a", ChannelOps::kReceiveOnly, u32));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_in_b,
+      p.CreateStreamingChannel("in_b", ChannelOps::kReceiveOnly, u32));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_out,
+      p.CreateStreamingChannel("out", ChannelOps::kSendOnly, u32));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_multi,
+      p.CreateStreamingChannel("multi", ChannelOps::kSendOnly, u32,
+                               /*initial_values=*/{}, ChannelConfig(),
+                               FlowControl::kReadyValid,
+                               ChannelStrictness::kArbitraryStaticOrder));
+
+  ProcBuilder pb("test_proc", &p);
+  BValue tkn = pb.Literal(Value::Token());
+  BStateElement st_live = pb.StateElement("st_live", Value(UBits(0, 32)));
+  BStateElement st_dead = pb.StateElement("st_dead", Value(UBits(0, 32)));
+  BStateElement st_pred = pb.StateElement("st_pred", Value(UBits(0, 32)));
+
+  BValue r_live = pb.StateRead(st_live, /*predicate=*/std::nullopt, "r0");
+  BValue r_dead = pb.StateRead(st_dead);
+  BValue rcv_a = pb.Receive(ch_in_a, tkn);
+  BValue pred = pb.BitSlice(pb.TupleIndex(rcv_a, 1), 0, 1);
+  BValue not_pred = pb.Not(pred);
+  BValue r_pred = pb.StateRead(st_pred, /*predicate=*/pred);
+
+  BValue s1 = pb.Add(r_live, pb.TupleIndex(rcv_a, 1));
+  BValue s2 = pb.Add(s1, pb.Literal(UBits(1, 32)));
+  BValue s3 = pb.Add(s2, pb.Literal(UBits(2, 32)));
+  pb.Next(st_live, s3, /*pred=*/std::nullopt, "w0");
+  // Dead-after-synthesis next (depends only on dead state read).
+  pb.Next(st_dead, pb.Add(r_dead, pb.Literal(UBits(1, 32))));
+  // Syntactically negated predicate on state read vs next.
+  pb.Next(st_pred, pb.Literal(UBits(7, 32)), /*pred=*/not_pred);
+  (void)r_pred;
+
+  BValue send1 = pb.Send(ch_multi, pb.TupleIndex(rcv_a, 0), s2);
+  BValue send1_delayed = pb.MinDelay(send1, /*delay=*/1);
+  BValue rcv_b = pb.Receive(ch_in_b, send1_delayed);
+  BValue send2 = pb.Send(ch_multi, pb.TupleIndex(rcv_b, 0),
+                         pb.Add(s3, pb.TupleIndex(rcv_b, 1)));
+  pb.Send(ch_out, send2, s3);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+
+  TestDelayEstimator delay_estimator;
+  std::vector<SchedulingOptions> option_sets;
+  // Negative, mutual, unbounded, and missing-channel IO constraints +
+  // SendThenRecv + SameChannel + arc worst-case throughput.
+  option_sets.push_back(
+      SchedulingOptions()
+          .clear_constraints()
+          .add_constraint(BackedgeConstraint())
+          .worst_case_throughput(0)
+          .arc_worst_case_throughput({{{"w0", "r0"}, 3}})
+          .add_constraint(IOConstraint("in_a", IODirection::kReceive, "out",
+                                       IODirection::kSend,
+                                       std::numeric_limits<int64_t>::min(),
+                                       std::numeric_limits<int64_t>::max()))
+          .add_constraint(IOConstraint("out", IODirection::kSend, "in_a",
+                                       IODirection::kReceive, -6, -1))
+          .add_constraint(IOConstraint("missing", IODirection::kReceive, "out",
+                                       IODirection::kSend, 1, 2))
+          .add_constraint(SendThenRecvConstraint(1))
+          .add_constraint(SameChannelConstraint(1)));
+  // Tight arc throughput (may become infeasible at tight clock periods).
+  option_sets.push_back(SchedulingOptions()
+                            .clear_constraints()
+                            .add_constraint(BackedgeConstraint())
+                            .worst_case_throughput(0)
+                            .arc_worst_case_throughput({{{"w0", "r0"}, 2}})
+                            .add_constraint(SendThenRecvConstraint(1)));
+  // RecvsFirstSendsLastConstraint + global worst_case_throughput.
+  option_sets.push_back(
+      SchedulingOptions().worst_case_throughput(2).add_constraint(
+          RecvsFirstSendsLastConstraint()));
+  // Minimize worst-case throughput via bounds scheduler.
+  option_sets.push_back(SchedulingOptions()
+                            .worst_case_throughput(0)
+                            .minimize_worst_case_throughput(true));
+  // Unsatisfiable IO constraint (min > max).
+  option_sets.push_back(SchedulingOptions().add_constraint(IOConstraint(
+      "in_a", IODirection::kReceive, "out", IODirection::kSend, 4, 2)));
+
+  for (const SchedulingOptions& base : option_sets) {
+    for (int64_t clk : {1, 2, 4}) {
+      VerifyAsapMatchesSdcFeasibility(
+          proc, delay_estimator, SchedulingOptions(base).clock_period_ps(clk));
+      for (int64_t stages : {1, 3, 5}) {
+        VerifyAsapMatchesSdcFeasibility(
+            proc, delay_estimator,
+            SchedulingOptions(base).clock_period_ps(clk).pipeline_stages(
+                stages));
+      }
+    }
+    for (int64_t stages : {1, 3, 5}) {
+      VerifyAsapMatchesSdcFeasibility(
+          proc, delay_estimator,
+          SchedulingOptions(base).pipeline_stages(stages));
+    }
+  }
+}
+
+// Regression for fixed pipeline_stages + LastStageConstraint: pinning the
+// return value to `pipeline_stages - 1` forces `w` and `u` into cycle 1, so
+// both ASAP and SDC must agree on min_clock_period_ps=4 (not 2).
+TEST_F(PipelineScheduleTest,
+       AsapFeasibilityMatchesSdcForFixedPipelineStagesLastStage) {
+  Package p("fixed_last_stage_min_clock");
+  Type* u32 = p.GetBitsType(32);
+  FunctionBuilder fb("f", &p);
+  BValue x = fb.Param("x", u32);
+  BValue w = fb.Add(x, x);
+  BValue u = fb.Add(w, w);
+  BValue ret = fb.Tuple({u});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(ret));
+
+  PerNodeDelayEstimator delay_estimator({{w.node(), 2}, {u.node(), 2}});
+  SchedulingOptions opts =
+      SchedulingOptions()
+          .pipeline_stages(3)
+          .add_constraint(NodeInCycleConstraint(u.node(), 1))
+          .add_constraint(DifferenceConstraint(ret.node(), w.node(), 1));
+  VerifyAsapMatchesSdcFeasibility(f, delay_estimator, opts);
+  for (int64_t clk : {2, 3, 4}) {
+    VerifyAsapMatchesSdcFeasibility(
+        f, delay_estimator, SchedulingOptions(opts).clock_period_ps(clk));
+  }
+}
+
+// Regression for untimed Literal return values: ASAP must not pin an untimed
+// Literal to `pipeline_stages - 1` or propagate its lower bound to users.
+TEST_F(PipelineScheduleTest, AsapFeasibilityMatchesSdcForLiteralReturnValue) {
+  Package p("literal_return_value");
+  Type* u8 = p.GetBitsType(8);
+  FunctionBuilder fb("f", &p);
+  BValue x = fb.Param("x", u8);
+  BValue lit = fb.Literal(UBits(42, 8));
+  BValue u = fb.Add(x, lit);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(lit));
+
+  TestDelayEstimator delay_estimator;
+  SchedulingOptions opts =
+      SchedulingOptions().pipeline_stages(3).add_constraint(
+          NodeInCycleConstraint(u.node(), 0));
+  VerifyAsapMatchesSdcFeasibility(f, delay_estimator, opts);
+  VerifyAsapMatchesSdcFeasibility(f, delay_estimator,
+                                  SchedulingOptions(opts).clock_period_ps(2));
+}
+
+// Regression for untimed Literal return values with additional_output_delay_ps:
+// untimed nodes are outside the timing model, so I/O delay decoration,
+// critical-path estimation, and VerifyTiming must all skip them consistently.
+TEST_F(PipelineScheduleTest, LiteralReturnValueIgnoresAdditionalOutputDelay) {
+  Package p("literal_return_output_delay");
+  Type* u8 = p.GetBitsType(8);
+
+  FunctionBuilder fb_with_param("f_with_param", &p);
+  fb_with_param.Param("x", u8);
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Function * f_with_param,
+      fb_with_param.BuildWithReturnValue(fb_with_param.Literal(UBits(42, 8))));
+
+  FunctionBuilder fb_no_param("f_no_param", &p);
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Function * f_no_param,
+      fb_no_param.BuildWithReturnValue(fb_no_param.Literal(UBits(7, 8))));
+
+  TestDelayEstimator delay_estimator;
+  for (Function* f : {f_with_param, f_no_param}) {
+    PerNodeDelayEstimator literal_delay_estimator({{f->return_value(), 10}});
+    for (SchedulingStrategy strategy :
+         {SchedulingStrategy::SDC, SchedulingStrategy::ASAP,
+          SchedulingStrategy::RANDOM}) {
+      XLS_ASSERT_OK_AND_ASSIGN(
+          PipelineSchedule single_stage_schedule,
+          RunPipelineSchedule(f, delay_estimator,
+                              SchedulingOptions()
+                                  .strategy(strategy)
+                                  .pipeline_stages(1)
+                                  .additional_output_delay_ps(10)));
+      EXPECT_EQ(single_stage_schedule.length(), 1);
+      EXPECT_EQ(single_stage_schedule.min_clock_period_ps(), 1);
+
+      XLS_ASSERT_OK_AND_ASSIGN(
+          PipelineSchedule staged_schedule,
+          RunPipelineSchedule(f, delay_estimator,
+                              SchedulingOptions()
+                                  .strategy(strategy)
+                                  .pipeline_stages(2)
+                                  .additional_output_delay_ps(10)));
+      EXPECT_EQ(staged_schedule.length(), 2);
+      EXPECT_EQ(staged_schedule.min_clock_period_ps(), 1);
+
+      XLS_ASSERT_OK_AND_ASSIGN(
+          PipelineSchedule clocked_schedule,
+          RunPipelineSchedule(f, delay_estimator,
+                              SchedulingOptions()
+                                  .strategy(strategy)
+                                  .clock_period_ps(5)
+                                  .additional_output_delay_ps(10)));
+      EXPECT_EQ(clocked_schedule.length(), 1);
+      XLS_EXPECT_OK(clocked_schedule.VerifyTiming(/*clock_period_ps=*/5,
+                                                  literal_delay_estimator));
+    }
+  }
+}
+
+// Regression for SDCSchedulingModel::ExtractError with
+// `infeasible_per_state_backedge_slack_pool > 1.0` and unset `pipeline_stages`
+// (where `problems` starts empty because `shared_backedge_slack` is 0).
+TEST_F(PipelineScheduleTest,
+       ExplainInfeasibilityBackedgeSlackPoolWithoutPipelineStages) {
+  Package p("backedge_slack_pool_no_stages");
+  Type* u32 = p.GetBitsType(32);
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_in,
+      p.CreateStreamingChannel("in", ChannelOps::kReceiveOnly, u32));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_out,
+      p.CreateStreamingChannel("out", ChannelOps::kSendOnly, u32));
+
+  ProcBuilder pb("test_proc", &p);
+  BValue tkn = pb.Literal(Value::Token());
+  BValue state = pb.ReadStateElement("state", Value(Bits(32)));
+  BValue send = pb.Send(ch_out, tkn, state);
+  BValue delay = pb.MinDelay(send, /*delay=*/2);
+  BValue rcv = pb.Receive(ch_in, /*token=*/delay);
+  pb.Next(state, pb.TupleIndex(rcv, 1), /*pred=*/std::nullopt,
+          /*label=*/std::nullopt, SourceInfo(), "next_state");
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+
+  TestDelayEstimator delay_estimator;
+  EXPECT_THAT(
+      RunPipelineSchedule(
+          proc, delay_estimator,
+          SchedulingOptions()
+              .strategy(SchedulingStrategy::SDC)
+              .clock_period_ps(1)
+              .minimize_clock_on_failure(false)
+              .failure_behavior(SchedulingFailureBehavior{
+                  .explain_infeasibility = false,
+                  .infeasible_per_state_backedge_slack_pool = 2.0})),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("looking at paths between state and next_state "
+                         "(needs 2 additional slack)")));
+}
+
+// Regression for HandleScheduleFailure when primary SDC fails with kInternal
+// (not clock-period infeasibility) while bounds_scheduler (ASAP) succeeds at
+// the requested clock period.
+TEST_F(PipelineScheduleTest,
+       HandleScheduleFailurePreservesSdcInternalErrorWhenClockPeriodFeasible) {
+  Package p("sdc_internal_error_preserved");
+  Type* u32 = p.GetBitsType(32);
+  FunctionBuilder fb("f", &p);
+  BValue x = fb.Param("x", u32);
+  BValue y = fb.Param("y", u32);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(fb.Add(x, y)));
+
+  TestDelayEstimator delay_estimator;
+  for (bool minimize_clock_on_failure : {true, false}) {
+    EXPECT_THAT(RunPipelineSchedule(
+                    f, delay_estimator,
+                    SchedulingOptions()
+                        .strategy(SchedulingStrategy::SDC)
+                        .clock_period_ps(10)
+                        .minimize_clock_on_failure(minimize_clock_on_failure)
+                        .sdc_solution_tolerance(-1.0)),
+                StatusIs(absl::StatusCode::kInternal,
+                         HasSubstr("expected to be integer")));
+  }
+}
+
+// Regression for unused dead-after-synthesis MinDelay nodes: ASAP bounds search
+// (including FindMinimumWorstCaseThroughput and explain_infeasibility=false
+// clock search) must skip dead-after-synthesis MinDelay operands to match
+// SDCSchedulingModel::AddAllDefUseConstraints.
+TEST_F(PipelineScheduleTest, DeadAfterSynthesisMinDelayMatchesSdcBoundsAndWct) {
+  Package p("dead_after_synthesis_min_delay");
+  Type* u32 = p.GetBitsType(32);
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_in,
+      p.CreateStreamingChannel("in", ChannelOps::kReceiveOnly, u32));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_out,
+      p.CreateStreamingChannel("out", ChannelOps::kSendOnly, u32));
+  ProcBuilder pb("test_proc", &p);
+  BStateElement st = pb.StateElement("st", Value(UBits(0, 32)));
+  BValue sr = pb.StateRead(st);
+  BValue rcv = pb.Receive(ch_in, pb.Literal(Value::Token()));
+  BValue sum1 = pb.Add(sr, pb.TupleIndex(rcv, 1));
+  BValue sum2 = pb.Add(sum1, pb.Literal(UBits(1, 32)));
+  pb.Send(ch_out, pb.TupleIndex(rcv, 0), sum2);
+  pb.Next(sr, sum2);
+  // Dead-after-synthesis subgraph ending in an unused MinDelay whose delay
+  // exceeds pipeline_stages.
+  BValue dead_tkn = pb.AfterAll({pb.Literal(Value::Token())});
+  pb.MinDelay(dead_tkn, /*delay=*/5);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+
+  TestDelayEstimator delay_estimator;
+  XLS_ASSERT_OK_AND_ASSIGN(
+      PipelineSchedule sdc_wct_sched,
+      RunPipelineSchedule(proc, delay_estimator,
+                          SchedulingOptions()
+                              .strategy(SchedulingStrategy::SDC)
+                              .find_bounds_strategy(SchedulingStrategy::SDC)
+                              .pipeline_stages(2)
+                              .clock_period_ps(1)
+                              .worst_case_throughput(0)
+                              .minimize_worst_case_throughput(true)));
+  ASSERT_EQ(proc->GetInitiationInterval(), 2);
+
+  proc->ClearInitiationInterval();
+  XLS_ASSERT_OK_AND_ASSIGN(
+      PipelineSchedule asap_wct_sched,
+      RunPipelineSchedule(proc, delay_estimator,
+                          SchedulingOptions()
+                              .strategy(SchedulingStrategy::SDC)
+                              .find_bounds_strategy(SchedulingStrategy::ASAP)
+                              .pipeline_stages(2)
+                              .clock_period_ps(1)
+                              .worst_case_throughput(0)
+                              .minimize_worst_case_throughput(true)));
+  EXPECT_EQ(proc->GetInitiationInterval(), 2);
+  EXPECT_EQ(asap_wct_sched.length(), sdc_wct_sched.length());
+
+  // Also verify clock-period bounds search with explain_infeasibility=false.
+  proc->ClearInitiationInterval();
+  XLS_ASSERT_OK_AND_ASSIGN(
+      PipelineSchedule asap_min_clk_sched,
+      RunPipelineSchedule(proc, delay_estimator,
+                          SchedulingOptions()
+                              .strategy(SchedulingStrategy::SDC)
+                              .find_bounds_strategy(SchedulingStrategy::ASAP)
+                              .pipeline_stages(2)
+                              .worst_case_throughput(2)
+                              .failure_behavior(SchedulingFailureBehavior{
+                                  .explain_infeasibility = false})));
+  EXPECT_EQ(asap_min_clk_sched.min_clock_period_ps(), 1);
+}
+
+// Regression: dead-after-synthesis MinDelay nodes that DO have dead users
+// (such as Assert) are still checked by PipelineSchedule::Verify(), so
+// ScheduleBounds must keep their MinDelay constraint.
+TEST_F(PipelineScheduleTest,
+       DeadAfterSynthesisMinDelayWithDeadUserPassesVerify) {
+  Package p("dead_min_delay_with_assert_user");
+  Type* u32 = p.GetBitsType(32);
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_in,
+      p.CreateStreamingChannel("in", ChannelOps::kReceiveOnly, u32));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_out,
+      p.CreateStreamingChannel("out", ChannelOps::kSendOnly, u32));
+  ProcBuilder pb("test_proc", &p);
+  BValue rcv = pb.Receive(ch_in, pb.Literal(Value::Token()));
+  pb.Send(ch_out, pb.TupleIndex(rcv, 0), pb.TupleIndex(rcv, 1));
+  BValue dead_tkn = pb.AfterAll({pb.Literal(Value::Token())});
+  BValue md = pb.MinDelay(dead_tkn, /*delay=*/2);
+  BValue assert_node =
+      pb.Assert(md, pb.Literal(UBits(1, 1)), "dead_min_delay_assert");
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+
+  TestDelayEstimator delay_estimator;
+  XLS_ASSERT_OK_AND_ASSIGN(
+      PipelineSchedule schedule,
+      RunPipelineSchedule(proc, delay_estimator,
+                          SchedulingOptions()
+                              .strategy(SchedulingStrategy::ASAP)
+                              .pipeline_stages(3)
+                              .clock_period_ps(10)));
+  EXPECT_GE(
+      schedule.cycle(assert_node.node()) - schedule.cycle(dead_tkn.node()), 2);
+}
+
+// Regression for C++ callers calling clear_constraints() on stateful procs
+// without an explicit clock_period_ps: ASAP bounds search must still enforce
+// worst_case_throughput (default II=1), matching SDCScheduler.
+TEST_F(PipelineScheduleTest,
+       ClearConstraintsStillEnforcesWorstCaseThroughputForAsapBounds) {
+  Package p("clear_constraints_stateful_proc");
+  Type* u32 = p.GetBitsType(32);
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_out,
+      p.CreateStreamingChannel("out", ChannelOps::kSendOnly, u32));
+  ProcBuilder pb("test_proc", &p);
+  BStateElement st = pb.StateElement("st", Value(UBits(0, 32)));
+  BValue r = pb.StateRead(st);
+  BValue a = pb.Add(r, pb.Literal(UBits(1, 32)));
+  BValue b = pb.Add(a, pb.Literal(UBits(2, 32)));
+  pb.Send(ch_out, pb.Literal(Value::Token()), r);
+  pb.Next(st, b);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+
+  PerNodeDelayEstimator delay_estimator({{a.node(), 2}, {b.node(), 2}});
+  XLS_ASSERT_OK_AND_ASSIGN(
+      PipelineSchedule schedule,
+      RunPipelineSchedule(
+          proc, delay_estimator,
+          SchedulingOptions().clear_constraints().pipeline_stages(2)));
+  EXPECT_EQ(schedule.min_clock_period_ps(), 4);
+}
+
+// Regression for arc_worst_case_throughput=0 paired with a positive global
+// worst_case_throughput: global worst_case_throughput is a strict upper bound,
+// so ASAP and SDC must clamp the arc to global WCT (matching Verify()).
+TEST_F(PipelineScheduleTest,
+       AsapFeasibilityMatchesSdcForArcWctZeroClampedByGlobalWct) {
+  Package p("arc_wct_zero_global_wct");
+  Type* u16 = p.GetBitsType(16);
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_in,
+      p.CreateStreamingChannel("in", ChannelOps::kReceiveOnly, u16));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_out,
+      p.CreateStreamingChannel("out", ChannelOps::kSendOnly, u16));
+
+  ProcBuilder pb("test_proc", &p);
+  BValue tkn = pb.Literal(Value::Token());
+  BStateElement st = pb.StateElement("st", Value(UBits(0, 16)));
+  BValue r0 = pb.StateRead(st, /*predicate=*/std::nullopt, "r0");
+  BValue rcv = pb.Receive(ch_in, tkn);
+  BValue sum = pb.Add(r0, pb.TupleIndex(rcv, 1));
+  BValue delayed = pb.MinDelay(pb.TupleIndex(rcv, 0), /*delay=*/2);
+  pb.Send(ch_out, delayed, sum);
+  pb.Next(st, sum, /*pred=*/std::nullopt, "w0");
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+
+  PerNodeDelayEstimator delay_estimator({{sum.node(), 2}});
+  VerifyAsapMatchesSdcFeasibility(
+      proc, delay_estimator,
+      SchedulingOptions()
+          .clock_period_ps(2)
+          .worst_case_throughput(1)
+          .arc_worst_case_throughput({{{"w0", "r0"}, 0}})
+          .add_constraint(NodeInCycleConstraint(sum.node(), 2)));
+}
+
+struct FuzzDiffSpec {
+  size_t a_idx;
+  size_t b_idx;
+  int max_diff;
+};
+
+struct FuzzCycleSpec {
+  size_t node_idx;
+  int cycle;
+};
+
+auto FuzzDiffDomain() {
+  return fuzztest::StructOf<FuzzDiffSpec>(fuzztest::Arbitrary<size_t>(),
+                                          fuzztest::Arbitrary<size_t>(),
+                                          fuzztest::InRange(-3, 4));
+}
+
+auto FuzzCycleDomain() {
+  return fuzztest::StructOf<FuzzCycleSpec>(fuzztest::Arbitrary<size_t>(),
+                                           fuzztest::InRange(0, 4));
+}
+
+void AsapFeasibilityMatchesSdcForFunctions(
+    std::shared_ptr<Package> p, std::vector<int> node_delays,
+    std::vector<FuzzDiffSpec> diffs, std::vector<FuzzCycleSpec> cycle_pins,
+    std::optional<int> pipeline_stages, std::optional<int> clock_period_ps) {
+  if (!pipeline_stages.has_value() && !clock_period_ps.has_value()) {
+    clock_period_ps = 2;
+  }
+  ASSERT_TRUE(p->GetTop().has_value());
+  Function* f = p->GetTop().value()->AsFunctionOrDie();
+
+  absl::flat_hash_map<Node*, int64_t> delays;
+  if (!node_delays.empty()) {
+    size_t i = 0;
+    for (Node* node : f->nodes()) {
+      if (!IsUntimed(node)) {
+        delays[node] = node_delays[i++ % node_delays.size()];
+      }
+    }
+  }
+
+  SchedulingOptions options;
+  if (pipeline_stages.has_value()) {
+    options.pipeline_stages(*pipeline_stages);
+  }
+  if (clock_period_ps.has_value()) {
+    options.clock_period_ps(*clock_period_ps);
+  }
+  XLS_ASSERT_OK_AND_ASSIGN(absl::flat_hash_set<Node*> dead_after_synthesis,
+                           GetDeadAfterSynthesisNodes(f));
+  std::vector<Node*> timed_nodes;
+  for (Node* node : f->nodes()) {
+    if (!IsUntimed(node) && !dead_after_synthesis.contains(node)) {
+      timed_nodes.push_back(node);
+    }
+  }
+  if (!timed_nodes.empty()) {
+    size_t n = timed_nodes.size();
+    absl::flat_hash_set<std::pair<Node*, Node*>> seen_diffs;
+    for (const FuzzDiffSpec& d : diffs) {
+      Node* a = timed_nodes[d.a_idx % n];
+      Node* b = timed_nodes[d.b_idx % n];
+      if (seen_diffs.insert({a, b}).second) {
+        options.add_constraint(DifferenceConstraint(a, b, d.max_diff));
+      }
+    }
+    absl::flat_hash_set<Node*> seen_cycles;
+    for (const FuzzCycleSpec& c : cycle_pins) {
+      Node* node = timed_nodes[c.node_idx % n];
+      if (seen_cycles.insert(node).second) {
+        options.add_constraint(NodeInCycleConstraint(node, c.cycle));
+      }
+    }
+  }
+
+  PerNodeDelayEstimator delay_estimator(std::move(delays));
+  VerifyAsapMatchesSdcFeasibility(f, delay_estimator, options);
+}
+
+FUZZ_TEST(AsapSdcFeasibilityFuzzTest, AsapFeasibilityMatchesSdcForFunctions)
+    .WithDomains(IrFuzzDomain(), fuzztest::VectorOf(fuzztest::InRange(0, 3)),
+                 fuzztest::VectorOf(FuzzDiffDomain()).WithMaxSize(3),
+                 fuzztest::VectorOf(FuzzCycleDomain()).WithMaxSize(2),
+                 fuzztest::OptionalOf(fuzztest::InRange(1, 5)),
+                 fuzztest::OptionalOf(fuzztest::InRange(1, 6)));
+
+// TODO: Switch AsapFeasibilityMatchesSdcForProcs to IrFuzzDomain() once the IR
+// fuzzer supports procs, channels, and state elements.
+struct FuzzProcOpSpec {
+  int op_kind;  // 0=Add, 1=Sub, 2=Neg, 3=Not, 4=MinDelay
+  size_t lhs_idx;
+  size_t rhs_idx;
+  int delay_ps;
+  int min_delay_cycles;
+};
+
+auto FuzzProcOpDomain() {
+  return fuzztest::StructOf<FuzzProcOpSpec>(
+      fuzztest::InRange(0, 4), fuzztest::Arbitrary<size_t>(),
+      fuzztest::Arbitrary<size_t>(), fuzztest::InRange(0, 3),
+      fuzztest::InRange(0, 2));
+}
+
+struct FuzzIoSpec {
+  int src_ch;  // 0=in_a, 1=in_b, 2=out_a, 3=out_b
+  int tgt_ch;
+  int min_lat;
+  int max_lat;
+  bool unbounded_min;
+  bool unbounded_max;
+};
+
+void AsapFeasibilityMatchesSdcForProcs(
+    std::vector<FuzzProcOpSpec> ops, std::vector<FuzzDiffSpec> diffs,
+    std::vector<FuzzIoSpec> io_specs, bool use_rfsl, int send_then_recv_lat,
+    int same_channel_lat, bool arbitrary_static_order,
+    int worst_case_throughput, bool minimize_wct, std::optional<int> arc_wct,
+    bool negated_state_pred, std::optional<int> pipeline_stages,
+    std::optional<int> clock_period_ps) {
+  if (!pipeline_stages.has_value() && !clock_period_ps.has_value()) {
+    clock_period_ps = 2;
+  }
+  Package p("fuzz_proc");
+  Type* u16 = p.GetBitsType(16);
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * in_a,
+      p.CreateStreamingChannel("in_a", ChannelOps::kReceiveOnly, u16));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * in_b,
+      p.CreateStreamingChannel("in_b", ChannelOps::kReceiveOnly, u16));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * out_a,
+      p.CreateStreamingChannel(
+          "out_a", ChannelOps::kSendOnly, u16, /*initial_values=*/{},
+          ChannelConfig(), FlowControl::kReadyValid,
+          arbitrary_static_order ? ChannelStrictness::kArbitraryStaticOrder
+                                 : ChannelStrictness::kTotalOrder));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * out_b,
+      p.CreateStreamingChannel("out_b", ChannelOps::kSendOnly, u16));
+
+  ProcBuilder pb("test_proc", &p);
+  BValue tkn = pb.Literal(Value::Token());
+  BStateElement st0 = pb.StateElement("st0", Value(UBits(0, 16)));
+  BStateElement st1 = pb.StateElement("st1", Value(UBits(0, 16)));
+  BStateElement st_dead = pb.StateElement("st_dead", Value(UBits(0, 16)));
+  BValue r0 = pb.StateRead(st0, /*predicate=*/std::nullopt, "r0");
+  BValue r_dead = pb.StateRead(st_dead);
+  BValue rcv_a = pb.Receive(in_a, tkn);
+  BValue pred = pb.BitSlice(pb.TupleIndex(rcv_a, 1), 0, 1);
+  BValue r1 = negated_state_pred ? pb.StateRead(st1, pred) : pb.StateRead(st1);
+
+  std::vector<BValue> vals = {r0, r1, pb.TupleIndex(rcv_a, 1)};
+  BValue cur_tkn = pb.TupleIndex(rcv_a, 0);
+  std::vector<Node*> extra_timed_nodes;
+  absl::flat_hash_map<Node*, int64_t> delays;
+  for (const FuzzProcOpSpec& spec : ops) {
+    size_t n = vals.size();
+    BValue lhs = vals[spec.lhs_idx % n];
+    BValue rhs = vals[spec.rhs_idx % n];
+    switch (spec.op_kind % 5) {
+      case 0: {
+        BValue out = pb.Add(lhs, rhs);
+        delays[out.node()] = spec.delay_ps;
+        vals.push_back(out);
+        break;
+      }
+      case 1: {
+        BValue out = pb.Subtract(lhs, rhs);
+        delays[out.node()] = spec.delay_ps;
+        vals.push_back(out);
+        break;
+      }
+      case 2: {
+        BValue out = pb.Negate(lhs);
+        delays[out.node()] = spec.delay_ps;
+        vals.push_back(out);
+        break;
+      }
+      case 3: {
+        BValue out = pb.Not(lhs);
+        delays[out.node()] = spec.delay_ps;
+        vals.push_back(out);
+        break;
+      }
+      default: {
+        cur_tkn = pb.MinDelay(cur_tkn, spec.min_delay_cycles);
+        delays[cur_tkn.node()] = 0;
+        extra_timed_nodes.push_back(cur_tkn.node());
+        break;
+      }
+    }
+  }
+
+  BValue send1_val = pb.Add(r0, vals.back());
+  delays[send1_val.node()] = 0;
+  BValue send1 = pb.Send(out_a, cur_tkn, send1_val);
+  BValue rcv_b = pb.Receive(in_b, send1);
+  BValue combined = pb.Add(vals.back(), pb.TupleIndex(rcv_b, 1));
+  delays[combined.node()] = 1;
+  BValue send2 = pb.Send(out_a, pb.TupleIndex(rcv_b, 0), combined);
+  BValue send3 = pb.Send(out_b, send2, vals[vals.size() - 2]);
+
+  pb.Next(st0, vals.back(), /*pred=*/std::nullopt, "w0");
+  pb.Next(
+      st1, combined,
+      negated_state_pred ? std::optional<BValue>(pb.Not(pred)) : std::nullopt);
+  pb.Next(st_dead, pb.Add(r_dead, pb.Literal(UBits(1, 16))));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+
+  SchedulingOptions options;
+  options.clear_constraints().add_constraint(BackedgeConstraint());
+  if (pipeline_stages.has_value()) {
+    options.pipeline_stages(*pipeline_stages);
+  }
+  if (clock_period_ps.has_value()) {
+    options.clock_period_ps(*clock_period_ps);
+  }
+  if (send_then_recv_lat >= 0) {
+    options.add_constraint(SendThenRecvConstraint(send_then_recv_lat));
+  }
+  if (same_channel_lat >= 0) {
+    options.add_constraint(SameChannelConstraint(same_channel_lat));
+  }
+  if (use_rfsl) {
+    options.add_constraint(RecvsFirstSendsLastConstraint());
+  }
+  if (minimize_wct) {
+    options.worst_case_throughput(0).minimize_worst_case_throughput(true);
+  } else {
+    options.worst_case_throughput(worst_case_throughput);
+  }
+  if (arc_wct.has_value()) {
+    options.arc_worst_case_throughput({{{"w0", "r0"}, *arc_wct}});
+  }
+
+  constexpr std::pair<std::string_view, IODirection> kChannels[4] = {
+      {"in_a", IODirection::kReceive},
+      {"in_b", IODirection::kReceive},
+      {"out_a", IODirection::kSend},
+      {"out_b", IODirection::kSend},
+  };
+  absl::flat_hash_set<std::pair<int, int>> seen_io;
+  for (const FuzzIoSpec& io : io_specs) {
+    int src = io.src_ch % 4;
+    int tgt = io.tgt_ch % 4;
+    if (!seen_io.insert({src, tgt}).second) {
+      continue;
+    }
+    const auto& [src_name, src_dir] = kChannels[src];
+    const auto& [tgt_name, tgt_dir] = kChannels[tgt];
+    int64_t min_lat =
+        io.unbounded_min ? std::numeric_limits<int64_t>::min() : io.min_lat;
+    int64_t max_lat =
+        io.unbounded_max ? std::numeric_limits<int64_t>::max() : io.max_lat;
+    options.add_constraint(
+        IOConstraint(src_name, src_dir, tgt_name, tgt_dir, min_lat, max_lat));
+  }
+
+  XLS_ASSERT_OK_AND_ASSIGN(absl::flat_hash_set<Node*> dead_after_synthesis,
+                           GetDeadAfterSynthesisNodes(proc));
+  std::vector<Node*> timed_nodes = {rcv_a.node(), send1.node(), rcv_b.node(),
+                                    send2.node(), send3.node()};
+  for (const BValue& v : vals) {
+    if (!dead_after_synthesis.contains(v.node())) {
+      timed_nodes.push_back(v.node());
+    }
+  }
+  for (Node* node : extra_timed_nodes) {
+    if (!dead_after_synthesis.contains(node)) {
+      timed_nodes.push_back(node);
+    }
+  }
+  size_t n = timed_nodes.size();
+  absl::flat_hash_set<std::pair<Node*, Node*>> seen_diffs;
+  for (const FuzzDiffSpec& d : diffs) {
+    Node* a = timed_nodes[d.a_idx % n];
+    Node* b = timed_nodes[d.b_idx % n];
+    if (seen_diffs.insert({a, b}).second) {
+      options.add_constraint(DifferenceConstraint(a, b, d.max_diff));
+    }
+  }
+
+  PerNodeDelayEstimator delay_estimator(std::move(delays));
+  VerifyAsapMatchesSdcFeasibility(proc, delay_estimator, options);
+}
+
+auto FuzzIoDomain() {
+  return fuzztest::StructOf<FuzzIoSpec>(
+      fuzztest::InRange(0, 3), fuzztest::InRange(0, 3),
+      fuzztest::InRange(-4, 4), fuzztest::InRange(-4, 4),
+      fuzztest::Arbitrary<bool>(), fuzztest::Arbitrary<bool>());
+}
+
+FUZZ_TEST(AsapSdcFeasibilityFuzzTest, AsapFeasibilityMatchesSdcForProcs)
+    .WithDomains(
+        fuzztest::VectorOf(FuzzProcOpDomain()).WithMinSize(2).WithMaxSize(5),
+        fuzztest::VectorOf(FuzzDiffDomain()).WithMaxSize(2),
+        fuzztest::VectorOf(FuzzIoDomain()).WithMaxSize(2),
+        fuzztest::Arbitrary<bool>(), fuzztest::InRange(-1, 2),
+        fuzztest::InRange(-1, 2), fuzztest::Arbitrary<bool>(),
+        fuzztest::InRange(0, 4), fuzztest::Arbitrary<bool>(),
+        fuzztest::OptionalOf(fuzztest::InRange(0, 4)),
+        fuzztest::Arbitrary<bool>(),
+        fuzztest::OptionalOf(fuzztest::InRange(1, 5)),
+        fuzztest::OptionalOf(fuzztest::InRange(1, 6)));
 }  // namespace
 }  // namespace xls

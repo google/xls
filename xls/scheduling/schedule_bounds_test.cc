@@ -1690,6 +1690,52 @@ TEST_F(ScheduleBoundsTest, FeasiblePullBreakingCombinationalChain) {
   EXPECT_EQ(bounds.lb(x1.node()), 1);
 }
 
+TEST_F(ScheduleBoundsTest, ConvertEnforcesIIWithoutExplicitBackedgeConstraint) {
+  auto p = CreatePackage();
+  ProcBuilder pb(TestName(), p.get());
+  BValue st = pb.ReadStateElement("st", Value(UBits(0, 32)));
+  BValue next_val = pb.Add(st, pb.Literal(UBits(1, 32)));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build({next_val}));
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ScheduleGraph graph,
+      ScheduleGraph::Create(proc, /*dead_after_synthesis=*/{}));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      std::vector<ScheduleBounds::NodeSchedulingConstraint> converted,
+      ScheduleBounds::ConvertSchedulingConstraints(
+          graph, /*constraints=*/{}, /*ii=*/2, /*max_upper_bound=*/100));
+  ASSERT_EQ(converted.size(), 1);
+  ASSERT_TRUE(converted[0].Is<NodeDifferenceConstraint>());
+  EXPECT_EQ(converted[0].As<NodeDifferenceConstraint>().max_after, 1);
+}
+
+TEST_F(ScheduleBoundsTest, TightenLastStageDeterministicErrorOrder) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(32));
+  BValue a = fb.Add(x, fb.Literal(UBits(1, 32)), SourceInfo(), "a");
+  BValue b = fb.Add(a, fb.Literal(UBits(2, 32)), SourceInfo(), "b");
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(b));
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ScheduleGraph graph,
+      ScheduleGraph::Create(f, /*dead_after_synthesis=*/{}));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ScheduleBounds bounds,
+      ScheduleBounds::Create(
+          graph, /*clock_period_ps=*/10, unit_delay_estimator_,
+          std::vector<ScheduleBounds::NodeSchedulingConstraint>{
+              ScheduleBounds::NodeSchedulingConstraint(
+                  LastStageConstraint(a.node())),
+              ScheduleBounds::NodeSchedulingConstraint(
+                  LastStageConstraint(b.node()))}));
+  XLS_ASSERT_OK(bounds.TightenNodeUb(a.node(), 1));
+  XLS_ASSERT_OK(bounds.TightenNodeUb(b.node(), 1));
+  EXPECT_THAT(
+      bounds.TightenLastStage(2),
+      StatusIs(absl::StatusCode::kResourceExhausted, testing::HasSubstr("a")));
+}
+
 }  // namespace
 }  // namespace sched
 }  // namespace xls

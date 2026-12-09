@@ -156,82 +156,93 @@ TEST_F(ScheduleUtilTest, GetArcMatchScoreTest) {
   EXPECT_EQ(GetArcMatchScore({"*", "*"}, std::nullopt, std::nullopt), 0);
 }
 
-TEST_F(ScheduleUtilTest, GetResolvedThroughputLimitTest) {
-  absl::flat_hash_map<std::pair<std::string, std::string>, int64_t> overrides =
-      {
-          {{"W1", "R1"}, 4},
-          {{"W1", "*"}, 3},
-          {{"*", "*"}, 2},
-      };
+using ArcThroughputOverrides =
+    absl::flat_hash_map<std::pair<std::string, std::string>, int64_t>;
 
-  // 1. Exact-Exact match wins (score 4, limit 4)
-  {
-    ResolvedThroughput resolved =
-        GetResolvedThroughputLimit("W1", "R1", overrides, /*default_limit=*/5,
-                                   /*worst_case_throughput=*/std::nullopt);
-    EXPECT_EQ(resolved.limit, 4);
-    EXPECT_EQ(*resolved.matched_pattern, std::make_pair("W1", "R1"));
-  }
+ArcThroughputOverrides TestArcOverrides() {
+  return {
+      {{"W1", "R1"}, 4},
+      {{"W1", "*"}, 3},
+      {{"*", "*"}, 2},
+  };
+}
 
-  // 2. Exact-Wildcard match wins (score 2, limit 3)
-  {
-    ResolvedThroughput resolved =
-        GetResolvedThroughputLimit("W1", "R2", overrides, /*default_limit=*/5,
-                                   /*worst_case_throughput=*/std::nullopt);
-    EXPECT_EQ(resolved.limit, 3);
-    EXPECT_EQ(*resolved.matched_pattern, std::make_pair("W1", "*"));
-  }
+TEST_F(ScheduleUtilTest, GetResolvedThroughputLimitExactMatchWins) {
+  const ArcThroughputOverrides overrides = TestArcOverrides();
+  ResolvedThroughput resolved =
+      GetResolvedThroughputLimit("W1", "R1", overrides, /*default_limit=*/5,
+                                 /*worst_case_throughput=*/std::nullopt);
+  EXPECT_EQ(resolved.limit, 4);
+  EXPECT_EQ(*resolved.matched_pattern, std::make_pair("W1", "R1"));
+}
 
-  // 3. Wildcard-Wildcard fallback (score 0, limit 2)
-  {
-    ResolvedThroughput resolved =
-        GetResolvedThroughputLimit("W2", "R2", overrides, /*default_limit=*/5,
-                                   /*worst_case_throughput=*/std::nullopt);
-    EXPECT_EQ(resolved.limit, 2);
-    EXPECT_EQ(*resolved.matched_pattern, std::make_pair("*", "*"));
-  }
+TEST_F(ScheduleUtilTest, GetResolvedThroughputLimitExactWildcardWins) {
+  const ArcThroughputOverrides overrides = TestArcOverrides();
+  ResolvedThroughput resolved =
+      GetResolvedThroughputLimit("W1", "R2", overrides, /*default_limit=*/5,
+                                 /*worst_case_throughput=*/std::nullopt);
+  EXPECT_EQ(resolved.limit, 3);
+  EXPECT_EQ(*resolved.matched_pattern, std::make_pair("W1", "*"));
+}
 
-  // 4. Default limit fallback
-  {
-    ResolvedThroughput resolved = GetResolvedThroughputLimit(
-        "W2", "R2", /*arc_worst_case_throughput=*/{}, /*default_limit=*/5,
-        /*worst_case_throughput=*/std::nullopt);
-    EXPECT_EQ(resolved.limit, 5);
-    EXPECT_FALSE(resolved.matched_pattern.has_value());
-  }
+TEST_F(ScheduleUtilTest, GetResolvedThroughputLimitWildcardFallback) {
+  const ArcThroughputOverrides overrides = TestArcOverrides();
+  ResolvedThroughput resolved =
+      GetResolvedThroughputLimit("W2", "R2", overrides, /*default_limit=*/5,
+                                 /*worst_case_throughput=*/std::nullopt);
+  EXPECT_EQ(resolved.limit, 2);
+  EXPECT_EQ(*resolved.matched_pattern, std::make_pair("*", "*"));
+}
 
-  // 5. Worst-case throughput fallback
-  {
-    ResolvedThroughput resolved =
-        GetResolvedThroughputLimit("W2", "R2", /*arc_worst_case_throughput=*/{},
-                                   /*default_limit=*/std::nullopt,
-                                   /*worst_case_throughput=*/6);
-    EXPECT_EQ(resolved.limit, 6);
-    EXPECT_FALSE(resolved.matched_pattern.has_value());
-  }
+TEST_F(ScheduleUtilTest, GetResolvedThroughputLimitDefaultLimitFallback) {
+  ResolvedThroughput resolved = GetResolvedThroughputLimit(
+      "W2", "R2", /*arc_worst_case_throughput=*/{}, /*default_limit=*/5,
+      /*worst_case_throughput=*/std::nullopt);
+  EXPECT_EQ(resolved.limit, 5);
+  EXPECT_FALSE(resolved.matched_pattern.has_value());
+}
 
-  // 6. Clamping against worst-case throughput
-  {
-    // Resolved limit = 4, worst-case throughput = 2 -> Clamped to 2
-    ResolvedThroughput resolved =
-        GetResolvedThroughputLimit("W1", "R1", overrides, /*default_limit=*/5,
-                                   /*worst_case_throughput=*/2);
-    EXPECT_EQ(resolved.limit, 2);
-  }
+TEST_F(ScheduleUtilTest,
+       GetResolvedThroughputLimitWorstCaseThroughputFallback) {
+  ResolvedThroughput resolved =
+      GetResolvedThroughputLimit("W2", "R2", /*arc_worst_case_throughput=*/{},
+                                 /*default_limit=*/std::nullopt,
+                                 /*worst_case_throughput=*/6);
+  EXPECT_EQ(resolved.limit, 6);
+  EXPECT_FALSE(resolved.matched_pattern.has_value());
+}
 
-  // 7. Specific override of 0 (unconstrained) keeps it unconstrained despite
-  // default limit
-  {
-    absl::flat_hash_map<std::pair<std::string, std::string>, int64_t>
-        overrides_with_unconstrained = {
-            {{"W1", "R1"}, 0},
-        };
-    ResolvedThroughput resolved = GetResolvedThroughputLimit(
-        "W1", "R1", overrides_with_unconstrained, /*default_limit=*/5,
-        /*worst_case_throughput=*/std::nullopt);
-    EXPECT_FALSE(resolved.limit.has_value());
-    EXPECT_EQ(*resolved.matched_pattern, std::make_pair("W1", "R1"));
-  }
+TEST_F(ScheduleUtilTest, GetResolvedThroughputLimitClampedByGlobalWct) {
+  const ArcThroughputOverrides overrides = TestArcOverrides();
+  // Resolved limit = 4, worst-case throughput = 2 -> clamped to 2.
+  ResolvedThroughput resolved =
+      GetResolvedThroughputLimit("W1", "R1", overrides, /*default_limit=*/5,
+                                 /*worst_case_throughput=*/2);
+  EXPECT_EQ(resolved.limit, 2);
+}
+
+TEST_F(ScheduleUtilTest,
+       GetResolvedThroughputLimitZeroOverrideUnconstrainedWithoutGlobalWct) {
+  const ArcThroughputOverrides overrides_with_unconstrained = {
+      {{"W1", "R1"}, 0},
+  };
+  ResolvedThroughput resolved = GetResolvedThroughputLimit(
+      "W1", "R1", overrides_with_unconstrained, /*default_limit=*/5,
+      /*worst_case_throughput=*/std::nullopt);
+  EXPECT_FALSE(resolved.limit.has_value());
+  EXPECT_EQ(*resolved.matched_pattern, std::make_pair("W1", "R1"));
+}
+
+TEST_F(ScheduleUtilTest,
+       GetResolvedThroughputLimitZeroOverrideClampedByGlobalWct) {
+  const ArcThroughputOverrides overrides_with_unconstrained = {
+      {{"W1", "R1"}, 0},
+  };
+  ResolvedThroughput resolved = GetResolvedThroughputLimit(
+      "W1", "R1", overrides_with_unconstrained, /*default_limit=*/5,
+      /*worst_case_throughput=*/2);
+  EXPECT_EQ(resolved.limit, 2);
+  EXPECT_EQ(*resolved.matched_pattern, std::make_pair("W1", "R1"));
 }
 
 TEST_F(ScheduleUtilTest, GetFeedbackArcsTest) {

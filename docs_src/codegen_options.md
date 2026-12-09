@@ -247,9 +247,9 @@ control the scheduler.
 
 -   `--find_bounds_strategy` controls what scheduler algorithm is used to
     determine feasible boundary conditions for scheduling, such as minimum clock
-    period or minimum worst case throughput. By default it will use the same
-    scheduler as `--scheduling_strategy` but in many cases `asap` will provide
-    faster results without any loss of accuracy.
+    period or minimum worst case throughput. Defaults to `asap`, which is much
+    faster than `sdc` for bounds search; specify `sdc` to use the SDC scheduler
+    instead.
 
 # Feedback-driven Optimization (FDO) Options
 

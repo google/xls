@@ -174,5 +174,26 @@ TEST_F(SchedulingOptionsTest, ValidatePipelineScheduleOptions) {
       SchedulingOptions().pipeline_stages(2).clock_period_ps(500)));
 }
 
+TEST_F(SchedulingOptionsTest, FindBoundsStrategyDefaultsToAsap) {
+  EXPECT_EQ(SchedulingOptions().find_bounds_strategy(),
+            SchedulingStrategy::ASAP);
+  EXPECT_EQ(SchedulingOptions(SchedulingStrategy::SDC).find_bounds_strategy(),
+            SchedulingStrategy::ASAP);
+  EXPECT_EQ(SchedulingOptions(SchedulingStrategy::SDC, SchedulingStrategy::SDC)
+                .find_bounds_strategy(),
+            SchedulingStrategy::SDC);
+
+  SchedulingOptionsFlagsProto proto;
+  XLS_ASSERT_OK_AND_ASSIGN(SchedulingOptions options,
+                           SetUpSchedulingOptions(proto, /*p=*/nullptr));
+  EXPECT_EQ(options.strategy(), SchedulingStrategy::SDC);
+  EXPECT_EQ(options.find_bounds_strategy(), SchedulingStrategy::ASAP);
+
+  proto.set_find_bounds_strategy(ProtoSchedulingStrategy::SCHEDULER_TYPE_SDC);
+  XLS_ASSERT_OK_AND_ASSIGN(SchedulingOptions sdc_bounds_options,
+                           SetUpSchedulingOptions(proto, /*p=*/nullptr));
+  EXPECT_EQ(sdc_bounds_options.find_bounds_strategy(), SchedulingStrategy::SDC);
+}
+
 }  // namespace
 }  // namespace xls
