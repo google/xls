@@ -18,6 +18,7 @@
 #include <string_view>
 
 #include "absl/status/statusor.h"
+#include "xls/codegen/concurrent_stage_groups.h"
 #include "xls/codegen_v_1_5/block_conversion_pass.h"
 #include "xls/ir/block.h"
 #include "xls/ir/package.h"
@@ -31,6 +32,11 @@ class PipelineRegisterInsertionPass : public BlockConversionPass {
 
   PipelineRegisterInsertionPass()
       : BlockConversionPass(kName, "Pipeline register insertion pass") {}
+
+  // Determines which pipeline stages in `block` may execute concurrently vs.
+  // are mutually exclusive due to unconditional state feedback.
+  static absl::StatusOr<ConcurrentStageGroups> CalculateConcurrentStages(
+      ScheduledBlock* block);
 
  protected:
   absl::StatusOr<bool> RunInternal(
