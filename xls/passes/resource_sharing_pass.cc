@@ -265,10 +265,14 @@ ResourceSharingPass::ComputeMutualExclusionAnalysis(
       // expression where the node's visibility is entirely representable by a
       // single priority select descendant of the node. The pairwise analysis
       // minimizes the visibility expression for the pair by restricting
-      // constraints to shared BDD variables.
+      // constraints to shared BDD variables; when neither node saturated in
+      // general visibility, pruning edges can only weaken visibility and cannot
+      // prove mutual exclusivity that general visibility missed.
       if (visibility.single_select.IsMutuallyExclusive(one_node, other_node) ||
           visibility.general.IsMutuallyExclusive(one_node, other_node) ||
-          visibility.pairwise.IsMutuallyExclusive(one_node, other_node)) {
+          ((visibility.general.GetInfo(one_node)->saturated ||
+            visibility.general.GetInfo(other_node)->saturated) &&
+           visibility.pairwise.IsMutuallyExclusive(one_node, other_node))) {
         mutual_exclusivity.emplace(one_node, other_node);
       }
     }

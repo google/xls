@@ -661,8 +661,11 @@ VisibilityAnalysis::SaturatingVisibility VisibilityAnalysis::ComputeAnyUsesNode(
 VisibilityAnalysis::NodeVisibility VisibilityAnalysis::ComputeInfo(
     Node* node, absl::Span<const NodeVisibility* const> user_infos) const {
   NodeVisibility result;
+  const bool any_user_saturated = absl::c_any_of(
+      user_infos, [](const NodeVisibility* info) { return info->saturated; });
   SaturatingVisibility any_uses_node = ComputeAnyUsesNode(node, user_infos);
   if (any_uses_node.saturated) {
+    result.saturated = true;
     // Fall back to pruning edges on the contracted DAG.
     BddNodeIndex conservative_vis =
         ConservativeVisibilityByPruningEdges(node, result);
@@ -674,6 +677,7 @@ VisibilityAnalysis::NodeVisibility VisibilityAnalysis::ComputeInfo(
     result.visibility = VisibilityOfNearestPostDominator(node);
     return result;
   }
+  result.saturated = any_user_saturated;
   result.visibility = any_uses_node.visibility;
   return result;
 }

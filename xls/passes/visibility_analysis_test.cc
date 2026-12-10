@@ -1545,5 +1545,58 @@ TEST_F(VisibilityAnalysisTest, UnboundedBddQueryEngineDoesNotFalselySaturate) {
   EXPECT_TRUE(visibility->IsMutuallyExclusive(add1.node(), add2.node()));
 }
 
+TEST_F(VisibilityAnalysisTest, TracksSaturationAndPropagatesToOperands) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue a = fb.Param("a", p->GetBitsType(8));
+  BValue b = fb.Param("b", p->GetBitsType(8));
+  BValue zero = fb.Literal(UBits(0, 8));
+  BValue inner = fb.Add(a, b);
+  BValue outer = fb.Add(inner, fb.Literal(UBits(1, 8)));
+
+  // Fan out `outer` through several independent priority selects so combining
+  // its user visibility conditions exceeds a tight BDD complexity limit.
+  std::vector<BValue> outputs;
+  for (int i = 0; i < 6; ++i) {
+    BValue sel = fb.Param(absl::StrCat("s", i), p->GetBitsType(1));
+    outputs.push_back(fb.PrioritySelect(sel, {outer}, zero));
+  }
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f,
+                           fb.BuildWithReturnValue(fb.Tuple(outputs)));
+
+  NodeForwardDependencyAnalysis nda;
+  XLS_ASSERT_OK(nda.Attach(f));
+  LazyPostDominatorAnalysis post_dom;
+  XLS_ASSERT_OK(post_dom.Attach(f));
+
+  // With a tight BDD limit, `outer` saturates and propagates `saturated` to its
+  // operand `inner`.
+  BddQueryEngine tight_engine(/*complexity_limit=*/4);
+  XLS_ASSERT_OK(tight_engine.Populate(f));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      auto tight_operand_vis,
+      OperandVisibilityAnalysis::Create(tight_engine.complexity_limit(), &nda,
+                                        &tight_engine));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      auto tight_vis,
+      VisibilityAnalysis::Create(&tight_operand_vis, &tight_engine, &post_dom));
+  EXPECT_TRUE(tight_vis->GetInfo(outer.node())->saturated);
+  EXPECT_TRUE(tight_vis->GetInfo(inner.node())->saturated);
+
+  // With an unbounded BDD engine, neither node saturates.
+  BddQueryEngine unbounded_engine(/*complexity_limit=*/0);
+  XLS_ASSERT_OK(unbounded_engine.Populate(f));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      auto unbounded_operand_vis,
+      OperandVisibilityAnalysis::Create(unbounded_engine.complexity_limit(),
+                                        &nda, &unbounded_engine));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      auto unbounded_vis,
+      VisibilityAnalysis::Create(&unbounded_operand_vis, &unbounded_engine,
+                                 &post_dom));
+  EXPECT_FALSE(unbounded_vis->GetInfo(outer.node())->saturated);
+  EXPECT_FALSE(unbounded_vis->GetInfo(inner.node())->saturated);
+}
+
 }  // namespace
 }  // namespace xls
