@@ -24,7 +24,7 @@ jobs:
     name: Bazel Build (opt)
     runs-on:
       labels: ubuntu-22.04-64core
-    timeout-minutes: 600
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v2
 
