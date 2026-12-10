@@ -1219,6 +1219,18 @@ TEST_F(ArithSimplificationPassTest, SDivByVariablePowerOfTwo) {
   EXPECT_THAT(f->return_value(), m::PrioritySelect());
 }
 
+TEST_F(ArithSimplificationPassTest, ZeroWidthSDivByDecode) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(8));
+  BValue d = fb.Decode(x, /*width=*/0);
+  fb.SDiv(d, d);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(), m::Literal(Value(Bits())));
+}
+
 TEST_F(ArithSimplificationPassTest, SDivByShiftedVariablePowerOfTwo) {
   auto p = CreatePackage();
   FunctionBuilder fb(TestName(), p.get());

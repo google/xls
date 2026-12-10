@@ -670,6 +670,10 @@ absl::StatusOr<Node*> MakePow2ShiftNode(Node* original_divide_op,
   Node* shift_amount = shift.shift_amount;
   int64_t literal_shift = shift.literal_shift;
   int64_t bit_width = original_divide_op->BitCountOrDie();
+  if (bit_width == 0) {
+    // A zero-width quotient can only be the empty value.
+    return fb->MakeNode<Literal>(loc, Value(Bits()));
+  }
   Node* literal_shift_lit = nullptr;
   if (literal_shift != 0) {
     XLS_ASSIGN_OR_RETURN(
