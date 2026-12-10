@@ -686,6 +686,16 @@ TEST_P(NarrowingPassTest, DecodeWithKnownZeroIndex) {
   EXPECT_THAT(f->return_value(), m::Literal(/*value=*/1, /*width=*/27));
 }
 
+TEST_P(NarrowingPassTest, ZeroWidthDecodeWithKnownZeroIndex) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  fb.Decode(fb.Literal(UBits(0, 64)), /*width=*/0);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(), m::Literal(/*value=*/0, /*width=*/0));
+}
+
 TEST_P(NarrowingPassTest, DecodeWithKnownOnePrefix) {
   auto p = CreatePackage();
   FunctionBuilder fb(TestName(), p.get());

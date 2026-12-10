@@ -1172,11 +1172,12 @@ class NarrowVisitor final : public DfsVisitorWithDefault {
     }
 
     if (leading_zeros == index->BitCountOrDie()) {
-      // Index is zero; result is 1.
-      XLS_RETURN_IF_ERROR(decode
-                              ->ReplaceUsesWithNew<Literal>(
-                                  Value(UBits(1, decode->BitCountOrDie())))
-                              .status());
+      // Index is zero; result is 1 (or the empty value for a zero-width
+      // decode).
+      int64_t width = decode->BitCountOrDie();
+      Bits result = width == 0 ? Bits() : UBits(1, width);
+      XLS_RETURN_IF_ERROR(
+          decode->ReplaceUsesWithNew<Literal>(Value(result)).status());
       return Change();
     }
 
