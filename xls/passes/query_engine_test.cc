@@ -196,6 +196,20 @@ class QueryEngineTest : public IrTestBase,
     XLS_ASSIGN_OR_RETURN(std::unique_ptr<QueryEngine> engine, GetEngine(f));
     return engine->NodesKnownUnsignedEquals(lhs.node(), rhs.node());
   }
+
+  absl::StatusOr<bool> GetNodesKnownSignedEquals(
+      std::string_view lhs_known_bits, std::string_view rhs_known_bits) {
+    Package p("test_package");
+    FunctionBuilder fb("f", &p);
+    BValue lhs = MakeValueWithKnownBits(
+        "lhs", StringToTernaryVector(lhs_known_bits).value(), &fb);
+    BValue rhs = MakeValueWithKnownBits(
+        "rhs", StringToTernaryVector(rhs_known_bits).value(), &fb);
+    XLS_ASSIGN_OR_RETURN(Function * f, fb.Build());
+    VLOG(3) << f->DumpIr();
+    XLS_ASSIGN_OR_RETURN(std::unique_ptr<QueryEngine> engine, GetEngine(f));
+    return engine->NodesKnownSignedEquals(lhs.node(), rhs.node());
+  }
 };
 
 TEST_P(QueryEngineTest, SimpleBinaryOp) {
@@ -838,6 +852,35 @@ TEST_P(QueryEngineTest, NodesKnownUnsignedEquals) {
   XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
   XLS_ASSERT_OK_AND_ASSIGN(std::unique_ptr<QueryEngine> engine, GetEngine(f));
   EXPECT_TRUE(engine->NodesKnownUnsignedEquals(a.node(), a.node()));
+}
+
+TEST_P(QueryEngineTest, NodesKnownSignedEquals) {
+  EXPECT_THAT(GetNodesKnownSignedEquals("0b0", "0b0"), IsOkAndHolds(true));
+  EXPECT_THAT(GetNodesKnownSignedEquals("0b0", "0b1"), IsOkAndHolds(false));
+  EXPECT_THAT(GetNodesKnownSignedEquals("0b0", "0bX"), IsOkAndHolds(false));
+
+  // Different widths compare as sign-extended values.
+  EXPECT_THAT(GetNodesKnownSignedEquals("0b1111", "0b11111111"),
+              IsOkAndHolds(true));
+  EXPECT_THAT(GetNodesKnownSignedEquals("0b0111", "0b00000111"),
+              IsOkAndHolds(true));
+  // bits[4]:0b1111 is -1 while bits[8]:0b00001111 is +15, even though they are
+  // unsigned-equal.
+  EXPECT_THAT(GetNodesKnownSignedEquals("0b1111", "0b00001111"),
+              IsOkAndHolds(false));
+  EXPECT_THAT(GetNodesKnownUnsignedEquals("0b1111", "0b00001111"),
+              IsOkAndHolds(true));
+  EXPECT_THAT(GetNodesKnownSignedEquals("0bX111", "0b11111111"),
+              IsOkAndHolds(false));
+
+  // Verify that a node is equal to itself even if nothing is known about the
+  // node's value.
+  Package p("test_package");
+  FunctionBuilder fb("f", &p);
+  BValue a = fb.Param("a", p.GetBitsType(42));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  XLS_ASSERT_OK_AND_ASSIGN(std::unique_ptr<QueryEngine> engine, GetEngine(f));
+  EXPECT_TRUE(engine->NodesKnownSignedEquals(a.node(), a.node()));
 }
 
 TEST_P(QueryEngineTest, DefaultSpecializeDoesNothing) {

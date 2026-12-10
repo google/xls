@@ -295,6 +295,11 @@ class QueryEngine {
   // interpreted as unsigned numbers. The nodes can be of different widths.
   bool NodesKnownUnsignedEquals(Node* a, Node* b) const;
 
+  // Returns true if the values of the two nodes are known to be equal when
+  // interpreted as signed (two's complement) numbers. The nodes can be of
+  // different widths.
+  bool NodesKnownSignedEquals(Node* a, Node* b) const;
+
   // Returns true if the values of the two nodes are known *NOT* to be equal
   // when interpreted as unsigned numbers. The nodes can be of different
   // widths.

@@ -426,6 +426,23 @@ bool QueryEngine::NodesKnownUnsignedEquals(Node* a, Node* b) const {
   return bits_ops::UEqual(*a_value, *b_value);
 }
 
+bool QueryEngine::NodesKnownSignedEquals(Node* a, Node* b) const {
+  CHECK(a->GetType()->IsBits());
+  CHECK(b->GetType()->IsBits());
+  if (a == b) {
+    return true;
+  }
+  std::optional<Bits> a_value = KnownValueAsBits(a);
+  if (!a_value.has_value()) {
+    return false;
+  }
+  std::optional<Bits> b_value = KnownValueAsBits(b);
+  if (!b_value.has_value()) {
+    return false;
+  }
+  return bits_ops::SEqual(*a_value, *b_value);
+}
+
 std::string QueryEngine::ToString(Node* node) const {
   CHECK(IsTracked(node));
   std::optional<SharedLeafTypeTree<TernaryVector>> ternary = GetTernary(node);

@@ -1936,6 +1936,101 @@ TEST_P(SelectSimplificationPassTest,
                              m::TupleIndex(m::Param("t1"), 1))));
 }
 
+TEST_P(SelectSimplificationPassTest, MixedSignednessThreeWayCompareSelect) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue a = fb.Param("a", p->GetBitsType(8));
+  BValue b = fb.Param("b", p->GetBitsType(8));
+  BValue r_eq = fb.Param("r_eq", p->GetBitsType(8));
+  BValue r_lt = fb.Param("r_lt", p->GetBitsType(8));
+  BValue r_gt = fb.Param("r_gt", p->GetBitsType(8));
+  BValue sgt = fb.SGt(a, b);
+  BValue ult = fb.ULt(a, b);
+  BValue inner = fb.Select(ult, {r_eq, r_lt});
+  fb.Select(sgt, {inner, r_gt});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent{f};
+
+  // At a = 0xff (-1 signed, 255 unsigned), b = 0: sgt=0, ult=0 => r_eq.
+  // Rewriting ult to eq would wrongly return r_lt.
+  EXPECT_THAT(Run(f), IsOkAndHolds(false));
+}
+
+TEST_P(SelectSimplificationPassTest, MixedSignednessThreeWayCompareInversed) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue a = fb.Param("a", p->GetBitsType(8));
+  BValue b = fb.Param("b", p->GetBitsType(8));
+  BValue r_gt = fb.Param("r_gt", p->GetBitsType(8));
+  BValue r_lt = fb.Param("r_lt", p->GetBitsType(8));
+  BValue r_eq = fb.Param("r_eq", p->GetBitsType(8));
+  BValue ule = fb.ULe(a, b);
+  BValue sge = fb.SGe(a, b);
+  BValue inner = fb.Select(sge, {r_lt, r_eq});
+  fb.Select(ule, {r_gt, inner});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent{f};
+
+  EXPECT_THAT(Run(f), IsOkAndHolds(false));
+}
+
+TEST_P(SelectSimplificationPassTest,
+       MixedSignednessThreeWayComparePrioritySelect) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue a = fb.Param("a", p->GetBitsType(8));
+  BValue b = fb.Param("b", p->GetBitsType(8));
+  BValue r_eq = fb.Param("r_eq", p->GetBitsType(8));
+  BValue r_lt = fb.Param("r_lt", p->GetBitsType(8));
+  BValue r_gt = fb.Param("r_gt", p->GetBitsType(8));
+  BValue sgt = fb.SGt(a, b);
+  BValue ult = fb.ULt(a, b);
+  BValue sel = fb.Concat({sgt, ult});
+  fb.PrioritySelect(sel, {r_lt, r_gt}, r_eq);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent{f};
+
+  EXPECT_THAT(Run(f), IsOkAndHolds(false));
+}
+
+TEST_P(SelectSimplificationPassTest,
+       ThreeWayCompareInversedPrioritySelectSharedSubSelect) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue a = fb.Param("a", p->GetBitsType(8));
+  BValue b = fb.Param("b", p->GetBitsType(8));
+  BValue r_eq = fb.Param("r_eq", p->GetBitsType(8));
+  BValue r_lt = fb.Param("r_lt", p->GetBitsType(8));
+  BValue r_gt = fb.Param("r_gt", p->GetBitsType(8));
+  BValue ule = fb.ULe(a, b);
+  BValue uge = fb.UGe(a, b);
+  BValue sub_sel = fb.PrioritySelect(uge, {r_eq}, r_lt);
+  BValue outer = fb.PrioritySelect(ule, {sub_sel}, r_gt);
+  // Keep `sub_sel` referenced by another user so it must not be replaced/cloned
+  // by the three-way compare rewrite.
+  fb.Tuple({outer, sub_sel});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent{f};
+
+  EXPECT_THAT(Run(f), IsOkAndHolds(false));
+}
+
+TEST_P(SelectSimplificationPassTest, EmptyCasesSelectConstantSelector) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue s = fb.Literal(UBits(0, 1));
+  BValue d = fb.Param("d", p->GetBitsType(8));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(d));
+  XLS_ASSERT_OK_AND_ASSIGN(Select * sel,
+                           f->MakeNode<Select>(SourceInfo(), s.node(),
+                                               std::vector<Node*>{}, d.node()));
+  XLS_ASSERT_OK(f->set_return_value(sel));
+  solvers::ScopedVerifyEquivalence stays_equivalent{f};
+
+  EXPECT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(), m::Param("d"));
+}
+
 INSTANTIATE_TEST_SUITE_P(SelectSimplificationPassTest,
                          SelectSimplificationPassTest,
                          testing::Values(AnalysisType::kTernary,

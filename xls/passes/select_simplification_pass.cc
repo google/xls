@@ -506,16 +506,25 @@ bool CanSimplifyThreeWayCompare(Node* first_compare, Node* second_compare,
   }
   auto is_gt_op = [&](Node* node) { return node->OpIn(gt_ops); };
   auto is_lt_op = [&](Node* node) { return node->OpIn(lt_ops); };
+  // A signed and an unsigned comparison do not partition the value space into
+  // lt/eq/gt.
+  const bool is_signed = IsSignedCompare(first_compare);
+  if (is_signed != IsSignedCompare(second_compare)) {
+    return false;
+  }
+  // Operand equality must match the comparisons' interpretation; e.g.
+  // bits[4]:15 and bits[8]:15 are unsigned-equal but not signed-equal.
+  auto known_equals = [&](Node* a, Node* b) {
+    return is_signed ? query_engine.NodesKnownSignedEquals(a, b)
+                     : query_engine.NodesKnownUnsignedEquals(a, b);
+  };
   // Check if the nodes operands are equal to each other in order.
-  bool operands_equal = query_engine.NodesKnownUnsignedEquals(
-                            first_compare_lhs, second_compare_lhs) &&
-                        query_engine.NodesKnownUnsignedEquals(
-                            first_compare_rhs, second_compare_rhs);
+  bool operands_equal = known_equals(first_compare_lhs, second_compare_lhs) &&
+                        known_equals(first_compare_rhs, second_compare_rhs);
   // Check if the nodes operands are equal to each other in flipped order.
-  bool flipped_operands_equal = query_engine.NodesKnownUnsignedEquals(
-                                    first_compare_lhs, second_compare_rhs) &&
-                                query_engine.NodesKnownUnsignedEquals(
-                                    first_compare_rhs, second_compare_lhs);
+  bool flipped_operands_equal =
+      known_equals(first_compare_lhs, second_compare_rhs) &&
+      known_equals(first_compare_rhs, second_compare_lhs);
   if (is_gt_op(first_compare) && is_lt_op(second_compare)) {
     return operands_equal;
   }
@@ -663,7 +672,11 @@ absl::StatusOr<bool> TrySimplifyThreeWayComparePrioritySelect(
     PrioritySelect* sub_sel = sel->cases()[0]->As<PrioritySelect>();
     Node* first_compare = selector;
     Node* second_compare = sub_sel->selector();
-    if (!CanSimplifyThreeWayCompare(first_compare, second_compare, query_engine,
+    // Make sure the sub select is only used once to avoid duplicates: the new
+    // sub select is only equivalent under the outer selector, so any other
+    // users would have to keep the original alongside it.
+    if (sub_sel->users().size() != 1 ||
+        !CanSimplifyThreeWayCompare(first_compare, second_compare, query_engine,
                                     /*inversed_compares=*/true)) {
       return false;
     }
@@ -1429,7 +1442,10 @@ absl::StatusOr<bool> SimplifyNode(Node* node, const QueryEngine& query_engine,
     const Bits selector = *query_engine.KnownValueAsBits(sel->selector());
     VLOG(2) << absl::StrFormat("Simplifying select with constant selector: %s",
                                node->ToString());
-    if (bits_ops::UGreaterThan(
+    // A select with no cases always takes its default value; check this first
+    // since `cases().size() - 1` would underflow.
+    if (sel->cases().empty() ||
+        bits_ops::UGreaterThan(
             selector, UBits(sel->cases().size() - 1, selector.bit_count()))) {
       XLS_RET_CHECK(sel->default_value().has_value());
       XLS_RETURN_IF_ERROR(sel->ReplaceUsesWith(*sel->default_value()));
