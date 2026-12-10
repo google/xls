@@ -46,7 +46,9 @@
 #include "xls/estimators/delay_model/delay_estimators.h"
 #include "xls/fuzzer/ir_fuzzer/ir_fuzz_domain.h"
 #include "xls/fuzzer/ir_fuzzer/ir_fuzz_test_library.h"
+#include "xls/interpreter/function_interpreter.h"
 #include "xls/ir/bits.h"
+#include "xls/ir/events.h"
 #include "xls/ir/function.h"
 #include "xls/ir/function_builder.h"
 #include "xls/ir/ir_test_base.h"
@@ -54,6 +56,7 @@
 #include "xls/ir/op.h"
 #include "xls/ir/package.h"
 #include "xls/ir/source_location.h"
+#include "xls/ir/value.h"
 #include "xls/passes/bdd_query_engine.h"
 #include "xls/passes/bit_provenance_analysis.h"
 #include "xls/passes/critical_path_delay_analysis.h"
@@ -110,6 +113,12 @@ struct ResourceSharingPassRunner {
     return ResourceSharingPass().RunOnFunctionBase(f, opts, &results, context);
   }
 };
+
+int64_t CountNodesWithWidth(FunctionBase* f, Op op, int64_t bit_count) {
+  return absl::c_count_if(f->nodes(), [op, bit_count](Node* n) {
+    return n->op() == op && n->BitCountOrDie() == bit_count;
+  });
+}
 
 INSTANTIATE_TYPED_TEST_SUITE_P(Baseline, ResourceSharingPassTestBase,
                                ::testing::Types<ResourceSharingPassRunner>);
@@ -710,9 +719,7 @@ TEST_F(ResourceSharingPassTest,
       visibilities.pairwise.IsMutuallyExclusive(shll_1.node(), shll_2.node()));
   ScopedVerifyEquivalence sve(f);
   EXPECT_THAT(ResourceSharingPassRunner::RunPass(f), IsOkAndHolds(true));
-  EXPECT_EQ(absl::c_count_if(
-                f->nodes(), [](Node* node) { return node->op() == Op::kShll; }),
-            1);
+  EXPECT_EQ(CountNodesWithWidth(f, Op::kShll, 8), 1);
 }
 
 // Verify that sink nodes from one source's folding action are not applied when
@@ -902,10 +909,11 @@ TEST_F(ResourceSharingPassTest,
               IsOkAndHolds(IsNull()));
   absl::btree_set<ResourceSharingPass::MutuallyExclPair> mutual_exclusivity = {
       {mul_a.node(), mul_b.node()}};
-  EXPECT_THAT(ResourceSharingPass::ComputeFoldableActions(
-                  f, mutual_exclusivity, visibilities,
-                  ResourceSharingPass::kDefaultConfig),
-              IsOkAndHolds(IsEmpty()));
+  EXPECT_THAT(
+      ResourceSharingPass::ComputeFoldableActions(
+          f, mutual_exclusivity, visibilities, [](Node*) { return true; },
+          ResourceSharingPass::kDefaultConfig),
+      IsOkAndHolds(IsEmpty()));
 }
 
 // Returns all nodes of the given `op` from the first matching decomposition of
@@ -938,12 +946,6 @@ absl::StatusOr<CompositionPart> DecomposeFirstPart(Node* node, Op op,
   XLS_ASSIGN_OR_RETURN(std::vector<CompositionPart> parts,
                        DecomposeParts(node, op, composition_id));
   return std::move(parts.front());
-}
-
-int64_t CountNodesWithWidth(FunctionBase* f, Op op, int64_t bit_count) {
-  return absl::c_count_if(f->nodes(), [op, bit_count](Node* n) {
-    return n->op() == op && n->BitCountOrDie() == bit_count;
-  });
 }
 
 absl::StatusOr<ResourceSharingPass::NodeToMappings> MakeMappings(
@@ -2239,6 +2241,137 @@ TEST_F(ResourceSharingPassTest,
                                {{tc.a_parts[1]}, tc.small[0]},
                                {{tc.alt_a_part}, tc.small[0]},
                            }));
+}
+
+TEST_F(ResourceSharingPassTest, MergeLargeUMulWithFourSmallerUMul) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue sel = fb.Param("sel", p->GetBitsType(1));
+  BValue a = fb.Param("a", p->GetBitsType(16));
+  BValue b = fb.Param("b", p->GetBitsType(16));
+  BValue mul32 = fb.UMul(a, b, /*result_width=*/32);
+  Type* u8 = p->GetBitsType(8);
+  BValue dot0 =
+      fb.UMul(fb.Param("x0", u8), fb.Param("y0", u8), /*result_width=*/16);
+  BValue dot1 =
+      fb.UMul(fb.Param("x1", u8), fb.Param("y1", u8), /*result_width=*/16);
+  BValue dot2 =
+      fb.UMul(fb.Param("x2", u8), fb.Param("y2", u8), /*result_width=*/16);
+  BValue dot3 =
+      fb.UMul(fb.Param("x3", u8), fb.Param("y3", u8), /*result_width=*/16);
+  BValue dots_sum = fb.ZeroExtend(
+      fb.Add(fb.ZeroExtend(
+                 fb.Add(fb.ZeroExtend(dot0, 17), fb.ZeroExtend(dot1, 17)), 18),
+             fb.ZeroExtend(
+                 fb.Add(fb.ZeroExtend(dot2, 17), fb.ZeroExtend(dot3, 17)), 18)),
+      /*new_bit_count=*/32);
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Function * f,
+      fb.BuildWithReturnValue(fb.Select(sel, /*cases=*/{mul32, dots_sum})));
+
+  EXPECT_THAT(ResourceSharingPassRunner::RunPass(f), IsOkAndHolds(true));
+
+  EXPECT_EQ(NumberOfMultiplications(f), 4);
+  EXPECT_EQ(CountNodesWithWidth(f, Op::kUMul, 16), 4);
+
+  // Verify 16x16 multiplication path (sel = 0): 0x1234 * 0x5678 = 0x06260060.
+  InterpretAndCheck(f, {0, 0x1234, 0x5678, 2, 3, 4, 5, 6, 7, 8, 9},
+                    {1, 16, 16, 8, 8, 8, 8, 8, 8, 8, 8},
+                    /*input_signs=*/std::vector<bool>(11, false), 0x06260060,
+                    32);
+  // Verify 4x 8x8 dot-product path (sel = 1): 2*3 + 4*5 + 6*7 + 8*9 = 140.
+  InterpretAndCheck(f, {1, 0x1234, 0x5678, 2, 3, 4, 5, 6, 7, 8, 9},
+                    {1, 16, 16, 8, 8, 8, 8, 8, 8, 8, 8},
+                    /*input_signs=*/std::vector<bool>(11, false), 140, 32);
+}
+
+TEST_F(ResourceSharingPassTest, MergeSmallUMulWithFourSmallerUMul) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue sel = fb.Param("sel", p->GetBitsType(1));
+  BValue a = fb.Param("a", p->GetBitsType(4));
+  BValue b = fb.Param("b", p->GetBitsType(4));
+  BValue mul8 = fb.UMul(a, b, /*result_width=*/8);
+  Type* u2 = p->GetBitsType(2);
+  BValue dot0 =
+      fb.UMul(fb.Param("x0", u2), fb.Param("y0", u2), /*result_width=*/4);
+  BValue dot1 =
+      fb.UMul(fb.Param("x1", u2), fb.Param("y1", u2), /*result_width=*/4);
+  BValue dot2 =
+      fb.UMul(fb.Param("x2", u2), fb.Param("y2", u2), /*result_width=*/4);
+  BValue dot3 =
+      fb.UMul(fb.Param("x3", u2), fb.Param("y3", u2), /*result_width=*/4);
+  BValue dots_sum = fb.ZeroExtend(
+      fb.Add(fb.Add(dot0, dot1), fb.Add(dot2, dot3)), /*new_bit_count=*/8);
+
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(fb.Select(
+                                             sel, /*cases=*/{mul8, dots_sum})));
+
+  ScopedVerifyEquivalence sve(f);
+  EXPECT_THAT(ResourceSharingPassRunner::RunPass(f), IsOkAndHolds(true));
+
+  EXPECT_EQ(NumberOfMultiplications(f), 4);
+  EXPECT_EQ(CountNodesWithWidth(f, Op::kUMul, 4), 4);
+}
+
+TEST_F(ResourceSharingPassTest, MergeSMulWithSmallerUMulSMulAndAdds) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue sel = fb.Param("sel", p->GetBitsType(2));
+  BValue p0 = fb.Param("p0", p->GetBitsType(32));
+  BValue p1 = fb.Param("p1", p->GetBitsType(32));
+  BValue p2 = fb.Param("p2", p->GetBitsType(32));
+  BValue p3 = fb.Param("p3", p->GetBitsType(32));
+  BValue smul32 = fb.SMul(fb.BitSlice(p0, 0, 16), fb.BitSlice(p1, 0, 16),
+                          /*result_width=*/32);
+  BValue umul16 = fb.UMul(fb.BitSlice(p2, 0, 8), fb.BitSlice(p3, 0, 8),
+                          /*result_width=*/16);
+  BValue smul16 = fb.SMul(fb.BitSlice(p1, 0, 8), fb.BitSlice(p3, 0, 8),
+                          /*result_width=*/16);
+  BValue add0 = fb.Add(p0, p1);
+  BValue add1 = fb.Add(p0, p2);
+  BValue add2 = fb.Add(p1, p2);
+  BValue add3 = fb.Add(p0, p3);
+  BValue case1 = fb.Xor({fb.ZeroExtend(umul16, 32), fb.SignExtend(smul16, 32),
+                         add0, add1, add2, add3});
+
+  // case2 adds compete to fold both with case1 adds and smul32 decomposed adds.
+  BValue add4 = fb.Add(p1, p3);
+  BValue add5 = fb.Add(p2, p3);
+  BValue case2 = fb.Xor(add4, add5);
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Function * f, fb.BuildWithReturnValue(
+                        fb.Select(sel, /*cases=*/{smul32, case1, case2},
+                                  /*default_value=*/fb.Literal(UBits(0, 32)))));
+
+  EXPECT_THAT(ResourceSharingPassRunner::RunPass(f), IsOkAndHolds(true));
+
+  // Decomposed smul32 has 4 quarter smuls (2 shared with umul16 and smul16)
+  // and 6 32-bit adders (5 adds + 1 sub). It absorbs add2 and chained
+  // add4 -> add3, while add0 folds into add5 and add1/add5 remain unshared due
+  // to profitability (max_delay_increase) and legalization conflicts, leaving
+  // 8 adders total down from 12.
+  EXPECT_EQ(NumberOfMultiplications(f), 4);
+  EXPECT_EQ(NumberOfNodes(f, {Op::kSMul}), 4);
+  EXPECT_EQ(NumberOfNodes(f, {Op::kUMul}), 0);
+  EXPECT_EQ(NumberOfAdders(f), 8);
+
+  auto eval = [&](uint64_t sel_val) -> absl::StatusOr<Value> {
+    XLS_ASSIGN_OR_RETURN(
+        InterpreterResult<Value> res,
+        InterpretFunction(f, {Value(UBits(sel_val, 2)), Value(SBits(-4, 32)),
+                              Value(SBits(-3, 32)), Value(UBits(128, 32)),
+                              Value(UBits(2, 32))}));
+    return res.value;
+  };
+  // sel = 0: (-4) * (-3) = 12.
+  EXPECT_THAT(eval(0), IsOkAndHolds(Value(SBits(12, 32))));
+  // sel = 1: (128*2) ^ (-3*2) ^ (-7) ^ 124 ^ 125 ^ (-2)
+  //   = 0x0100 ^ 0xFFFA ^ 0xFFF9 ^ 0x007C ^ 0x007D ^ 0xFFFE = 0xFEFC (-260)
+  EXPECT_THAT(eval(1), IsOkAndHolds(Value(SBits(-260, 32))));
+  // sel = 2: (-1) ^ 130 = -131.
+  EXPECT_THAT(eval(2), IsOkAndHolds(Value(SBits(-131, 32))));
 }
 
 void IrFuzzResourceSharing(FuzzPackageWithArgs fuzz_package_with_args) {

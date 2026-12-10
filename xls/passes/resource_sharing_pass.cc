@@ -248,15 +248,37 @@ ResourceSharingPass::ComputeMutualExclusionAnalysis(
   // allocate variables and saturate identically across runs and IR dumps.
   absl::btree_map<Op, std::vector<Node*>> family_to_relevant_nodes;
   for (Node* node : f->nodes()) {
-    if (CanTarget(node) && should_target(node)) {
-      family_to_relevant_nodes[GetEquivalenceFamily(node)].push_back(node);
+    if (!CanTarget(node) || !should_target(node)) {
+      continue;
+    }
+
+    // Collect equivalence families of the node and all its decomposed parts.
+    absl::btree_set<Op> families = {GetEquivalenceFamily(node)};
+    XLS_ASSIGN_OR_RETURN(
+        std::vector<std::shared_ptr<EquivalenceMapping>> decomps,
+        GetNodeEquivalenceMapper().ComputeDecompositions(node));
+    for (const std::shared_ptr<EquivalenceMapping>& decomp : decomps) {
+      for (Node* part : decomp->dst()->function_base()->nodes()) {
+        if (CanTarget(part) && should_target(part)) {
+          families.insert(GetEquivalenceFamily(part));
+        }
+      }
+    }
+    for (Op family : families) {
+      family_to_relevant_nodes[family].push_back(node);
     }
   }
+
+  // Check pairs of nodes within each equivalence family
+  absl::flat_hash_set<std::pair<Node*, Node*>> checked_pairs;
   for (auto& [family, relevant_nodes] : family_to_relevant_nodes) {
     SortByNodeId(&relevant_nodes);
     for (auto&& nodes : iter::combinations(relevant_nodes, 2)) {
       Node* one_node = nodes[0];
       Node* other_node = nodes[1];
+      if (!checked_pairs.emplace(one_node, other_node).second) {
+        continue;
+      }
 
       // Leverage multiple visibility analyses in case some of the analyses
       // produced a conservative expression which is unable to prove mutual
@@ -442,8 +464,24 @@ ResourceSharingPass::ComputeFoldableActions(
     FunctionBase* f,
     const absl::btree_set<MutuallyExclPair>& mutual_exclusivity,
     const VisibilityAnalyses& visibility,
+    absl::FunctionRef<bool(Node*)> should_target,
     const ResourceSharingPass::Config& config) {
   std::vector<std::unique_ptr<BinaryFoldingAction>> foldable_actions;
+  absl::flat_hash_map<Node*, std::vector<std::shared_ptr<EquivalenceMapping>>>
+      node_to_decompositions;
+  auto get_decompositions = [&](Node* node)
+      -> absl::StatusOr<
+          const std::vector<std::shared_ptr<EquivalenceMapping>>&> {
+    std::vector<std::shared_ptr<EquivalenceMapping>> decomps;
+    auto [it, inserted] = node_to_decompositions.try_emplace(node, decomps);
+    if (inserted) {
+      XLS_ASSIGN_OR_RETURN(
+          decomps, GetNodeEquivalenceMapper().ComputeDecompositions(node));
+      it->second = std::move(decomps);
+    }
+    return it->second;
+  };
+
   for (const auto& [one_node, other_node] : mutual_exclusivity) {
     XLS_ASSIGN_OR_RETURN(
         std::optional<MutuallyExclusivePairVisibility> pair_vis,
@@ -456,19 +494,46 @@ ResourceSharingPass::ComputeFoldableActions(
     for (bool reversed : {false, true}) {
       Node* from_node = reversed ? other_node : one_node;
       Node* to_node = reversed ? one_node : other_node;
-      XLS_ASSIGN_OR_RETURN(
-          std::optional<NodeToMappings> mappings,
-          GetNodeEquivalenceMapper().ComputeMappings({from_node}, to_node));
-      if (!mappings.has_value()) {
-        continue;
-      }
       const VisibilityEdgesSinks& from_vis =
           reversed ? pair_vis->other : pair_vis->one;
       const VisibilityEdgesSinks& to_vis =
           reversed ? pair_vis->one : pair_vis->other;
-      foldable_actions.push_back(std::make_unique<BinaryFoldingAction>(
-          from_node, to_node, from_vis.edges, to_vis.edges, 0.0,
-          std::move(*mappings), from_vis.sinks));
+
+      // The nullopt indicates targeting the undecomposed `to_node`.
+      std::vector<std::optional<CompositionPart>> target_compositions = {
+          std::nullopt};
+      // Try to fold with a decomposed part of `to_node`.
+      XLS_ASSIGN_OR_RETURN(
+          const std::vector<std::shared_ptr<EquivalenceMapping>>& to_decomps,
+          get_decompositions(to_node));
+      for (int64_t comp_id = 0; comp_id < to_decomps.size(); ++comp_id) {
+        const std::shared_ptr<EquivalenceMapping>& decomp = to_decomps[comp_id];
+        for (Node* part : decomp->dst()->function_base()->nodes()) {
+          if (!CanTarget(part) ||
+              GetEquivalenceFamily(part) != GetEquivalenceFamily(from_node) ||
+              !should_target(part)) {
+            continue;
+          }
+          target_compositions.push_back(CompositionPart{
+              .mapping = decomp, .part = part, .composition_id = comp_id});
+        }
+      }
+
+      for (std::optional<CompositionPart>& to_composition :
+           target_compositions) {
+        Node* target =
+            to_composition.has_value() ? to_composition->part : to_node;
+        XLS_ASSIGN_OR_RETURN(
+            std::optional<NodeToMappings> mappings,
+            GetNodeEquivalenceMapper().ComputeMappings({from_node}, target));
+        if (!mappings.has_value()) {
+          continue;
+        }
+        foldable_actions.push_back(std::make_unique<BinaryFoldingAction>(
+            from_node, to_node, from_vis.edges, to_vis.edges, 0.0,
+            std::move(*mappings), from_vis.sinks,
+            /*from_composition=*/std::nullopt, std::move(to_composition)));
+      }
     }
   }
 
@@ -506,7 +571,9 @@ ResourceSharingPass::ComputeFoldingGraph(
       ComputeMutualExclusionAnalysis(f, context, should_target, visibility));
   XLS_ASSIGN_OR_RETURN(
       std::vector<std::unique_ptr<BinaryFoldingAction>> foldable_actions,
-      ComputeFoldableActions(f, mutual_exclusivity, visibility, config));
+      ComputeFoldableActions(f, mutual_exclusivity, visibility, should_target,
+                             config));
+  XLS_RETURN_IF_ERROR(VerifyUniqueCompositionIds(foldable_actions));
   auto graph = std::make_unique<FoldingGraph>(f, std::move(foldable_actions));
   return FunctionFoldingGraph{
       .graph = std::move(graph),
