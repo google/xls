@@ -35,21 +35,21 @@ jobs:
 
       - name: Bazel Build Tools (opt)
         run: |
-          bazel build -c opt --test_output=errors -- //xls/dslx:interpreter_main //xls/dslx/ir_convert:ir_converter_main //xls/tools:opt_main //xls/tools:codegen_main
+          bazel build --config=ci -c opt -- //xls/dslx:interpreter_main //xls/dslx/ir_convert:ir_converter_main //xls/tools:opt_main //xls/tools:codegen_main
 
       - name: Build ZSTD Module (opt)
         run: |
-          bazel build -c opt --test_output=errors -- //xls/modules/zstd:all
+          bazel build --config=ci -c opt -- //xls/modules/zstd:all
 
       - name: Test ZSTD Module - DSLX Tests (opt)
         if: ${{ !cancelled() }}
         run: |
-          bazel test -c opt --test_output=errors -- $(bazel query 'filter("_dslx_test$", kind(rule, //xls/modules/zstd/...))')
+          bazel test --config=ci -c opt -- $(bazel query 'filter("_dslx_test$", kind(rule, //xls/modules/zstd/...))')
 
       - name: Build ZSTD verilog targets (opt)
         if: ${{ !cancelled() }}
         run: |
-          bazel build -c opt -- $(bazel query 'filter("_verilog$", kind(rule, //xls/modules/zstd/...))')
+          bazel build --config=ci -c opt -- $(bazel query 'filter("_verilog$", kind(rule, //xls/modules/zstd/...))')
 
       - name: Build and run ZSTD IR benchmark rules (opt)
         if: ${{ !cancelled() }}
@@ -57,7 +57,7 @@ jobs:
           for target in $(bazel query 'filter("_ir_benchmark$", kind(rule, //xls/modules/zstd/...))');
           do
             echo "running $target";
-            bazel run -c opt $target -- --logtostderr;
+            bazel run --config=ci -c opt $target -- --logtostderr;
           done
 
       - name: Build and run synthesis benchmarks of the ZSTD module (opt)
@@ -66,10 +66,10 @@ jobs:
           for target in $(bazel query 'filter("_benchmark_synth$", kind(rule, //xls/modules/zstd/...)) except attr(tags, "long", //xls/modules/zstd/...)');
           do
             echo "running $target";
-            bazel run -c opt $target -- --logtostderr;
+            bazel run --config=ci -c opt $target -- --logtostderr;
           done
 
       - name: Build ZSTD place and route targets (opt)
         if: ${{ !cancelled() }}
         run: |
-          bazel build -c opt -- $(bazel query 'filter("_place_and_route$", kind(rule, //xls/modules/zstd/...)) except attr(tags, "long", //xls/modules/zstd/...)')
+          bazel build --config=ci -c opt -- $(bazel query 'filter("_place_and_route$", kind(rule, //xls/modules/zstd/...)) except attr(tags, "long", //xls/modules/zstd/...)')

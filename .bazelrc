@@ -18,8 +18,12 @@ common --force_pic
 # Read https://bazel.build/external/lockfile for more details and instructions
 # on how to update the lockfile.
 common:ci --lockfile_mode=error
-# Tell that this is an oss ci run. NB This only disables it on the every-cl run.
-build:ci --copt="-DXLS_IS_CI_RUN=1"
+# Less noisy output in CI logs. These don't affect action cache keys.
+# Don't add flags that change action keys (e.g. global --copt defines) to :ci:
+# CI restores the cache produced by the nightly build, so all CI workflows
+# need to build with identical flags to get cache hits.
+build:ci --noshow_progress
+test:ci --test_output=errors
 
 build --cxxopt "-Wno-deprecated-attributes" --host_cxxopt "-Wno-deprecated-attributes"
 
