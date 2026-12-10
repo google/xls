@@ -34,6 +34,7 @@
 #include "xls/interpreter/function_interpreter.h"
 #include "xls/ir/bits.h"
 #include "xls/ir/events.h"
+#include "xls/ir/function_builder.h"
 #include "xls/ir/ir_matcher.h"
 #include "xls/ir/ir_test_base.h"
 #include "xls/ir/node.h"
@@ -1139,6 +1140,19 @@ fn main(x0: bits[2]) -> bits[2] {
   auto p = CreatePackage();
   XLS_ASSERT_OK_AND_ASSIGN(Function * f, ParseFunction(program, p.get()));
   ASSERT_THAT(Run(f), IsOkAndHolds(false));
+}
+
+TEST_F(TableSwitchPassTest, EmptyPrioritySelectInChain) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue idx = fb.Param("idx", p->GetBitsType(4));
+  BValue zero_sel = fb.Param("s", p->GetBitsType(0));
+  BValue inner = fb.PrioritySelect(zero_sel, /*cases=*/{},
+                                   fb.Param("d", p->GetBitsType(8)));
+  fb.Select(fb.Eq(idx, fb.Literal(UBits(0, 4))),
+            {inner, fb.Literal(UBits(1, 8))});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  EXPECT_THAT(Run(f), IsOkAndHolds(false));
 }
 
 void IrFuzzTableSwitch(FuzzPackageWithArgs fuzz_package_with_args) {

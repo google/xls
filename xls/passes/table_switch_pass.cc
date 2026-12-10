@@ -196,6 +196,9 @@ std::vector<Link> MatchLinks(QueryEngine& query_engine, Node* node,
   }
 
   PrioritySelect* sel = node->As<PrioritySelect>();
+  if (sel->cases().empty()) {
+    return {};
+  }
   CHECK_LT(first_case, sel->cases().size());
 
   // We currently only support priority selects with a single bit selector, or
