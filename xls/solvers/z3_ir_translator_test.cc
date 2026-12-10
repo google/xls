@@ -940,6 +940,26 @@ fn f(p: bits[1]) -> bits[2] {
   EXPECT_THAT(proven_nez, IsProvenTrue());
 }
 
+TEST_F(Z3IrTranslatorTest, DecodeEncodeAndReverseZeroWidth) {
+  std::unique_ptr<Package> package = CreatePackage();
+  FunctionBuilder fb(TestName(), package.get());
+  BValue x = fb.Param("x", package->GetBitsType(0));
+  BValue b1 = fb.Param("b1", package->GetBitsType(1));
+  BValue y = fb.Param("y", package->GetBitsType(2));
+  BValue lit0 = fb.Literal(UBits(0, 0));
+  BValue lit1 = fb.Literal(UBits(1, 1));
+  fb.And({fb.Eq(fb.Reverse(x), lit0), fb.Eq(fb.Decode(x, /*width=*/0), lit0),
+          fb.Eq(fb.Decode(x, /*width=*/1), lit1),
+          fb.Eq(fb.Decode(y, /*width=*/0), lit0), fb.Eq(fb.Encode(x), lit0),
+          fb.Eq(fb.Encode(b1), lit0)});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ProverResult proven,
+      TryProve(f, f->return_value(), Predicate::NotEqualToZero(),
+               absl::InfiniteDuration()));
+  EXPECT_THAT(proven, IsProvenTrue());
+}
+
 TEST_F(Z3IrTranslatorTest, DecodeZeroIsNotZero) {
   const std::string program = R"(
 fn f(x: bits[2]) -> bits[1] {

@@ -920,9 +920,19 @@ absl::Status IrTranslator::HandleUnary(Node* op, FnT f) {
 
 absl::Status IrTranslator::HandleDecode(Decode* decode) {
   ScopedErrorHandler seh(ctx_);
-  Z3_ast x = GetBitVec(decode->operand(0));
   int64_t input_width = decode->operand(0)->BitCountOrDie();
   int64_t output_width = decode->width();
+  if (output_width == 0) {
+    NoteTranslation(decode, CreateZeroBitsValue());
+    return seh.status();
+  }
+  if (input_width == 0) {
+    XLS_ASSIGN_OR_RETURN(Z3_ast res,
+                         TranslateLiteralBits(UBits(1, output_width)));
+    NoteTranslation(decode, res);
+    return seh.status();
+  }
+  Z3_ast x = GetBitVec(decode->operand(0));
 
   // We represent the decode operation as (1 << x).
   // This avoids bit-blasting the decoder into O(2^N) individual bit operations,
@@ -959,9 +969,13 @@ absl::Status IrTranslator::HandleDecode(Decode* decode) {
 
 absl::Status IrTranslator::HandleEncode(Encode* encode) {
   ScopedErrorHandler seh(ctx_);
-  Z3_ast x = GetBitVec(encode->operand(0));
   int64_t input_width = encode->operand(0)->BitCountOrDie();
   int64_t output_width = encode->BitCountOrDie();
+  if (input_width == 0 || output_width == 0) {
+    NoteTranslation(encode, CreateZeroBitsValue());
+    return seh.status();
+  }
+  Z3_ast x = GetBitVec(encode->operand(0));
   Z3_sort input_sort = Z3_get_sort(ctx_, x);
 
   // XLS Encode returns the bitwise OR of the indices of all set bits in x.
@@ -1071,8 +1085,12 @@ absl::Status IrTranslator::HandleNot(UnOp* not_op) {
 
 absl::Status IrTranslator::HandleReverse(UnOp* reverse) {
   ScopedErrorHandler seh(ctx_);
-  Z3_ast x = GetBitVec(reverse->operand(0));
   int64_t width = reverse->operand(0)->BitCountOrDie();
+  if (width == 0) {
+    NoteTranslation(reverse, CreateZeroBitsValue());
+    return seh.status();
+  }
+  Z3_ast x = GetBitVec(reverse->operand(0));
 
   // We directly extract each bit and concatenate them in reverse order.
   //
