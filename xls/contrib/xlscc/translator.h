@@ -815,6 +815,17 @@ class Translator final : public GeneratorBase,
   absl::Status InsertActivationBarrier(
       ActivationBarrierType type, const xls::SourceInfo& loc,
       absl::optional_ref<IOOp> start_op = std::nullopt);
+  // Called before generating the else branch of an if statement. If the then
+  // branch, whose ops begin at index then_first_op_index in io_ops, contains
+  // ops that can cause conditional activation transitions (shared function
+  // calls, pipelined loops, or conditional activation barriers), then a
+  // MutexBranchMarker::kElseBegin op is inserted and returned. Otherwise
+  // nullptr is returned.
+  absl::StatusOr<const IOOp*> InsertMutexElseBeginIfNeeded(
+      int64_t then_first_op_index, const xls::SourceInfo& loc);
+  // Inserts the MutexBranchMarker::kElseEnd op corresponding to else_begin_op.
+  absl::Status InsertMutexElseEnd(const IOOp* else_begin_op,
+                                  const xls::SourceInfo& loc);
   absl::StatusOr<CValue> GenerateIR_Call(const clang::CallExpr* call,
                                          const xls::SourceInfo& loc);
 

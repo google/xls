@@ -22,8 +22,10 @@
 
 #include "absl/container/btree_set.h"
 #include "absl/container/flat_hash_map.h"
+#include "absl/container/flat_hash_set.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
+#include "absl/types/span.h"
 #include "clang/include/clang/AST/Decl.h"
 #include "xls/contrib/xlscc/tracked_bvalue.h"
 #include "xls/contrib/xlscc/translator_types.h"
@@ -265,6 +267,10 @@ class NewFSMGenerator : public GeneratorBase {
   struct ConditionalBarrierScope {
     ContinuationValueBValMap value_by_continuation_value;
     TrackedBValue after_conditional_activation_transition;
+    // True for the scope of an else branch which is mutually exclusive with
+    // its then branch (see MutexBranchMarker). Activation transitions from the
+    // then branch are not included in after_conditional_activation_transition.
+    bool mutex_branch = false;
   };
 
   // Sort by Node ID and StateElement name for determinism.
@@ -286,11 +292,15 @@ class NewFSMGenerator : public GeneratorBase {
     }
   };
 
+  // slice_active_for_unconditional_transition is the slice's activity
+  // including transitions from mutually exclusive branches. Unconditional
+  // transitions are taken even if their branch's condition is false.
   absl::Status GenerateTransitionFromThisSlice(
       int64_t from_slice_index, int64_t num_slice_index_bits,
-      TrackedBValue slice_active, TrackedBValue io_op_condition,
-      TrackedBValue next_activation_slice_index, const NewFSMLayout& layout,
-      const GeneratedFunctionSlice& slice,
+      TrackedBValue slice_active,
+      TrackedBValue slice_active_for_unconditional_transition,
+      TrackedBValue io_op_condition, TrackedBValue next_activation_slice_index,
+      const NewFSMLayout& layout, const GeneratedFunctionSlice& slice,
       const absl::flat_hash_map<int64_t, TrackedBValue>&
           state_element_by_jump_slice_index,
       const absl::flat_hash_map<const ContinuationValue*, TrackedBValue>&
@@ -317,6 +327,44 @@ class NewFSMGenerator : public GeneratorBase {
       const absl::flat_hash_map<const ContinuationValue*, TrackedBValue>&
           state_element_by_continuation_value,
       std::vector<ConditionalBarrierScope>& conditional_barrier_scope_stack);
+
+  // Returns the begin ops for mutually exclusive else branches whose markers
+  // are all present in `layout`.
+  absl::flat_hash_set<const IOOp*> FindMutexElseBeginOps(
+      const GeneratedFunction& func, const NewFSMLayout& layout,
+      const xls::SourceInfo& body_loc);
+
+  // Pops the conditional barrier scope and records the scope-entry transition
+  // when `slice.after_op` is a conditional activation barrier end.
+  void PopConditionalBarrierScopeOnEnd(
+      int64_t slice_index, const GeneratedFunctionSlice& slice,
+      const NewFSMLayout& layout,
+      const absl::flat_hash_map<int64_t, TrackedBValue>&
+          jump_conditions_by_begin_slice_index,
+      std::vector<ConditionalBarrierScope>& conditional_barrier_scope_stack,
+      xls::ProcBuilder& pb, const xls::SourceInfo& body_loc);
+
+  // Pushes or pops a mutually exclusive else-branch scope on
+  // `conditional_barrier_scope_stack` based on `slice.after_op`.
+  void UpdateScopeStackForMutexElseBranch(
+      int64_t slice_index, const GeneratedFunctionSlice& slice,
+      const NewFSMLayout& layout,
+      const absl::flat_hash_set<const IOOp*>& mutex_else_begin_ops,
+      absl::Span<const TrackedBValue>
+          after_conditional_activation_transition_by_slice,
+      int64_t last_unconditional_transition_from_slice,
+      std::vector<ConditionalBarrierScope>& conditional_barrier_scope_stack,
+      xls::ProcBuilder& pb, const xls::SourceInfo& body_loc);
+
+  // Computes the activity condition for an unconditional transition from
+  // `slice_index`, including disabling transitions from mutually exclusive
+  // branches.
+  TrackedBValue ComputeSliceActiveForUnconditionalTransition(
+      int64_t slice_index, TrackedBValue slice_active,
+      TrackedBValue slice_is_current, TrackedBValue slice_barrier_mask,
+      const NewFSMLayout& layout,
+      absl::Span<const ConditionalBarrierScope> conditional_barrier_scope_stack,
+      xls::ProcBuilder& pb, const xls::SourceInfo& body_loc);
 
   struct BarrierScopeMask {
     // scope includes start_slice, but not end_slice

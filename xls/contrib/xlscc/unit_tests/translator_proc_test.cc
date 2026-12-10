@@ -12516,6 +12516,150 @@ TEST_F(TranslatorProcTest_NewFSM_IO,
   }
 }
 
+TEST_F(TranslatorProcTest_NewFSM_IO,
+       MutexElseBranchNoDependencyFromLoopInThen) {
+  const std::string content = R"(
+       class Block {
+        public:
+         __xls_channel<int, __xls_channel_dir_In>& data_in;
+         __xls_channel<int, __xls_channel_dir_Out>& data_out;
+
+         #pragma hls_top
+         void Run() {
+           static int mode = 0;
+           int acc = 0;
+           if (mode == 0) {
+             [[hls_pipeline_init_interval(1)]]
+             for (int i = 0; i < 4; ++i) {
+               int v = data_in.read();
+               acc += v;
+               if (v == 0) {
+                 break;
+               }
+             }
+             mode = 1;
+           } else {
+             acc = data_in.read() * 10;
+             mode = 0;
+           }
+           data_out.write(acc);
+         }
+       };)";
+
+  absl::flat_hash_set<std::string> direct_in_channels_by_name;
+  BuildTestIR(content, /*block_spec=*/std::nullopt,
+              /* top_level_init_interval = */ 1,
+              /*top_class_name=*/"", direct_in_channels_by_name);
+
+  ASSERT_EQ(package_->procs().size(), 1);
+  const xls::Proc* proc = package_->procs().at(0).get();
+  std::vector<const xls::Receive*> data_in_recvs;
+  for (const xls::Node* node : proc->nodes()) {
+    if (node->op() == xls::Op::kReceive &&
+        node->As<xls::Receive>()->channel_name() == "data_in") {
+      data_in_recvs.push_back(node->As<xls::Receive>());
+    }
+  }
+  ASSERT_EQ(data_in_recvs.size(), 2);
+  EXPECT_FALSE(GetUpstreamNodes(data_in_recvs[0]).contains(data_in_recvs[1]));
+  EXPECT_FALSE(GetUpstreamNodes(data_in_recvs[1]).contains(data_in_recvs[0]));
+
+  XLS_ASSERT_OK(RunBasicOptimization(package_.get()));
+
+  {
+    absl::flat_hash_map<std::string, std::list<xls::Value>> inputs;
+    inputs["data_in"] = {
+        xls::Value(xls::SBits(2, 32)), xls::Value(xls::SBits(3, 32)),
+        xls::Value(xls::SBits(0, 32)), xls::Value(xls::SBits(7, 32)),
+        xls::Value(xls::SBits(1, 32)), xls::Value(xls::SBits(1, 32)),
+        xls::Value(xls::SBits(1, 32)), xls::Value(xls::SBits(1, 32)),
+        xls::Value(xls::SBits(4, 32)),
+    };
+
+    absl::flat_hash_map<std::string, std::list<xls::Value>> outputs;
+    outputs["data_out"] = {
+        xls::Value(xls::SBits(5, 32)),
+        xls::Value(xls::SBits(70, 32)),
+        xls::Value(xls::SBits(4, 32)),
+        xls::Value(xls::SBits(40, 32)),
+    };
+    ProcTest(content, /*block_spec=*/std::nullopt, inputs, outputs,
+             /*min_ticks=*/9, /*max_ticks=*/9);
+  }
+}
+
+TEST_F(TranslatorProcTest_NewFSM_IO,
+       MutexElseBranchNoDependencyFromConditionalBarrierInThen) {
+  const std::string content = R"(
+       class Block {
+        public:
+         __xls_channel<int, __xls_channel_dir_In>& data_in;
+         __xls_channel<int, __xls_channel_dir_In>& extra_in;
+         __xls_channel<int, __xls_channel_dir_Out>& data_out;
+
+         #pragma hls_top
+         void Run() {
+           static int mode = 0;
+           int acc = 0;
+           if (mode == 0) {
+             int a = data_in.read();
+             if (a != 0) {
+               __xlscc_activation_barrier</*conditional=*/true>();
+               acc = a + extra_in.read();
+             }
+             mode = 1;
+           } else {
+             acc = data_in.read() * 10;
+             mode = 0;
+           }
+           data_out.write(acc);
+         }
+       };)";
+
+  absl::flat_hash_set<std::string> direct_in_channels_by_name;
+  BuildTestIR(content, /*block_spec=*/std::nullopt,
+              /* top_level_init_interval = */ 1,
+              /*top_class_name=*/"", direct_in_channels_by_name);
+
+  ASSERT_EQ(package_->procs().size(), 1);
+  const xls::Proc* proc = package_->procs().at(0).get();
+  std::vector<const xls::Receive*> data_in_recvs;
+  for (const xls::Node* node : proc->nodes()) {
+    if (node->op() == xls::Op::kReceive &&
+        node->As<xls::Receive>()->channel_name() == "data_in") {
+      data_in_recvs.push_back(node->As<xls::Receive>());
+    }
+  }
+  ASSERT_EQ(data_in_recvs.size(), 2);
+  EXPECT_FALSE(GetUpstreamNodes(data_in_recvs[0]).contains(data_in_recvs[1]));
+  EXPECT_FALSE(GetUpstreamNodes(data_in_recvs[1]).contains(data_in_recvs[0]));
+
+  XLS_ASSERT_OK(RunBasicOptimization(package_.get()));
+
+  {
+    absl::flat_hash_map<std::string, std::list<xls::Value>> inputs;
+    inputs["data_in"] = {
+        xls::Value(xls::SBits(3, 32)),
+        xls::Value(xls::SBits(5, 32)),
+        xls::Value(xls::SBits(0, 32)),
+        xls::Value(xls::SBits(6, 32)),
+    };
+    inputs["extra_in"] = {
+        xls::Value(xls::SBits(4, 32)),
+    };
+
+    absl::flat_hash_map<std::string, std::list<xls::Value>> outputs;
+    outputs["data_out"] = {
+        xls::Value(xls::SBits(7, 32)),
+        xls::Value(xls::SBits(50, 32)),
+        xls::Value(xls::SBits(0, 32)),
+        xls::Value(xls::SBits(60, 32)),
+    };
+    ProcTest(content, /*block_spec=*/std::nullopt, inputs, outputs,
+             /*min_ticks=*/5, /*max_ticks=*/5);
+  }
+}
+
 TEST_P(TranslatorProcTest_NewFSMOnly, SharedProcedure) {
   const std::string content = R"(
        [[hls_shared_function]]
@@ -12551,9 +12695,11 @@ TEST_P(TranslatorProcTest_NewFSMOnly, SharedProcedure) {
   ASSERT_EQ(package_->procs().size(), 1);
   const std::unique_ptr<xls::Proc>& proc = package_->procs().at(0);
 
+  // After optimization, the shared multiply may be either signed or unsigned.
   const int64_t num_mul_ops = std::count_if(
-      proc->nodes().begin(), proc->nodes().end(),
-      [](const xls::Node* node) { return node->op() == xls::Op::kSMul; });
+      proc->nodes().begin(), proc->nodes().end(), [](const xls::Node* node) {
+        return node->op() == xls::Op::kSMul || node->op() == xls::Op::kUMul;
+      });
 
   EXPECT_EQ(num_mul_ops, 1);
 
@@ -12569,6 +12715,136 @@ TEST_P(TranslatorProcTest_NewFSMOnly, SharedProcedure) {
         xls::Value(xls::SBits(1 + 2 * 3 + 5 * 5 + 2 * 10 + 5 * 20, 32))};
     ProcTest(content, /*block_spec=*/std::nullopt, inputs, outputs,
              /*min_ticks=*/2);
+  }
+}
+
+TEST_P(TranslatorProcTest_NewFSMOnly, SharedProcedureMutex) {
+  const std::string content = R"(
+       [[hls_shared_function]]
+       long fn(long a, long b, __xls_channel<int, __xls_channel_dir_In>& in) {
+         return b + a * in.read();
+       }
+
+       class Block {
+        public:
+         __xls_channel<int, __xls_channel_dir_In>& in;
+         __xls_channel<int, __xls_channel_dir_Out>& out;
+
+         #pragma hls_top
+         void Run() {
+          static int s = 1;
+
+          if (s == 1) {
+            s += fn(2, 0, in);
+            // __xlscc_activation_barrier</*conditional=*/true>();
+          }
+          else {
+            s += fn(5, 0, in);
+          }
+
+          out.write(s);
+         }
+      };)";
+
+  absl::flat_hash_set<std::string> direct_in_channels_by_name;
+  BuildTestIR(content, /*block_spec=*/std::nullopt,
+              /* top_level_init_interval = */ 1,
+              /*top_class_name=*/"", direct_in_channels_by_name);
+
+  XLS_ASSERT_OK(RunBasicOptimization(package_.get()));
+
+  ASSERT_EQ(package_->procs().size(), 1);
+  const std::unique_ptr<xls::Proc>& proc = package_->procs().at(0);
+
+  // After optimization, the shared multiply may be either signed or unsigned.
+  const int64_t num_mul_ops = std::count_if(
+      proc->nodes().begin(), proc->nodes().end(), [](const xls::Node* node) {
+        return node->op() == xls::Op::kSMul || node->op() == xls::Op::kUMul;
+      });
+
+  EXPECT_EQ(num_mul_ops, 1);
+
+  {
+    absl::flat_hash_map<std::string, std::list<xls::Value>> inputs;
+    inputs["in"] = {
+        xls::Value(xls::SBits(3, 32)), xls::Value(xls::SBits(5, 32)),
+        xls::Value(xls::SBits(10, 32)), xls::Value(xls::SBits(20, 32))};
+
+    absl::flat_hash_map<std::string, std::list<xls::Value>> outputs;
+    outputs["out"] = {
+        xls::Value(xls::SBits(1 + 2 * 3, 32)),
+        xls::Value(xls::SBits(1 + 2 * 3 + 5 * 5, 32)),
+        xls::Value(xls::SBits(1 + 2 * 3 + 5 * 5 + 10 * 5, 32)),
+        xls::Value(xls::SBits(1 + 2 * 3 + 5 * 5 + 10 * 5 + 20 * 5, 32))};
+    ProcTest(content, /*block_spec=*/std::nullopt, inputs, outputs,
+             /*min_ticks=*/4);
+  }
+}
+
+TEST_P(TranslatorProcTest_NewFSMOnly, SharedProcedureMutexMultiCycle) {
+  // The condition which selects the call is received in the call's first
+  // activation. The shared procedure takes at least three activations, so the
+  // caller waits for it in more than one of them, and in the later ones the
+  // condition comes from state. Only the selected call should wait.
+  const std::string content = R"(
+       [[hls_shared_function]]
+       int fn(int a, __xls_channel<int, __xls_channel_dir_In>& in) {
+         const int x = in.read();
+         __xlscc_activation_barrier</*conditional=*/false>();
+         const int y = in.read();
+         __xlscc_activation_barrier</*conditional=*/false>();
+         const int z = in.read();
+         return a * x + y - z;
+       }
+
+       class Block {
+        public:
+         __xls_channel<int, __xls_channel_dir_In>& ctrl;
+         __xls_channel<int, __xls_channel_dir_In>& in;
+         __xls_channel<int, __xls_channel_dir_Out>& out;
+
+         #pragma hls_top
+         void Run() {
+          const int k = ctrl.read();
+          int r = 0;
+
+          if (k == 1) {
+            r = fn(2, in);
+          }
+          else {
+            r = fn(5, in);
+          }
+
+          out.write(r);
+         }
+      };)";
+
+  absl::flat_hash_set<std::string> direct_in_channels_by_name;
+  BuildTestIR(content, /*block_spec=*/std::nullopt,
+              /* top_level_init_interval = */ 1,
+              /*top_class_name=*/"", direct_in_channels_by_name);
+
+  // Detect cycles
+  XLS_ASSERT_OK(RunBasicOptimization(package_.get()));
+
+  {
+    absl::flat_hash_map<std::string, std::list<xls::Value>> inputs;
+    inputs["ctrl"] = {xls::Value(xls::SBits(1, 32)),
+                      xls::Value(xls::SBits(0, 32)),
+                      xls::Value(xls::SBits(1, 32))};
+    inputs["in"] = {
+        xls::Value(xls::SBits(3, 32)),  xls::Value(xls::SBits(4, 32)),
+        xls::Value(xls::SBits(1, 32)),  xls::Value(xls::SBits(10, 32)),
+        xls::Value(xls::SBits(20, 32)), xls::Value(xls::SBits(2, 32)),
+        xls::Value(xls::SBits(7, 32)),  xls::Value(xls::SBits(8, 32)),
+        xls::Value(xls::SBits(3, 32))};
+
+    absl::flat_hash_map<std::string, std::list<xls::Value>> outputs;
+    outputs["out"] = {xls::Value(xls::SBits(2 * 3 + 4 - 1, 32)),
+                      xls::Value(xls::SBits(5 * 10 + 20 - 2, 32)),
+                      xls::Value(xls::SBits(2 * 7 + 8 - 3, 32))};
+    ProcTest(content, /*block_spec=*/std::nullopt, inputs, outputs,
+             /*min_ticks=*/9);
   }
 }
 
@@ -12894,6 +13170,60 @@ TEST_P(TranslatorProcTest_NewFSMOnly, SharedProcedureConditional2) {
                       xls::Value(xls::SBits(1 + 5 * 3, 32))};
     ProcTest(content, /*block_spec=*/std::nullopt, inputs, outputs,
              /*min_ticks=*/2);
+  }
+}
+
+TEST_P(TranslatorProcTest_NewFSMOnly, SharedProcedureConditionOnlyUsedByCall) {
+  // The call's condition comes from a received value, and nothing after the
+  // call uses it. It must still be saved while the call is in progress, as the
+  // slice which receives the value is only active in the call's first
+  // activation.
+  const std::string content = R"(
+       [[hls_shared_function]]
+       long fn(long a, __xls_channel<int, __xls_channel_dir_Out>& out) {
+         [[hls_pipeline_init_interval(1)]]
+         for (int i=0;i<3;++i) {
+           out.write(a + i);
+         }
+         return a;
+       }
+
+       class Block {
+        public:
+         __xls_channel<int, __xls_channel_dir_In>& in;
+         __xls_channel<int, __xls_channel_dir_Out>& out;
+
+         #pragma hls_top
+         void Run() {
+          const int k = in.read();
+
+          if (k == 1) {
+            (void)fn(2, out);
+          }
+         }
+      };)";
+
+  absl::flat_hash_set<std::string> direct_in_channels_by_name;
+  BuildTestIR(content, /*block_spec=*/std::nullopt,
+              /* top_level_init_interval = */ 1,
+              /*top_class_name=*/"", direct_in_channels_by_name);
+
+  // Detect cycles
+  XLS_ASSERT_OK(RunBasicOptimization(package_.get()));
+
+  {
+    absl::flat_hash_map<std::string, std::list<xls::Value>> inputs;
+    inputs["in"] = {xls::Value(xls::SBits(1, 32)),
+                    xls::Value(xls::SBits(0, 32)),
+                    xls::Value(xls::SBits(1, 32))};
+
+    absl::flat_hash_map<std::string, std::list<xls::Value>> outputs;
+    outputs["out"] = {
+        xls::Value(xls::SBits(2, 32)), xls::Value(xls::SBits(3, 32)),
+        xls::Value(xls::SBits(4, 32)), xls::Value(xls::SBits(2, 32)),
+        xls::Value(xls::SBits(3, 32)), xls::Value(xls::SBits(4, 32))};
+    ProcTest(content, /*block_spec=*/std::nullopt, inputs, outputs,
+             /*min_ticks=*/6);
   }
 }
 
@@ -13943,6 +14273,88 @@ TEST_P(TranslatorProcTest,
   };
 
   ProcTest(content, block_spec, inputs, outputs, /*min_ticks=*/2);
+}
+
+TEST_P(TranslatorProcTest_NewFSMOnly, MutexElseBranchAfterPriorLoopAndIfChain) {
+  const std::string content = R"(
+       class Block {
+        public:
+         __xls_channel<int, __xls_channel_dir_In>& prefix_in;
+         __xls_channel<int, __xls_channel_dir_In>& data_in;
+         __xls_channel<int, __xls_channel_dir_In>& extra_in;
+         __xls_channel<int, __xls_channel_dir_Out>& data_out;
+
+         #pragma hls_top
+         void Run() {
+           static int mode = 0;
+           int prefix = 0;
+           [[hls_pipeline_init_interval(1)]]
+           for (int i = 0; i < 2; ++i) {
+             prefix += prefix_in.read();
+           }
+
+           int acc = prefix;
+           if (mode == 0) {
+             [[hls_pipeline_init_interval(1)]]
+             for (int i = 0; i < 3; ++i) {
+               int v = data_in.read();
+               acc += v;
+               if (v == 0) {
+                 break;
+               }
+             }
+             mode = 1;
+           } else if (mode == 1) {
+             int a = data_in.read();
+             if (a != 0) {
+               __xlscc_activation_barrier</*conditional=*/true>();
+               acc += a + extra_in.read();
+             }
+             mode = 2;
+           } else {
+             acc += data_in.read() * 10;
+             mode = 0;
+           }
+           data_out.write(acc);
+         }
+       };)";
+
+  absl::flat_hash_set<std::string> direct_in_channels_by_name;
+  BuildTestIR(content, /*block_spec=*/std::nullopt,
+              /* top_level_init_interval = */ 1,
+              /*top_class_name=*/"", direct_in_channels_by_name);
+
+  XLS_ASSERT_OK(RunBasicOptimization(package_.get()));
+
+  {
+    absl::flat_hash_map<std::string, std::list<xls::Value>> inputs;
+    inputs["prefix_in"] = {
+        xls::Value(xls::SBits(1, 32)), xls::Value(xls::SBits(2, 32)),
+        xls::Value(xls::SBits(2, 32)), xls::Value(xls::SBits(3, 32)),
+        xls::Value(xls::SBits(1, 32)), xls::Value(xls::SBits(1, 32)),
+    };
+    inputs["data_in"] = {
+        // mode == 0: loop reads 4, 0 -> acc = 3 + 4 = 7
+        xls::Value(xls::SBits(4, 32)),
+        xls::Value(xls::SBits(0, 32)),
+        // mode == 1: reads a = 6 (!= 0), barrier, extra_in = 7 -> acc = 18
+        xls::Value(xls::SBits(6, 32)),
+        // mode == 2: reads 5 -> acc = 2 + 50 = 52
+        xls::Value(xls::SBits(5, 32)),
+    };
+    inputs["extra_in"] = {
+        xls::Value(xls::SBits(7, 32)),
+    };
+
+    absl::flat_hash_map<std::string, std::list<xls::Value>> outputs;
+    outputs["data_out"] = {
+        xls::Value(xls::SBits(7, 32)),
+        xls::Value(xls::SBits(18, 32)),
+        xls::Value(xls::SBits(52, 32)),
+    };
+    ProcTest(content, /*block_spec=*/std::nullopt, inputs, outputs,
+             /*min_ticks=*/8);
+  }
 }
 
 }  // namespace
