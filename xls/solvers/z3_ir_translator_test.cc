@@ -477,6 +477,27 @@ fn f(x: bits[8], v: bits[16]) -> bits[1] {
   EXPECT_THAT(proven, IsProvenTrue());
 }
 
+TEST_F(Z3IrTranslatorTest, BitSliceUpdateZeroWidthOperands) {
+  std::unique_ptr<Package> package = CreatePackage();
+  FunctionBuilder fb(TestName(), package.get());
+  BValue x = fb.Param("x", package->GetBitsType(8));
+  BValue v = fb.Param("v", package->GetBitsType(4));
+  BValue z = fb.Param("z", package->GetBitsType(0));
+  // All operands zero-width.
+  BValue all_zero_width_eq = fb.Eq(fb.BitSliceUpdate(z, z, z), z);
+  // A zero-width update value leaves `x` unchanged.
+  BValue empty_update_eq =
+      fb.Eq(fb.BitSliceUpdate(x, fb.Literal(UBits(2, 4)), z), x);
+  // A zero-width start index is 0.
+  BValue empty_start_eq =
+      fb.Eq(fb.BitSliceUpdate(x, z, v), fb.Concat({fb.BitSlice(x, 4, 4), v}));
+  fb.And({all_zero_width_eq, empty_update_eq, empty_start_eq});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  EXPECT_THAT(TryProve(f, f->return_value(), Predicate::NotEqualToZero(),
+                       absl::InfiniteDuration()),
+              IsOkAndHolds(IsProvenTrue()));
+}
+
 TEST_F(Z3IrTranslatorTest, ValueUgtSelf) {
   const std::string program = R"(
 fn f(p: bits[4]) -> bits[1] {

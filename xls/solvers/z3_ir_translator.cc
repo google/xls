@@ -1182,8 +1182,16 @@ absl::StatusOr<Z3_ast> IrTranslator::HandleBitSlice(Z3_ast value, int64_t start,
 
 absl::Status IrTranslator::HandleBitSliceUpdate(BitSliceUpdate* update) {
   ScopedErrorHandler seh(ctx_);
+  if (IsZeroLen(update)) {
+    NoteTranslation(update, CreateZeroBitsValue());
+    return seh.status();
+  }
+  // An empty update value leaves `to_update` unchanged.
+  if (IsZeroLen(update->update_value())) {
+    NoteTranslation(update, GetValue(update->to_update()));
+    return seh.status();
+  }
   Z3OpTranslator op_translator(ctx_);
-  Z3_ast start = GetBitVec(update->start());
   Z3_ast to_update = GetBitVec(update->to_update());
   // Get a mask that hits all update bits at the start == 0 position.
   XLS_ASSIGN_OR_RETURN(
@@ -1208,9 +1216,14 @@ absl::Status IrTranslator::HandleBitSliceUpdate(BitSliceUpdate* update) {
     ext_update_value = op_translator.ZeroExt(GetBitVec(update->update_value()),
                                              update->BitCountOrDie());
   }
-  // Shift mask and to_update over.
-  Z3_ast shift_mask = op_translator.Shll(mask, start);
-  Z3_ast shift_update_value = op_translator.Shll(ext_update_value, start);
+  // Shift mask and update value over; a zero-width start is always 0.
+  Z3_ast shift_mask = mask;
+  Z3_ast shift_update_value = ext_update_value;
+  if (!IsZeroLen(update->start())) {
+    Z3_ast start = GetBitVec(update->start());
+    shift_mask = op_translator.Shll(mask, start);
+    shift_update_value = op_translator.Shll(ext_update_value, start);
+  }
   // Invert mask
   Z3_ast inv_mask = op_translator.Not(shift_mask);
   // Zero updated part of to_update
