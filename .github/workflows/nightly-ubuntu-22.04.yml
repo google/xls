@@ -9,10 +9,17 @@ on:
   # This lets us trigger manually from the UI.
   workflow_dispatch:
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: nightly-ubuntu-22.04-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
+    permissions:
+      contents: write  # needed only to push the nightly git tag before Exit Gate publishes the release
+      id-token: write
     name: Nightly Ubuntu 22.04
     runs-on:
       labels: ubuntu-22.04-64core
@@ -82,13 +89,94 @@ jobs:
           ./interpreter_main ${GITHUB_WORKSPACE}/xls/examples/sha256.x
           ./ir_converter_main ${GITHUB_WORKSPACE}/xls/examples/sha256.x
 
-      - name: Release
-        uses: softprops/action-gh-release@v1
-        if: env.TAG_EXISTS == ''
+      - name: Create nightly release tag
+        if: env.TAG_EXISTS == '' && github.repository == 'google/xls'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ env.VERSION }}
+          SOURCE_COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if ! gh api "repos/${GH_REPO}/git/ref/tags/${RELEASE_TAG}" --silent 2>/dev/null; then
+            gh api "repos/${GH_REPO}/git/refs" \
+              -f ref="refs/tags/${RELEASE_TAG}" \
+              -f sha="${SOURCE_COMMIT}" --silent
+          fi
+
+      - name: Authenticate to Google Cloud (OSS Exit Gate)
+        if: env.TAG_EXISTS == '' && github.repository == 'google/xls'
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
-          tag_name: ${{ env.VERSION }}
-          target_commitish: ${{ github.sha }}  # needed for the release to create the tag.
-          files: bazel-bin/dist/xls-${{ env.VERSION }}-*.tar.gz
+          workload_identity_provider: "projects/305452601764/locations/global/workloadIdentityPools/builders/providers/github"
+
+      - name: Set up Cloud SDK
+        if: env.TAG_EXISTS == '' && github.repository == 'google/xls'
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+      - name: Stage nightly release archive and trigger OSS Exit Gate
+        if: env.TAG_EXISTS == '' && github.repository == 'google/xls'
+        env:
+          TAG_NAME: ${{ env.VERSION }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          AR_PROJECT: oss-exit-gate-prod
+          AR_LOCATION: us
+          AR_REPO: xls--githubreleases
+          PACKAGE_NAME: xls
+          MANIFEST_BUCKET: gs://oss-exit-gate-prod-projects-bucket/xls/githubreleases/manifests
+        run: |
+          set -euo pipefail
+          umask 077
+          stage_dir="$(mktemp -d "${RUNNER_TEMP}/exit-gate-stage.XXXXXX")"
+          manifest_file="${RUNNER_TEMP}/manifest-${RUN_ID}-${RUN_ATTEMPT}.json"
+          trap 'rm -rf "${stage_dir}" "${manifest_file}"' EXIT
+
+          shopt -s nullglob
+          tarballs=(bazel-bin/dist/xls-"${TAG_NAME}"-*.tar.gz)
+          [ "${#tarballs[@]}" -gt 0 ] || { echo "Error: no dist tarball matched for ${TAG_NAME}"; exit 1; }
+          cp -p "${tarballs[@]}" "${stage_dir}/"
+
+          base_ver="$(printf '%s' "${TAG_NAME#v}" | tr '[:upper:]/+' '[:lower:]--' | sed 's/^[^a-z0-9]*//; s/[^a-z0-9._-]/-/g; s/[^a-z0-9]*$//')"
+          base_ver="${base_ver:-0.0.0}"
+          staging_version="${base_ver}-r${RUN_ID}-${RUN_ATTEMPT}"
+
+          gcloud artifacts generic upload \
+            --project="${AR_PROJECT}" \
+            --location="${AR_LOCATION}" \
+            --repository="${AR_REPO}" \
+            --package="${PACKAGE_NAME}" \
+            --version="${staging_version}" \
+            --source-directory="${stage_dir}"
+
+          jq -n \
+            --arg pkg "${PACKAGE_NAME}" \
+            --arg ver "${staging_version}" \
+            --arg tag "${TAG_NAME}" \
+            '{
+              publish_all: false,
+              publishing_groups: [
+                {
+                  packages: [
+                    { name: $pkg, version: $ver }
+                  ]
+                }
+              ],
+              registry_config: {
+                github_releases: {
+                  name: $tag,
+                  tag: $tag,
+                  is_draft: false,
+                  is_prerelease: false,
+                  is_latest: true
+                }
+              }
+            }' > "${manifest_file}"
+
+          unset CLOUDSDK_CORE_PROJECT
+          gcloud storage cp --if-generation-match=0 \
+            "${manifest_file}" \
+            "${MANIFEST_BUCKET}/manifest-${RUN_ID}-${RUN_ATTEMPT}.json"
 
       - name: Clean Bazel Cache
         run: |
