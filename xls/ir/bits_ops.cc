@@ -557,9 +557,7 @@ Bits Negate(const Bits& bits) {
   return TruncateOrSignExtend(std::move(negated), bits.bit_count());
 }
 
-Bits Abs(const Bits& bits) {
-  return (bits.GetFromMsb(0)) ? Negate(bits) : bits;
-}
+Bits Abs(const Bits& bits) { return bits.msb() ? Negate(bits) : bits; }
 
 Bits ShiftLeftLogical(const Bits& bits, int64_t shift_amount) {
   CHECK_GE(shift_amount, 0);

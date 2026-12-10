@@ -767,6 +767,14 @@ TEST(BitsOpsTest, Negate) {
   EXPECT_EQ(bits_ops::Negate(UBits(1, 1234)), SBits(-1, 1234));
 }
 
+TEST(BitsOpsTest, Abs) {
+  EXPECT_EQ(bits_ops::Abs(Bits(0)), Bits(0));
+  EXPECT_EQ(bits_ops::Abs(UBits(0, 1)), UBits(0, 1));
+  EXPECT_EQ(bits_ops::Abs(UBits(1, 1)), UBits(1, 1));
+  EXPECT_EQ(bits_ops::Abs(SBits(-4, 4)), UBits(4, 4));
+  EXPECT_EQ(bits_ops::Abs(SBits(5, 4)), UBits(5, 4));
+}
+
 TEST(BitsOpsTest, OneHot) {
   EXPECT_EQ(bits_ops::OneHotLsbToMsb(Bits(0)), UBits(1, 1));
   EXPECT_EQ(bits_ops::OneHotMsbToLsb(Bits(0)), UBits(1, 1));
