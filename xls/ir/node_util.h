@@ -150,6 +150,21 @@ inline bool IsNotOf(const Node* node, const Node* inverted) {
   return node->op() == Op::kNot && node->operand(0) == inverted;
 }
 
+// Returns true if `x` and `y` are the same IR node or `Literal` nodes with
+// equal constant values.
+bool AreSameNodeOrLiteral(const Node* x, const Node* y);
+
+// Returns true if 1-bit predicates `a` and `b` are syntactically complementary
+// (`a == ~b`, `b == ~a`, complementary op pairs `eq`/`ne`, `and`/`nand`,
+// `or`/`nor`, or complementary ordered comparisons `<`/`>=`/`<=`/`>`, up to
+// `not` stripping, operand commutation on commutative ops, and equal `Literal`
+// values).
+bool AreComplementaryPredicates(const Node* a, const Node* b);
+
+// Returns true if any pair of 1-bit predicates in `predicates` satisfies
+// `AreComplementaryPredicates`. Runs in O(N) time.
+bool HasComplementaryPredicates(absl::Span<Node* const> predicates);
+
 // Returns true if the given `next` node is an identity update (i.e. it updates
 // the state element with a StateRead of the same state element).
 inline bool IsNoOpNext(const Next* next) {

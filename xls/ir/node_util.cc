@@ -86,7 +86,190 @@ std::vector<Node*> RemoveRedundantNodes(
   return unique_values_vector;
 }
 
+using NodeOrLiteralKey = std::variant<const Node*, Value>;
+
+NodeOrLiteralKey MakeNodeOrLiteralKey(const Node* node) {
+  if (node->Is<Literal>()) {
+    return node->As<Literal>()->value();
+  }
+  return node;
+}
+
+bool ValueLess(const Value& a, const Value& b) {
+  if (a.kind() != b.kind()) {
+    return a.kind() < b.kind();
+  }
+  switch (a.kind()) {
+    case ValueKind::kInvalid:
+    case ValueKind::kToken:
+      return false;
+    case ValueKind::kBits:
+      if (a.bits().bit_count() != b.bits().bit_count()) {
+        return a.bits().bit_count() < b.bits().bit_count();
+      }
+      return bits_ops::ULessThan(a.bits(), b.bits());
+    case ValueKind::kTuple:
+    case ValueKind::kArray:
+      return std::lexicographical_compare(
+          a.elements().begin(), a.elements().end(), b.elements().begin(),
+          b.elements().end(), ValueLess);
+  }
+  return false;
+}
+
+bool NodeOrLiteralKeyLess(const NodeOrLiteralKey& a,
+                          const NodeOrLiteralKey& b) {
+  if (a.index() != b.index()) {
+    return a.index() < b.index();
+  }
+  if (std::holds_alternative<const Node*>(a)) {
+    return std::get<const Node*>(a)->id() < std::get<const Node*>(b)->id();
+  }
+  return ValueLess(std::get<Value>(a), std::get<Value>(b));
+}
+
+struct CanonicalPredicate {
+  // `std::nullopt` for a leaf `NodeOrLiteralKey`; otherwise the positive
+  // canonical op (a commutative op, `kULt`, or `kSLt`) with canonicalized
+  // operand keys.
+  std::optional<Op> op;
+  std::vector<NodeOrLiteralKey> operands;
+
+  bool operator==(const CanonicalPredicate& other) const = default;
+
+  template <typename H>
+  friend H AbslHashValue(H h, const CanonicalPredicate& p) {
+    return H::combine(std::move(h), p.op, p.operands);
+  }
+};
+
+struct PolarizedPredicate {
+  CanonicalPredicate base;
+  bool negated = false;
+};
+
+PolarizedPredicate CanonicalizePredicate(const Node* pred) {
+  if (!IsSingleBitType(pred)) {
+    return PolarizedPredicate{
+        .base = CanonicalPredicate{.op = std::nullopt,
+                                   .operands = {MakeNodeOrLiteralKey(pred)}},
+        .negated = false,
+    };
+  }
+  bool negated = false;
+  while (pred->op() == Op::kNot) {
+    pred = pred->operand(0);
+    negated = !negated;
+  }
+
+  auto make_ordered_compare = [&](Op canonical_op, bool swap_operands,
+                                  bool op_negated) {
+    NodeOrLiteralKey lhs = MakeNodeOrLiteralKey(pred->operand(0));
+    NodeOrLiteralKey rhs = MakeNodeOrLiteralKey(pred->operand(1));
+    if (swap_operands) {
+      std::swap(lhs, rhs);
+    }
+    return PolarizedPredicate{
+        .base = CanonicalPredicate{
+            .op = canonical_op, .operands = {std::move(lhs), std::move(rhs)}},
+        .negated = negated != op_negated,
+    };
+  };
+
+  Op canonical_op = pred->op();
+  switch (canonical_op) {
+    case Op::kNe:
+      canonical_op = Op::kEq;
+      negated = !negated;
+      break;
+    case Op::kNand:
+      canonical_op = Op::kAnd;
+      negated = !negated;
+      break;
+    case Op::kNor:
+      canonical_op = Op::kOr;
+      negated = !negated;
+      break;
+    case Op::kULt:
+      return make_ordered_compare(Op::kULt, /*swap_operands=*/false,
+                                  /*op_negated=*/false);
+    case Op::kUGe:
+      return make_ordered_compare(Op::kULt, /*swap_operands=*/false,
+                                  /*op_negated=*/true);
+    case Op::kUGt:
+      return make_ordered_compare(Op::kULt, /*swap_operands=*/true,
+                                  /*op_negated=*/false);
+    case Op::kULe:
+      return make_ordered_compare(Op::kULt, /*swap_operands=*/true,
+                                  /*op_negated=*/true);
+    case Op::kSLt:
+      return make_ordered_compare(Op::kSLt, /*swap_operands=*/false,
+                                  /*op_negated=*/false);
+    case Op::kSGe:
+      return make_ordered_compare(Op::kSLt, /*swap_operands=*/false,
+                                  /*op_negated=*/true);
+    case Op::kSGt:
+      return make_ordered_compare(Op::kSLt, /*swap_operands=*/true,
+                                  /*op_negated=*/false);
+    case Op::kSLe:
+      return make_ordered_compare(Op::kSLt, /*swap_operands=*/true,
+                                  /*op_negated=*/true);
+    default:
+      break;
+  }
+
+  if (OpIsCommutative(canonical_op)) {
+    std::vector<NodeOrLiteralKey> operands;
+    operands.reserve(pred->operand_count());
+    for (const Node* operand : pred->operands()) {
+      operands.push_back(MakeNodeOrLiteralKey(operand));
+    }
+    absl::c_sort(operands, NodeOrLiteralKeyLess);
+    return PolarizedPredicate{
+        .base = CanonicalPredicate{.op = canonical_op,
+                                   .operands = std::move(operands)},
+        .negated = negated,
+    };
+  }
+
+  return PolarizedPredicate{
+      .base = CanonicalPredicate{.op = std::nullopt,
+                                 .operands = {MakeNodeOrLiteralKey(pred)}},
+      .negated = negated,
+  };
+}
+
 }  // namespace
+
+bool AreSameNodeOrLiteral(const Node* x, const Node* y) {
+  if (x == y) {
+    return true;
+  }
+  if (x->Is<Literal>() && y->Is<Literal>()) {
+    return x->As<Literal>()->value() == y->As<Literal>()->value();
+  }
+  return false;
+}
+
+bool AreComplementaryPredicates(const Node* a, const Node* b) {
+  PolarizedPredicate ca = CanonicalizePredicate(a);
+  PolarizedPredicate cb = CanonicalizePredicate(b);
+  return ca.negated != cb.negated && ca.base == cb.base;
+}
+
+bool HasComplementaryPredicates(absl::Span<Node* const> predicates) {
+  absl::flat_hash_map<CanonicalPredicate, bool> seen;
+  seen.reserve(predicates.size());
+  for (const Node* pred : predicates) {
+    PolarizedPredicate canonical = CanonicalizePredicate(pred);
+    auto [it, inserted] =
+        seen.try_emplace(std::move(canonical.base), canonical.negated);
+    if (!inserted && it->second != canonical.negated) {
+      return true;
+    }
+  }
+  return false;
+}
 
 SourceInfo MergeLocs(absl::Span<Node* const> operands) {
   SourceInfo loc;
