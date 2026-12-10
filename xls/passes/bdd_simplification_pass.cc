@@ -91,7 +91,7 @@ absl::StatusOr<bool> SimplifyNode(Node* node, const QueryEngine& query_engine,
     // If 'x' is already a concat containing a literal operand at the known bit
     // positions then this transformation is not worthwhile as it does no
     // simplification.
-    if (node->Is<Concat>()) {
+    if (node->Is<Concat>() && node->operand_count() > 0) {
       if (node->operand(0)->Is<Literal>() &&
           node->operand(0)->BitCountOrDie() >= known_prefix.size()) {
         // The known prefix is entirely coming from a literal operand of this

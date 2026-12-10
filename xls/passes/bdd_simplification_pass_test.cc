@@ -521,6 +521,16 @@ TEST_F(BddSimplificationPassTest,
   EXPECT_THAT(f->return_value(), m::Param("input"));
 }
 
+TEST_F(BddSimplificationPassTest, EmptyConcatDoesNotCrash) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  fb.Concat({});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence sve{f};
+  EXPECT_THAT(Run(f), IsOkAndHolds(false));
+  EXPECT_THAT(f->return_value(), m::Concat());
+}
+
 void IrFuzzBddSimplification(FuzzPackageWithArgs fuzz_package_with_args) {
   BddSimplificationPass pass;
   OptimizationPassChangesOutputs(std::move(fuzz_package_with_args), pass);
