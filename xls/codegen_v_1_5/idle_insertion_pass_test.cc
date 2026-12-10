@@ -15,18 +15,25 @@
 #include "xls/codegen_v_1_5/idle_insertion_pass.h"
 
 #include <memory>
+#include <optional>
+#include <string_view>
 
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "absl/status/statusor.h"
 #include "xls/codegen_v_1_5/block_conversion_pass.h"
 #include "xls/common/status/matchers.h"
+#include "xls/common/status/status_macros.h"
 #include "xls/ir/bits.h"
 #include "xls/ir/block.h"
+#include "xls/ir/channel.h"
 #include "xls/ir/function_builder.h"
+#include "xls/ir/instantiation.h"
 #include "xls/ir/ir_matcher.h"
 #include "xls/ir/ir_test_base.h"
 #include "xls/ir/node.h"
+#include "xls/ir/nodes.h"
+#include "xls/ir/package.h"
 #include "xls/ir/scheduled_builder.h"
 #include "xls/ir/source_location.h"
 #include "xls/passes/pass_base.h"
@@ -180,6 +187,186 @@ TEST_F(IdleInsertionPassTest, MultiStagePipeline) {
                                 m::Name("p1_active_inputs_valid"),
                                 m::Or(m::Not(m::Name("p1_outputs_valid")),
                                       m::Name("p1_outputs_ready")))))));
+}
+
+// Builds a single-stage scheduled block named `name` with some logic in its
+// stage. If `blocking_input` is true, the stage waits on an `in_vld` input, as
+// a stage with a blocking streaming receive does.
+absl::StatusOr<ScheduledBlock*> BuildSingleStageBlock(
+    std::string_view name, Package* p, bool blocking_input = false) {
+  ScheduledBlockBuilder sbb(name, p);
+  BValue one = sbb.Literal(UBits(1, 1));
+  sbb.StartStage(one, one);
+  sbb.OutputPort("out",
+                 sbb.Add(sbb.Literal(UBits(1, 32)), sbb.Literal(UBits(2, 32))));
+  BValue active_inputs_valid =
+      blocking_input ? sbb.InputPort("in_vld", p->GetBitsType(1)) : one;
+  sbb.EndStage(active_inputs_valid, one, sbb.And(one, active_inputs_valid));
+  return sbb.Build();
+}
+
+// Instantiates a new single-stage block named `child` in `parent`, and returns
+// the instantiation.
+absl::StatusOr<Instantiation*> InstantiateChild(ScheduledBlock* parent) {
+  Package* p = parent->package();
+  XLS_ASSIGN_OR_RETURN(ScheduledBlock * child,
+                       BuildSingleStageBlock("child", p));
+  XLS_ASSIGN_OR_RETURN(Instantiation * child_inst,
+                       parent->AddBlockInstantiation("child_inst", child));
+  XLS_RETURN_IF_ERROR(
+      parent->MakeNode<InstantiationOutput>(SourceInfo(), child_inst, "out")
+          .status());
+  return child_inst;
+}
+
+TEST_F(IdleInsertionPassTest, CombinesIdleOutputOfInstantiatedBlock) {
+  auto p = CreatePackage();
+  // Build the instantiating block first, so that it precedes the instantiated
+  // block in the package.
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ScheduledBlock * parent,
+      BuildSingleStageBlock("parent", p.get(), /*blocking_input=*/true));
+  XLS_ASSERT_OK_AND_ASSIGN(Instantiation * child_inst,
+                           InstantiateChild(parent));
+  Block* child =
+      child_inst->AsBlockInstantiation().value()->instantiated_block();
+
+  BlockConversionPassOptions options;
+  options.codegen_options.add_idle_output(true);
+  EXPECT_THAT(Run(p.get(), options), IsOkAndHolds(true));
+
+  EXPECT_THAT(child->GetOutputPort("idle"),
+              IsOkAndHolds(m::OutputPort(m::Name("stage_0_idle"))));
+  EXPECT_THAT(parent->GetOutputPort("idle"),
+              IsOkAndHolds(m::OutputPort(
+                  m::And(m::Name("stage_0_idle"),
+                         m::InstantiationOutput("idle", child_inst)))));
+}
+
+TEST_F(IdleInsertionPassTest, FreeRunningStatelessPipelineHasNoStageIdleTerms) {
+  auto p = CreatePackage();
+  // A stage with logic of its own (like a top that fans a single-value input
+  // out to the blocks it instantiates) that can never block or stall.
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduledBlock * parent,
+                           BuildSingleStageBlock("parent", p.get()));
+  XLS_ASSERT_OK_AND_ASSIGN(Instantiation * child_inst,
+                           InstantiateChild(parent));
+
+  BlockConversionPassOptions options;
+  options.codegen_options.add_idle_output(true);
+  EXPECT_THAT(Run(p.get(), options), IsOkAndHolds(true));
+
+  // Its stage-idle term would be constantly 0; the block is idle iff its child
+  // is.
+  EXPECT_THAT(
+      parent->GetOutputPort("idle"),
+      IsOkAndHolds(m::OutputPort(m::InstantiationOutput("idle", child_inst))));
+}
+
+TEST_F(IdleInsertionPassTest, BlockWithoutInstantiationsKeepsStageIdleTerms) {
+  auto p = CreatePackage();
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduledBlock * block,
+                           BuildSingleStageBlock("leaf", p.get()));
+
+  BlockConversionPassOptions options;
+  options.codegen_options.add_idle_output(true);
+  EXPECT_THAT(Run(p.get(), options), IsOkAndHolds(true));
+
+  EXPECT_THAT(block->GetOutputPort("idle"),
+              IsOkAndHolds(m::OutputPort(m::Name("stage_0_idle"))));
+}
+
+TEST_F(IdleInsertionPassTest, ContainerThatCanStallKeepsStageIdleTerms) {
+  auto p = CreatePackage();
+  ScheduledBlockBuilder sbb("parent", p.get());
+  BValue one = sbb.Literal(UBits(1, 1));
+  sbb.StartStage(one, one);
+  // The stage waits for a ready signal, as a send with flow control does.
+  BValue active_outputs_ready = sbb.InputPort("out_rdy", p->GetBitsType(1));
+  sbb.EndStage(one, active_outputs_ready, one);
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduledBlock * parent, sbb.Build());
+  XLS_ASSERT_OK_AND_ASSIGN(Instantiation * child_inst,
+                           InstantiateChild(parent));
+
+  BlockConversionPassOptions options;
+  options.codegen_options.add_idle_output(true);
+  EXPECT_THAT(Run(p.get(), options), IsOkAndHolds(true));
+
+  EXPECT_THAT(parent->GetOutputPort("idle"),
+              IsOkAndHolds(m::OutputPort(
+                  m::And(m::Name("stage_0_idle"),
+                         m::InstantiationOutput("idle", child_inst)))));
+}
+
+TEST_F(IdleInsertionPassTest, ContainerThatCanBlockKeepsStageIdleTerms) {
+  auto p = CreatePackage();
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ScheduledBlock * parent,
+      BuildSingleStageBlock("parent", p.get(), /*blocking_input=*/true));
+  XLS_ASSERT_OK_AND_ASSIGN(Instantiation * child_inst,
+                           InstantiateChild(parent));
+
+  BlockConversionPassOptions options;
+  options.codegen_options.add_idle_output(true);
+  EXPECT_THAT(Run(p.get(), options), IsOkAndHolds(true));
+
+  EXPECT_THAT(parent->GetOutputPort("idle"),
+              IsOkAndHolds(m::OutputPort(
+                  m::And(m::Name("stage_0_idle"),
+                         m::InstantiationOutput("idle", child_inst)))));
+}
+
+TEST_F(IdleInsertionPassTest, ContainerWithValidOnlySendHasNoStageIdleTerms) {
+  auto p = CreatePackage();
+  ScheduledBlockBuilder sbb("parent", p.get());
+  BValue one = sbb.Literal(UBits(1, 1));
+  sbb.StartStage(one, one);
+  sbb.OutputPort("out", sbb.Literal(UBits(1, 32)));
+  sbb.OutputPort("out_vld", one);
+  sbb.EndStage(one, one, one);
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduledBlock * parent, sbb.Build());
+  XLS_ASSERT_OK(parent->AddChannelPortMetadata(
+      ChannelPortMetadata{.channel_name = "out",
+                          .type = p->GetBitsType(32),
+                          .direction = ChannelDirection::kSend,
+                          .channel_kind = ChannelKind::kStreaming,
+                          .flop_kind = FlopKind::kNone,
+                          .data_port = "out",
+                          .valid_port = "out_vld",
+                          .ready_port = std::nullopt}));
+  XLS_ASSERT_OK_AND_ASSIGN(Instantiation * child_inst,
+                           InstantiateChild(parent));
+
+  BlockConversionPassOptions options;
+  options.codegen_options.add_idle_output(true);
+  EXPECT_THAT(Run(p.get(), options), IsOkAndHolds(true));
+
+  // `out` carries a constant (valid=1, fixed data) stream, which freezing the
+  // clock does not change; the block is idle iff its child is.
+  EXPECT_THAT(
+      parent->GetOutputPort("idle"),
+      IsOkAndHolds(m::OutputPort(m::InstantiationOutput("idle", child_inst))));
+}
+
+TEST_F(IdleInsertionPassTest, BlockWithoutStagesCombinesInstantiatedIdle) {
+  auto p = CreatePackage();
+  ScheduledBlockBuilder sbb(TestName(), p.get());
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduledBlock * parent, sbb.Build());
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduledBlock * child,
+                           BuildSingleStageBlock("child", p.get()));
+  XLS_ASSERT_OK_AND_ASSIGN(Instantiation * child_inst,
+                           parent->AddBlockInstantiation("child_inst", child));
+  XLS_ASSERT_OK(
+      parent->MakeNode<InstantiationOutput>(SourceInfo(), child_inst, "out")
+          .status());
+
+  BlockConversionPassOptions options;
+  options.codegen_options.add_idle_output(true);
+  EXPECT_THAT(Run(p.get(), options), IsOkAndHolds(true));
+
+  EXPECT_THAT(
+      parent->GetOutputPort("idle"),
+      IsOkAndHolds(m::OutputPort(m::InstantiationOutput("idle", child_inst))));
 }
 
 }  // namespace

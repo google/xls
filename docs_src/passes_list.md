@@ -6004,9 +6004,11 @@ Key aspects of `RamRewritePass` include:
 
 3.  **Channel Cleanup and Scoping**:
     After replacing all `send` and `receive` operations in topological order,
-    the pass removes the old channels from the package (or removes the old
-    `ChannelInterface`s from the target `Proc` when `proc_name` is set and
-    channels are proc-scoped).
+    the pass removes the old channels from the package (or, when channels
+    are proc-scoped, updates `ProcInstantiation` arguments and replaces the
+    old `ChannelInterface`s on the target `Proc`—defaulting to the top proc
+    when `proc_name` is omitted—and any child procs to which those channels
+    are forwarded).
 
 
 [Header](http://github.com/google/xls/tree/main/xls/passes/ram_rewrite_pass.h)

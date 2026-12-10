@@ -15,11 +15,11 @@
 #include "xls/codegen_v_1_5/idle_insertion_pass.h"
 
 #include <cstdint>
-#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
+#include "absl/algorithm/container.h"
 #include "absl/base/casts.h"
 #include "absl/log/check.h"
 #include "absl/status/statusor.h"
@@ -32,19 +32,193 @@
 #include "xls/common/status/status_macros.h"
 #include "xls/ir/bits.h"
 #include "xls/ir/block.h"
+#include "xls/ir/call_graph.h"
 #include "xls/ir/channel.h"
 #include "xls/ir/function_base.h"
+#include "xls/ir/instantiation.h"
 #include "xls/ir/node.h"
 #include "xls/ir/node_util.h"
 #include "xls/ir/nodes.h"
 #include "xls/ir/op.h"
 #include "xls/ir/register.h"
 #include "xls/ir/source_location.h"
+#include "xls/ir/type.h"
 #include "xls/ir/value.h"
 #include "xls/ir/value_utils.h"
 #include "xls/passes/pass_base.h"
 
 namespace xls::codegen {
+namespace {
+
+// Returns true if `block` holds state, i.e., some stage reads a non-zero-width
+// register that is written from that stage or a later one. (Lowered state
+// elements are such registers; pipeline registers are only written from earlier
+// stages, and I/O flop registers are not read inside any stage.)
+absl::StatusOr<bool> HoldsState(ScheduledBlock* block) {
+  for (int64_t stage_index = 0; stage_index < block->stages().size();
+       ++stage_index) {
+    for (Node* node : block->stages()[stage_index]) {
+      if (!node->Is<RegisterRead>()) {
+        continue;
+      }
+      Register* reg = node->As<RegisterRead>()->GetRegister();
+      if (reg->type()->GetFlatBitCount() == 0) {
+        continue;
+      }
+      XLS_ASSIGN_OR_RETURN(absl::Span<RegisterWrite* const> writes,
+                           block->GetRegisterWrites(reg));
+      for (RegisterWrite* write : writes) {
+        // Pipeline registers always carry a value computed in an earlier
+        // stage, so a register written with an unstaged value is
+        // conservatively treated as state.
+        if (!block->IsStaged(write->data())) {
+          return true;
+        }
+        XLS_ASSIGN_OR_RETURN(int64_t write_stage,
+                             block->GetStageIndex(write->data()));
+        if (write_stage >= stage_index) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+// Returns true if `block`'s pipeline is free-running and stateless: no stage
+// can ever block or stall (every stage's `active_inputs_valid` and
+// `active_outputs_ready` are literal 1, so it has no flow-controlled I/O of its
+// own), it holds no state, and it has no clocked side effects (assert, trace,
+// cover). Such a pipeline recomputes a fixed function of its inputs every
+// cycle, so its registers and outputs (including the valid signals of any
+// streaming outputs without a ready signal) settle to constants, and freezing
+// its clock is safe until an input changes; but its stage-idle terms would be
+// constantly 0. Its observable activity is fully covered by the block's I/O
+// handshake terms and the `idle` outputs of the blocks it instantiates.
+//
+// Known limitation: a non-blocking streaming receive does not affect
+// `active_inputs_valid`, so data it receives that is still in flight through
+// such a pipeline is not reflected in `idle`.
+//
+// Scope limit (not part of the argument above): this only applies to blocks
+// that instantiate other blocks, which keeps `idle` unchanged for blocks
+// without instantiations.
+absl::StatusOr<bool> IsFreeRunningStatelessPipeline(ScheduledBlock* block) {
+  if (!absl::c_any_of(block->GetInstantiations(), [](Instantiation* inst) {
+        return inst->kind() == InstantiationKind::kBlock;
+      })) {
+    return false;
+  }
+  XLS_ASSIGN_OR_RETURN(bool holds_state, HoldsState(block));
+  if (holds_state) {
+    return false;
+  }
+  for (const Stage& stage : block->stages()) {
+    if (!IsLiteralUnsignedOne(stage.active_inputs_valid()) ||
+        !IsLiteralUnsignedOne(stage.active_outputs_ready())) {
+      return false;
+    }
+    for (Node* node : stage) {
+      if (node->Is<Assert>() || node->Is<Trace>() || node->Is<Cover>()) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+// Returns a signal that is 1 iff every stage of `scheduled_block`'s pipeline is
+// effectively idle, or std::nullopt if the pipeline contributes no idle terms
+// (see `IsFreeRunningStatelessPipeline`).
+absl::StatusOr<std::optional<Node*>> PipelineIdleSignal(
+    ScheduledBlock* scheduled_block) {
+  XLS_ASSIGN_OR_RETURN(bool free_running_stateless,
+                       IsFreeRunningStatelessPipeline(scheduled_block));
+  if (free_running_stateless) {
+    return std::nullopt;
+  }
+
+  std::vector<Node*> stage_idle_signals;
+  stage_idle_signals.reserve(scheduled_block->stages().size());
+
+  // The block is idle if *every* stage is effectively idle.
+  // A stage is idle if it is:
+  //   1. Empty (nothing coming down the pipeline),
+  //   2. Blocked on active inputs, or
+  //   3. All active outputs have resolved, but we're stalled due to internal
+  //      backpressure (the next stage isn't ready).
+  for (int64_t i = 0; i < scheduled_block->stages().size(); ++i) {
+    const Stage& stage = scheduled_block->stages()[i];
+    XLS_RET_CHECK(stage.IsControlled());
+
+    // NOTE: The stage is idle iff `empty || blocked || stalled`.
+    //       That's equivalent to `NAND(!empty, !blocked, !stalled)`.
+    //       Since `!empty` and `!blocked` correspond to existing flow-control
+    //       signals, this requires fewer operation nodes.
+
+    // The stage is not empty (pipeline inputs are present) iff `inputs_valid`
+    // is 1.
+    Node* stage_not_empty = stage.inputs_valid();
+
+    // The stage is not blocked on active inputs (all active inputs are
+    // present or disabled) iff `active_inputs_valid` is 1.
+    Node* stage_not_blocked_on_active_inputs = stage.active_inputs_valid();
+
+    // The stage is stalled due to internal backpressure iff `outputs_valid`
+    // is 1 and `outputs_ready` is 0.
+    // NOTE: `!stalled` is `!(outputs_valid && !outputs_ready)`. That's
+    //       equivalent to `(!outputs_valid || outputs_ready)`, which requires
+    //       fewer operations.
+    XLS_ASSIGN_OR_RETURN(Node * outputs_not_finished,
+                         scheduled_block->MakeNode<UnOp>(
+                             SourceInfo(), stage.outputs_valid(), Op::kNot));
+    XLS_ASSIGN_OR_RETURN(
+        Node * stage_not_stalled,
+        scheduled_block->MakeNode<NaryOp>(
+            SourceInfo(),
+            absl::MakeConstSpan({outputs_not_finished, stage.outputs_ready()}),
+            Op::kOr));
+
+    XLS_ASSIGN_OR_RETURN(
+        Node * stage_idle,
+        scheduled_block->MakeNodeWithName<NaryOp>(
+            SourceInfo(),
+            absl::MakeConstSpan({stage_not_empty,
+                                 stage_not_blocked_on_active_inputs,
+                                 stage_not_stalled}),
+            Op::kNand, absl::StrFormat("stage_%d_idle", i)));
+    stage_idle_signals.push_back(stage_idle);
+  }
+
+  XLS_ASSIGN_OR_RETURN(Node * pipeline_idle,
+                       NaryAndIfNeeded(scheduled_block, stage_idle_signals,
+                                       /*name=*/"pipeline_idle"));
+  return pipeline_idle;
+}
+
+// Connects the `idle` output of every block instantiated by `block` (where
+// present) and returns the resulting `InstantiationOutput` nodes.
+absl::StatusOr<std::vector<Node*>> ConnectInstantiatedIdleOutputs(
+    Block* block) {
+  std::vector<Node*> idle_outputs;
+  for (Instantiation* instantiation : block->GetInstantiations()) {
+    if (instantiation->kind() != InstantiationKind::kBlock) {
+      continue;
+    }
+    XLS_ASSIGN_OR_RETURN(BlockInstantiation * block_instantiation,
+                         instantiation->AsBlockInstantiation());
+    if (!block_instantiation->instantiated_block()->HasOutputPort("idle")) {
+      continue;
+    }
+    XLS_ASSIGN_OR_RETURN(Node * idle_output,
+                         block->MakeNode<InstantiationOutput>(
+                             SourceInfo(), instantiation, "idle"));
+    idle_outputs.push_back(idle_output);
+  }
+  return idle_outputs;
+}
+
+}  // namespace
 
 absl::StatusOr<bool> IdleInsertionPass::RunInternal(
     Package* package, const BlockConversionPassOptions& options,
@@ -54,13 +228,29 @@ absl::StatusOr<bool> IdleInsertionPass::RunInternal(
   }
 
   bool changed = false;
-  for (std::unique_ptr<Block>& block : package->blocks()) {
-    if (!block->IsScheduled()) {
+  // Visit instantiated blocks before the blocks that instantiate them, so that
+  // each block's `idle` output exists before its instantiating block uses it.
+  for (FunctionBase* function_base : FunctionsInPostOrder(package)) {
+    if (!function_base->IsBlock() ||
+        !function_base->AsBlockOrDie()->IsScheduled()) {
       continue;
     }
     ScheduledBlock* scheduled_block =
-        absl::down_cast<ScheduledBlock*>(block.get());
+        absl::down_cast<ScheduledBlock*>(function_base->AsBlockOrDie());
+
+    // A block is only idle if every block it instantiates is idle.
+    XLS_ASSIGN_OR_RETURN(std::vector<Node*> instantiated_idle_signals,
+                         ConnectInstantiatedIdleOutputs(scheduled_block));
     if (scheduled_block->stages().empty()) {
+      if (!instantiated_idle_signals.empty()) {
+        XLS_ASSIGN_OR_RETURN(
+            Node * idle_signal,
+            NaryAndIfNeeded(scheduled_block, instantiated_idle_signals,
+                            /*name=*/"instantiations_idle"));
+        XLS_RETURN_IF_ERROR(
+            scheduled_block->AddOutputPort("idle", idle_signal).status());
+        changed = true;
+      }
       continue;
     }
 
@@ -78,68 +268,17 @@ absl::StatusOr<bool> IdleInsertionPass::RunInternal(
       continue;
     }
 
-    std::vector<Node*> stage_idle_signals;
-    stage_idle_signals.reserve(scheduled_block->stages().size());
-
-    // The block is idle if *every* stage is effectively idle.
-    // A stage is idle if it is:
-    //   1. Empty (nothing coming down the pipeline),
-    //   2. Blocked on active inputs, or
-    //   3. All active outputs have resolved, but we're stalled due to internal
-    //      backpressure (the next stage isn't ready).
-    for (int64_t i = 0; i < scheduled_block->stages().size(); ++i) {
-      const Stage& stage = scheduled_block->stages()[i];
-      XLS_RET_CHECK(stage.IsControlled());
-
-      // NOTE: The stage is idle iff `empty || blocked || stalled`.
-      //       That's equivalent to `NAND(!empty, !blocked, !stalled)`.
-      //       Since `!empty` and `!blocked` correspond to existing flow-control
-      //       signals, this requires fewer operation nodes.
-
-      // The stage is not empty (pipeline inputs are present) iff `inputs_valid`
-      // is 1.
-      Node* stage_not_empty = stage.inputs_valid();
-
-      // The stage is not blocked on active inputs (all active inputs are
-      // present or disabled) iff `active_inputs_valid` is 1.
-      Node* stage_not_blocked_on_active_inputs = stage.active_inputs_valid();
-
-      // The stage is stalled due to internal backpressure iff `outputs_valid`
-      // is 1 and `outputs_ready` is 0.
-      // NOTE: `!stalled` is `!(outputs_valid && !outputs_ready)`. That's
-      //       equivalent to `(!outputs_valid || outputs_ready)`, which requires
-      //       fewer operations.
-      XLS_ASSIGN_OR_RETURN(Node * outputs_not_finished,
-                           scheduled_block->MakeNode<UnOp>(
-                               SourceInfo(), stage.outputs_valid(), Op::kNot));
-      XLS_ASSIGN_OR_RETURN(Node * stage_not_stalled,
-                           scheduled_block->MakeNode<NaryOp>(
-                               SourceInfo(),
-                               absl::MakeConstSpan({outputs_not_finished,
-                                                    stage.outputs_ready()}),
-                               Op::kOr));
-
-      XLS_ASSIGN_OR_RETURN(
-          Node * stage_idle,
-          scheduled_block->MakeNodeWithName<NaryOp>(
-              SourceInfo(),
-              absl::MakeConstSpan({stage_not_empty,
-                                   stage_not_blocked_on_active_inputs,
-                                   stage_not_stalled}),
-              Op::kNand, absl::StrFormat("stage_%d_idle", i)));
-      stage_idle_signals.push_back(stage_idle);
+    std::vector<Node*> idle_signals;
+    XLS_ASSIGN_OR_RETURN(std::optional<Node*> pipeline_idle,
+                         PipelineIdleSignal(scheduled_block));
+    if (pipeline_idle.has_value()) {
+      idle_signals.push_back(*pipeline_idle);
     }
-
-    XLS_ASSIGN_OR_RETURN(Node * pipeline_idle,
-                         NaryAndIfNeeded(scheduled_block, stage_idle_signals,
-                                         /*name=*/"pipeline_idle"));
 
     // Except... we also need to check if any I/O flops are active. The good
     // news is that they're only active in isolation when they are completing an
     // external-facing ready/valid handshake... *unless* we're flopping
     // function inputs, which gets a bit trickier.
-    std::vector<Node*> idle_signals;
-    idle_signals.push_back(pipeline_idle);
     if (is_function) {
       // If we have no valid control, we shouldn't be here; we should have
       // returned earlier with an always-false idle signal.
@@ -192,7 +331,7 @@ absl::StatusOr<bool> IdleInsertionPass::RunInternal(
                                 ->MakeNodeWithName<RegisterWrite>(
                                     output_valid->loc(), output_valid,
                                     /*load_enable=*/std::nullopt,
-                                    /*reset=*/block->GetResetPort(),
+                                    /*reset=*/scheduled_block->GetResetPort(),
                                     output_valid_flop,
                                     absl::StrCat(flop_name, "_write"))
                                 .status());
@@ -257,6 +396,8 @@ absl::StatusOr<bool> IdleInsertionPass::RunInternal(
       }
     }
 
+    idle_signals.insert(idle_signals.end(), instantiated_idle_signals.begin(),
+                        instantiated_idle_signals.end());
     XLS_ASSIGN_OR_RETURN(Node * idle_signal,
                          NaryAndIfNeeded(scheduled_block, idle_signals,
                                          /*name=*/"pipeline_and_io_idle"));

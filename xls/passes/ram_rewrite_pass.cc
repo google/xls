@@ -18,10 +18,12 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "absl/container/btree_map.h"
@@ -38,6 +40,7 @@
 #include "xls/ir/bits.h"
 #include "xls/ir/channel.h"
 #include "xls/ir/channel_ops.h"
+#include "xls/ir/name_uniquer.h"
 #include "xls/ir/node.h"
 #include "xls/ir/nodes.h"
 #include "xls/ir/proc.h"
@@ -760,8 +763,8 @@ absl::Status ReplaceReceive(Proc* proc, Receive* old_receive,
   return absl::OkStatus();
 }
 
-// Replace sends and receives on old channels with sends and receives on new
-// channels. This involves:
+// Replace sends and receives on old channels in `proc` with sends and receives
+// on new channels. This involves:
 // 1. Repacking the inputs to sends.
 // 2. Making a new send with the old send's predicate and token and the repacked
 // input on the new channel.
@@ -773,13 +776,72 @@ absl::Status ReplaceReceive(Proc* proc, Receive* old_receive,
 // 6. Replacing usages of the old receive with the new repacking.
 // 7. For both sends and receives, remove the old send/receive when their usages
 // have been replaced.
-absl::Status ReplaceChannelReferences(Package* p, OptimizationContext& context,
-                                      const RamMetadata& metadata,
-                                      const RamChannelMap& to_mapping) {
-  // Make a reverse mapping from channel -> logical name.
-  // Used for figuring out what kind of channel each send/recv is operating on.
+absl::Status ReplaceProcChannelReferences(
+    Proc* proc, OptimizationContext& context, const RamMetadata& metadata,
+    const absl::flat_hash_map<ChannelRef, RamLogicalChannel>&
+        reverse_from_mapping,
+    const RamChannelMap& to_mapping, std::optional<Proc*> proc_scope) {
+  XLS_ASSIGN_OR_RETURN(std::vector<Node*> topo_sort_nodes,
+                       context.TopoSort(proc));
+  for (Node* node : topo_sort_nodes) {
+    if (node->Is<Send>()) {
+      Send* send = node->As<Send>();
+      // If this send operates on a channel in our mapping, find the new
+      // channel and replace this send with a new send to the new channel.
+      XLS_ASSIGN_OR_RETURN(ChannelRef old_channel,
+                           GetChannelRef(send->package(), send->channel_name(),
+                                         ChannelDirection::kSend, proc_scope));
+      auto it = reverse_from_mapping.find(old_channel);
+      if (it == reverse_from_mapping.end()) {
+        continue;
+      }
+      RamLogicalChannel logical_channel = it->second;
+      XLS_ASSIGN_OR_RETURN(
+          RamLogicalChannel new_logical_channel,
+          MapChannel(metadata.rewrite.from_config.kind, logical_channel,
+                     metadata.rewrite.to_config.kind));
+      std::string_view new_channel_name =
+          ChannelRefName(to_mapping.at(new_logical_channel).channel_ref);
+      XLS_RETURN_IF_ERROR(ReplaceSend(
+          proc, send, logical_channel, metadata.rewrite.from_config,
+          metadata.rewrite.to_config, metadata.data_type, new_channel_name));
+    } else if (node->Is<Receive>()) {
+      Receive* receive = node->As<Receive>();
+      // If this receive operates on a channel in our mapping, find the new
+      // channel and replace this receive with a new receive to the new
+      // channel, rewriting the output to match the old channel.
+      XLS_ASSIGN_OR_RETURN(
+          ChannelRef old_channel,
+          GetChannelRef(receive->package(), receive->channel_name(),
+                        ChannelDirection::kReceive, proc_scope));
+      auto it = reverse_from_mapping.find(old_channel);
+      if (it == reverse_from_mapping.end()) {
+        continue;
+      }
+      RamLogicalChannel logical_channel = it->second;
+      XLS_ASSIGN_OR_RETURN(
+          RamLogicalChannel new_logical_channel,
+          MapChannel(metadata.rewrite.from_config.kind, logical_channel,
+                     metadata.rewrite.to_config.kind));
+      ChannelRef new_channel = to_mapping.at(new_logical_channel).channel_ref;
+      std::string_view new_channel_name = ChannelRefName(new_channel);
+      Type* new_channel_type = ChannelRefType(new_channel);
+      XLS_RETURN_IF_ERROR(ReplaceReceive(
+          proc, receive, logical_channel, metadata.rewrite.from_config,
+          metadata.rewrite.to_config, metadata.data_type, new_channel_name,
+          new_channel_type));
+    }
+  }
+  return absl::OkStatus();
+}
+
+absl::Status ReplaceGlobalChannelReferences(Package* p,
+                                            OptimizationContext& context,
+                                            const RamMetadata& metadata,
+                                            const RamChannelMap& to_mapping) {
+  XLS_RET_CHECK(!p->ChannelsAreProcScoped());
   absl::flat_hash_map<ChannelRef, RamLogicalChannel> reverse_from_mapping;
-  for (auto& [logical_channel, ram_channel] : metadata.channel_map) {
+  for (const auto& [logical_channel, ram_channel] : metadata.channel_map) {
     if (auto [it, inserted] = reverse_from_mapping.try_emplace(
             ram_channel.channel_ref, logical_channel);
         !inserted) {
@@ -789,99 +851,328 @@ absl::Status ReplaceChannelReferences(Package* p, OptimizationContext& context,
                           ChannelRefName(ram_channel.channel_ref)));
     }
   }
+  for (const std::unique_ptr<Proc>& proc : p->procs()) {
+    XLS_RETURN_IF_ERROR(ReplaceProcChannelReferences(
+        proc.get(), context, metadata, reverse_from_mapping, to_mapping,
+        /*proc_scope=*/std::nullopt));
+  }
+  return absl::OkStatus();
+}
 
-  auto handle_send = [&](Send* send,
-                         std::optional<Proc*> proc_scope) -> absl::Status {
-    // If this send operates on a channel in our mapping, find the new
-    // channel and replace this send with a new send to the new channel.
-    XLS_ASSIGN_OR_RETURN(ChannelRef old_channel,
-                         GetChannelRef(send->package(), send->channel_name(),
-                                       ChannelDirection::kSend, proc_scope));
-    auto it = reverse_from_mapping.find(old_channel);
-    if (it == reverse_from_mapping.end()) {
-      return absl::OkStatus();
-    }
-    RamLogicalChannel logical_channel = it->second;
-    XLS_ASSIGN_OR_RETURN(
-        RamLogicalChannel new_logical_channel,
-        MapChannel(metadata.rewrite.from_config.kind, logical_channel,
-                   metadata.rewrite.to_config.kind));
-    std::string_view new_channel_name =
-        ChannelRefName(to_mapping.at(new_logical_channel).channel_ref);
-    return ReplaceSend(send->function_base()->AsProcOrDie(), send,
-                       logical_channel, metadata.rewrite.from_config,
-                       metadata.rewrite.to_config, metadata.data_type,
-                       new_channel_name);
-  };
-
-  auto handle_receive = [&](Receive* receive,
-                            std::optional<Proc*> proc_scope) -> absl::Status {
-    // If this receive operates on a channel in our mapping, find the new
-    // channel and replace this receive with a new receive to the new
-    // channel, rewriting the output to match the old channel.
-    XLS_ASSIGN_OR_RETURN(
-        ChannelRef old_channel,
-        GetChannelRef(receive->package(), receive->channel_name(),
-                      ChannelDirection::kReceive, proc_scope));
-    auto it = reverse_from_mapping.find(old_channel);
-    if (it == reverse_from_mapping.end()) {
-      return absl::OkStatus();
-    }
-    RamLogicalChannel logical_channel = it->second;
-    XLS_ASSIGN_OR_RETURN(
-        RamLogicalChannel new_logical_channel,
-        MapChannel(metadata.rewrite.from_config.kind, logical_channel,
-                   metadata.rewrite.to_config.kind));
-    ChannelRef new_channel = to_mapping.at(new_logical_channel).channel_ref;
-    std::string_view new_channel_name = ChannelRefName(new_channel);
-    Type* new_channel_type = ChannelRefType(new_channel);
-    return ReplaceReceive(receive->function_base()->AsProcOrDie(), receive,
-                          logical_channel, metadata.rewrite.from_config,
-                          metadata.rewrite.to_config, metadata.data_type,
-                          new_channel_name, new_channel_type);
-  };
-
-  if (metadata.proc_scope.has_value()) {
-    XLS_RET_CHECK(p->ChannelsAreProcScoped());
-    XLS_ASSIGN_OR_RETURN(std::vector<Node*> topo_sort_nodes,
-                         context.TopoSort(metadata.proc_scope.value()));
-    for (Node* node : topo_sort_nodes) {
-      if (node->Is<Send>()) {
-        XLS_RETURN_IF_ERROR(
-            handle_send(node->As<Send>(), metadata.proc_scope.value()));
-      } else if (node->Is<Receive>()) {
-        XLS_RETURN_IF_ERROR(
-            handle_receive(node->As<Receive>(), metadata.proc_scope.value()));
-      }
-    }
-  } else {
-    XLS_RET_CHECK(!p->ChannelsAreProcScoped());
-    for (auto& proc : p->procs()) {
-      XLS_ASSIGN_OR_RETURN(std::vector<Node*> topo_sort_nodes,
-                           context.TopoSort(proc.get()));
-      for (Node* node : topo_sort_nodes) {
-        if (node->Is<Send>()) {
-          XLS_RETURN_IF_ERROR(
-              handle_send(node->As<Send>(), /*proc_scope=*/std::nullopt));
-        } else if (node->Is<Receive>()) {
-          XLS_RETURN_IF_ERROR(handle_receive(node->As<Receive>(),
-                                             /*proc_scope=*/std::nullopt));
-        }
-      }
+// Validates that all old ChannelInterfaces mapping to a single rewritten
+// channel share the same flop_kind.
+absl::Status ValidateMatchingFlopKinds(
+    absl::Span<ChannelInterface* const> old_interfaces) {
+  for (int64_t i = 1; i < old_interfaces.size(); ++i) {
+    if (old_interfaces[i]->flop_kind() != old_interfaces[0]->flop_kind()) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "RAM rewrite merges channels `%s` and `%s` with mismatched "
+          "flop_kind.",
+          old_interfaces[0]->name(), old_interfaces[i]->name()));
     }
   }
   return absl::OkStatus();
 }
 
-absl::Status RemoveRamChannel(Package* p, const RamChannel& ram_channel,
-                              std::optional<Proc*> proc_scope) {
-  if (proc_scope.has_value()) {
-    XLS_RET_CHECK(p->ChannelsAreProcScoped());
-    return proc_scope.value()->RemoveChannelInterface(
+// Describes the proc-scoped RAM channels to rewrite across `proc_scope` and
+// any child procs reachable via forwarded `ProcInstantiation` channel args.
+struct ProcScopedRamRewritePlan {
+  // Procs participating in this RAM rewrite in BFS order starting from
+  // `proc_scope` (no duplicates).
+  std::vector<Proc*> procs;
+
+  // For each proc in `procs`, maps each old RAM ChannelInterface* on that
+  // proc's interface to its old RamLogicalChannel.
+  absl::flat_hash_map<Proc*,
+                      absl::flat_hash_map<ChannelInterface*, RamLogicalChannel>>
+      old_interfaces_by_proc;
+
+  // For each affected child proc (all procs in `procs` except `proc_scope`),
+  // maps the child proc's interface index to the old RamLogicalChannel bound
+  // to that slot. Every instantiation of a child proc in the package must agree
+  // on this mapping so the child proc's interface can be rewritten
+  // consistently.
+  absl::flat_hash_map<Proc*, absl::btree_map<int64_t, RamLogicalChannel>>
+      child_interface_bindings;
+};
+
+absl::StatusOr<ProcScopedRamRewritePlan> BuildProcScopedRamRewritePlan(
+    Package* p, const RamMetadata& metadata) {
+  XLS_RET_CHECK(metadata.proc_scope.has_value());
+  Proc* root_proc = metadata.proc_scope.value();
+
+  ProcScopedRamRewritePlan plan;
+  plan.procs.push_back(root_proc);
+  absl::flat_hash_map<ChannelInterface*, RamLogicalChannel>& root_old_ifs =
+      plan.old_interfaces_by_proc[root_proc];
+  for (const auto& [logical_channel, ram_channel] : metadata.channel_map) {
+    ChannelInterface* iface =
+        std::get<ChannelInterface*>(ram_channel.channel_ref);
+    if (!root_proc->IsOnProcInterface(iface)) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "RAM channel `%s` is not on the interface of proc `%s`.",
+          iface->name(), root_proc->name()));
+    }
+    if (auto [_, inserted] = root_old_ifs.try_emplace(iface, logical_channel);
+        !inserted) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("Channel mapping must be one-to-one, got multiple "
+                          "names for channel %s.",
+                          iface->name()));
+    }
+  }
+
+  auto compute_binding = [&](Proc* parent, const ProcInstantiation* inst)
+      -> absl::btree_map<int64_t, RamLogicalChannel> {
+    absl::btree_map<int64_t, RamLogicalChannel> binding;
+    auto parent_it = plan.old_interfaces_by_proc.find(parent);
+    if (parent_it == plan.old_interfaces_by_proc.end()) {
+      return binding;
+    }
+    const absl::flat_hash_map<ChannelInterface*, RamLogicalChannel>&
+        parent_old_ifs = parent_it->second;
+    absl::Span<ChannelInterface* const> args = inst->channel_args();
+    for (int64_t i = 0; i < args.size(); ++i) {
+      if (auto it = parent_old_ifs.find(args[i]); it != parent_old_ifs.end()) {
+        binding[i] = it->second;
+      }
+    }
+    return binding;
+  };
+
+  for (size_t idx = 0; idx < plan.procs.size(); ++idx) {
+    Proc* parent = plan.procs[idx];
+    for (const std::unique_ptr<ProcInstantiation>& inst :
+         parent->proc_instantiations()) {
+      Proc* child = inst->proc();
+      absl::btree_map<int64_t, RamLogicalChannel> binding =
+          compute_binding(parent, inst.get());
+      if (binding.empty()) {
+        continue;
+      }
+      if (child == root_proc) {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "Circular proc instantiation detected involving `%s`.",
+            root_proc->name()));
+      }
+      auto [it, inserted] =
+          plan.child_interface_bindings.try_emplace(child, binding);
+      if (!inserted) {
+        if (it->second != binding) {
+          return absl::UnimplementedError(absl::StrFormat(
+              "Cannot rewrite RAM channels forwarded to proc `%s` because "
+              "instantiation `%s` in proc `%s` binds different RAM channels "
+              "than another instantiation of `%s`.",
+              child->name(), inst->name(), parent->name(), child->name()));
+        }
+        continue;
+      }
+      XLS_RET_CHECK_EQ(inst->channel_args().size(), child->interface().size());
+      absl::flat_hash_map<ChannelInterface*, RamLogicalChannel>& child_old_ifs =
+          plan.old_interfaces_by_proc[child];
+      for (const auto& [iface_idx, logical_channel] : binding) {
+        child_old_ifs[child->interface()[iface_idx]] = logical_channel;
+      }
+      plan.procs.push_back(child);
+    }
+  }
+
+  // Verify that every instantiation of any affected child proc across the
+  // entire package binds the exact same interface slots to this RAM's logical
+  // channels (including instantiations passing no channels from this RAM, which
+  // would otherwise become mismatched after rewriting the child's interface).
+  for (const std::unique_ptr<Proc>& proc : p->procs()) {
+    for (const std::unique_ptr<ProcInstantiation>& inst :
+         proc->proc_instantiations()) {
+      auto it = plan.child_interface_bindings.find(inst->proc());
+      if (it == plan.child_interface_bindings.end()) {
+        continue;
+      }
+      absl::btree_map<int64_t, RamLogicalChannel> binding =
+          compute_binding(proc.get(), inst.get());
+      if (binding != it->second) {
+        return absl::UnimplementedError(absl::StrFormat(
+            "Cannot rewrite RAM channels forwarded to proc `%s` because "
+            "instantiation `%s` in proc `%s` binds different channels than "
+            "another instantiation of `%s`.",
+            inst->proc()->name(), inst->name(), proc->name(),
+            inst->proc()->name()));
+      }
+    }
+  }
+
+  return plan;
+}
+
+absl::Status RewriteProcScopedRam(Package* p, OptimizationContext& context,
+                                  const RamMetadata& metadata) {
+  XLS_RET_CHECK(p->ChannelsAreProcScoped());
+  XLS_RET_CHECK(metadata.proc_scope.has_value());
+  Proc* root_proc = metadata.proc_scope.value();
+
+  XLS_ASSIGN_OR_RETURN(ProcScopedRamRewritePlan plan,
+                       BuildProcScopedRamRewritePlan(p, metadata));
+
+  // Group old ChannelInterfaces by their target new RamLogicalChannel for each
+  // participating proc and validate flop_kind compatibility before mutating IR.
+  absl::flat_hash_map<
+      Proc*, absl::btree_map<RamLogicalChannel, std::vector<ChannelInterface*>>>
+      new_logical_to_old_ifs_by_proc;
+  for (const auto& [old_logical, ram_channel] : metadata.channel_map) {
+    XLS_ASSIGN_OR_RETURN(
+        RamLogicalChannel new_logical,
+        MapChannel(metadata.rewrite.from_config.kind, old_logical,
+                   metadata.rewrite.to_config.kind));
+    new_logical_to_old_ifs_by_proc[root_proc][new_logical].push_back(
         std::get<ChannelInterface*>(ram_channel.channel_ref));
   }
-  XLS_RET_CHECK(!p->ChannelsAreProcScoped());
-  return p->RemoveChannel(std::get<Channel*>(ram_channel.channel_ref));
+  for (size_t idx = 1; idx < plan.procs.size(); ++idx) {
+    Proc* child = plan.procs[idx];
+    for (const auto& [iface_idx, old_logical] :
+         plan.child_interface_bindings.at(child)) {
+      XLS_ASSIGN_OR_RETURN(
+          RamLogicalChannel new_logical,
+          MapChannel(metadata.rewrite.from_config.kind, old_logical,
+                     metadata.rewrite.to_config.kind));
+      new_logical_to_old_ifs_by_proc[child][new_logical].push_back(
+          child->interface()[iface_idx]);
+    }
+  }
+  for (Proc* proc : plan.procs) {
+    for (const auto& [_, old_ifs] : new_logical_to_old_ifs_by_proc[proc]) {
+      XLS_RETURN_IF_ERROR(ValidateMatchingFlopKinds(old_ifs));
+    }
+  }
+
+  // Create new RAM ChannelInterfaces on `root_proc`, then create matching
+  // ChannelInterfaces for the needed new logical channels on each affected
+  // child proc in deterministic RamLogicalChannel order.
+  absl::flat_hash_map<Proc*, RamChannelMap> new_channels_by_proc;
+  new_channels_by_proc.reserve(plan.procs.size());
+  XLS_ASSIGN_OR_RETURN(RamChannelMap root_new_channels,
+                       CreateChannelsForNewRam(p, metadata));
+  for (const auto& [new_logical, old_ifs] :
+       new_logical_to_old_ifs_by_proc[root_proc]) {
+    if (!old_ifs.empty()) {
+      std::get<ChannelInterface*>(root_new_channels.at(new_logical).channel_ref)
+          ->SetFlopKind(old_ifs.front()->flop_kind());
+    }
+  }
+  new_channels_by_proc.emplace(root_proc, std::move(root_new_channels));
+
+  for (size_t idx = 1; idx < plan.procs.size(); ++idx) {
+    Proc* child = plan.procs[idx];
+    NameUniquer uniquer(/*separator=*/"__");
+    for (Channel* channel : child->channels()) {
+      if (uniquer.IsNameAvailable(channel->name())) {
+        XLS_RETURN_IF_ERROR(uniquer.ReserveIdentifier(channel->name()));
+      }
+    }
+    for (const std::unique_ptr<ChannelInterface>& ci :
+         child->channel_interfaces()) {
+      if (uniquer.IsNameAvailable(ci->name())) {
+        XLS_RETURN_IF_ERROR(uniquer.ReserveIdentifier(ci->name()));
+      }
+    }
+
+    const RamChannelMap& root_channels = new_channels_by_proc.at(root_proc);
+    RamChannelMap child_new_channels;
+    for (const auto& [new_logical, old_ifs] :
+         new_logical_to_old_ifs_by_proc[child]) {
+      ChannelInterface* root_new_if = std::get<ChannelInterface*>(
+          root_channels.at(new_logical).channel_ref);
+      std::string child_chan_name =
+          uniquer.GetSanitizedUniqueName(root_new_if->name());
+      XLS_ASSIGN_OR_RETURN(
+          ChannelInterface * child_new_if,
+          child->AddInterfaceChannel(child_chan_name, root_new_if->direction(),
+                                     root_new_if->type(), root_new_if->kind(),
+                                     root_new_if->flow_control(),
+                                     root_new_if->strictness()));
+      if (!old_ifs.empty()) {
+        child_new_if->SetFlopKind(old_ifs.front()->flop_kind());
+      }
+      child_new_channels[new_logical] = RamChannel{
+          .logical_channel = new_logical,
+          .channel_ref = child_new_if,
+      };
+    }
+    new_channels_by_proc.emplace(child, std::move(child_new_channels));
+  }
+
+  // Rewrite Send/Receive nodes across `root_proc` and all affected child procs.
+  for (Proc* proc : plan.procs) {
+    absl::flat_hash_map<ChannelRef, RamLogicalChannel> reverse_from_mapping;
+    for (const auto& [old_if, old_logical] :
+         plan.old_interfaces_by_proc.at(proc)) {
+      reverse_from_mapping.emplace(ChannelRef(old_if), old_logical);
+    }
+    XLS_RETURN_IF_ERROR(ReplaceProcChannelReferences(
+        proc, context, metadata, reverse_from_mapping,
+        new_channels_by_proc.at(proc), proc));
+  }
+
+  // Update ProcInstantiation channel_args so non-RAM args stay in their
+  // original relative order and new RAM args are appended in the exact same
+  // RamLogicalChannel order in which the child proc's new interfaces were
+  // added.
+  for (Proc* parent : plan.procs) {
+    bool has_affected_instantiation = false;
+    for (const std::unique_ptr<ProcInstantiation>& inst :
+         parent->proc_instantiations()) {
+      if (plan.child_interface_bindings.contains(inst->proc())) {
+        has_affected_instantiation = true;
+        break;
+      }
+    }
+    if (!has_affected_instantiation) {
+      continue;
+    }
+
+    const absl::flat_hash_map<ChannelInterface*, RamLogicalChannel>&
+        parent_old_ifs = plan.old_interfaces_by_proc.at(parent);
+    const RamChannelMap& parent_new_channels = new_channels_by_proc.at(parent);
+
+    XLS_ASSIGN_OR_RETURN(
+        std::vector<std::unique_ptr<ProcInstantiation>> old_instantiations,
+        parent->RemoveAllProcInstantiations());
+    for (const std::unique_ptr<ProcInstantiation>& inst : old_instantiations) {
+      if (!plan.child_interface_bindings.contains(inst->proc())) {
+        XLS_RETURN_IF_ERROR(parent
+                                ->AddProcInstantiation(inst->name(),
+                                                       inst->channel_args(),
+                                                       inst->proc())
+                                .status());
+        continue;
+      }
+      const RamChannelMap& child_new_channels =
+          new_channels_by_proc.at(inst->proc());
+      std::vector<ChannelInterface*> new_args;
+      new_args.reserve(inst->channel_args().size() + child_new_channels.size());
+      for (ChannelInterface* arg : inst->channel_args()) {
+        if (!parent_old_ifs.contains(arg)) {
+          new_args.push_back(arg);
+        }
+      }
+      for (const auto& [new_logical, _] : child_new_channels) {
+        new_args.push_back(std::get<ChannelInterface*>(
+            parent_new_channels.at(new_logical).channel_ref));
+      }
+      XLS_RETURN_IF_ERROR(
+          parent->AddProcInstantiation(inst->name(), new_args, inst->proc())
+              .status());
+    }
+  }
+
+  // Remove old RAM ChannelInterfaces from all participating procs now that all
+  // Send/Receive nodes and ProcInstantiation channel_args have been updated.
+  for (Proc* proc : plan.procs) {
+    for (const auto& [old_if, _] : plan.old_interfaces_by_proc.at(proc)) {
+      XLS_RETURN_IF_ERROR(proc->RemoveChannelInterface(old_if));
+    }
+  }
+
+  return absl::OkStatus();
 }
 
 }  // namespace
@@ -995,28 +1286,46 @@ absl::StatusOr<bool> RamRewritePass::RunInternal(
   // Channel objects.
   for (const RamRewrite& rewrite : options.ram_rewrites) {
     std::optional<Proc*> proc_scope;
-    if (rewrite.proc_name.has_value()) {
+    if (rewrite.proc_name.has_value() && !rewrite.proc_name->empty()) {
+      if (!p->ChannelsAreProcScoped()) {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "RAM rewrite specifies proc_name `%s`, but package `%s` does not "
+            "use proc-scoped channels.",
+            *rewrite.proc_name, p->name()));
+      }
       XLS_ASSIGN_OR_RETURN(proc_scope, p->GetProc(rewrite.proc_name.value()));
       if (p->HasTop() && p->GetTop().value() != proc_scope.value()) {
         return absl::UnimplementedError(absl::StrFormat(
             "Proc `%s` is the target of RAM rewrite but is not top",
             proc_scope.value()->name()));
       }
+    } else if (p->ChannelsAreProcScoped()) {
+      if (!p->HasTop() || !p->GetTop().value()->IsProc()) {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "RAM rewrite on proc-scoped package `%s` without `proc_name` "
+            "requires top to be a proc.",
+            p->name()));
+      }
+      proc_scope = p->GetTop().value()->AsProcOrDie();
     }
 
     XLS_ASSIGN_OR_RETURN(RamMetadata metadata,
                          GetRamMetadata(p, proc_scope, rewrite));
 
-    RamChannelMap new_logical_to_channels;
-    XLS_ASSIGN_OR_RETURN(new_logical_to_channels,
-                         CreateChannelsForNewRam(p, metadata));
-    XLS_RETURN_IF_ERROR(ReplaceChannelReferences(p, context, metadata,
-                                                 new_logical_to_channels));
+    if (proc_scope.has_value()) {
+      XLS_RETURN_IF_ERROR(RewriteProcScopedRam(p, context, metadata));
+    } else {
+      XLS_ASSIGN_OR_RETURN(RamChannelMap new_logical_to_channels,
+                           CreateChannelsForNewRam(p, metadata));
+      XLS_RETURN_IF_ERROR(ReplaceGlobalChannelReferences(
+          p, context, metadata, new_logical_to_channels));
 
-    // ReplaceChannelReferences() removes old sends and receives, but the old
-    // channels are still there.
-    for (auto& [_, ram_channel] : metadata.channel_map) {
-      XLS_RETURN_IF_ERROR(RemoveRamChannel(p, ram_channel, proc_scope));
+      // ReplaceGlobalChannelReferences() removes old sends and receives, but
+      // the old channels are still there.
+      for (auto& [_, ram_channel] : metadata.channel_map) {
+        XLS_RETURN_IF_ERROR(
+            p->RemoveChannel(std::get<Channel*>(ram_channel.channel_ref)));
+      }
     }
   }
   return !options.ram_rewrites.empty();

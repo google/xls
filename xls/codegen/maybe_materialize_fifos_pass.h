@@ -24,7 +24,8 @@ namespace xls::verilog {
 
 // Materialize FIFO instantiations into blocks where required by codegen
 // options. The performance characteristics/DV Support may not be ideal for all
-// use cases.
+// use cases. Delay line instantiations are always materialized, except that
+// zero-latency delay lines are replaced by plain wires.
 class MaybeMaterializeFifosPass : public CodegenPass {
  public:
   MaybeMaterializeFifosPass()
