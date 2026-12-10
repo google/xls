@@ -26,6 +26,7 @@
 #include "absl/status/statusor.h"
 #include "xls/codegen_v_1_5/block_conversion_pass.h"
 #include "xls/codegen_v_1_5/block_conversion_utils.h"
+#include "xls/codegen_v_1_5/io_flop_utils.h"
 #include "xls/common/status/ret_check.h"
 #include "xls/common/status/status_macros.h"
 #include "xls/ir/block.h"
@@ -48,12 +49,61 @@ absl::Status ReplaceSignal(Node* signal, Node* value) {
   return signal->ReplaceOperandNumber(InstantiationInput::kDataOperand, value);
 }
 
+// Returns an error if a channel interface of `proc` that must have a single
+// user is passed to more than one proc instantiation argument. Streaming
+// channel interfaces and send channel interfaces have exactly one driver per
+// signal; only a single-value receive channel interface may fan out to several
+// instantiations.
+absl::Status CheckChannelInterfaceFanOut(Proc* proc) {
+  absl::flat_hash_map<ChannelInterface*, int64_t> uses;
+  for (const std::unique_ptr<ProcInstantiation>& proc_instantiation :
+       proc->proc_instantiations()) {
+    for (ChannelInterface* interface : proc_instantiation->channel_args()) {
+      ++uses[interface];
+    }
+  }
+  for (const auto& [interface, count] : uses) {
+    if (interface->kind() == ChannelKind::kSingleValue &&
+        interface->direction() == ChannelDirection::kReceive) {
+      continue;
+    }
+    XLS_RET_CHECK_EQ(count, 1)
+        << "Channel interface `" << interface->name() << "` of proc `"
+        << proc->name()
+        << "` is passed to multiple proc instantiation arguments; only "
+           "single-value receive interfaces may be shared.";
+  }
+  return absl::OkStatus();
+}
+
+// Inserts the configured I/O flops (`ChannelPortMetadata::flop_kind`) on the
+// ports of `block` for interfaces of `proc` that are forwarded to proc
+// instantiations. Must run after all instantiations in `block` are connected,
+// so every internal-side user of a port (each instantiation and any local
+// logic) ends up behind the same flop.
+absl::Status AddIOFlopsForForwardedPorts(
+    ScheduledBlock* block, Proc* proc,
+    const BlockConversionPassOptions& options) {
+  for (ChannelInterface* interface : proc->interface()) {
+    if (!IsForwardedToProcInstantiation(proc, interface)) {
+      continue;
+    }
+    XLS_ASSIGN_OR_RETURN(ChannelPortMetadata metadata,
+                         block->GetChannelPortMetadata(interface->name(),
+                                                       interface->direction()));
+    XLS_RETURN_IF_ERROR(AddIOFlopsForChannelPorts(block, metadata, options));
+  }
+  return absl::OkStatus();
+}
+
 // Lowers the proc instantiations in `proc` to block instantiations in `block`,
 // using `proc_to_block` to determine the block corresponding to each
 // instantiation target proc. Does not remove anything from `proc`.
 absl::StatusOr<bool> LowerProcInstantiations(
     ScheduledBlock* block, Proc* proc,
-    const absl::flat_hash_map<Proc*, ScheduledBlock*>& proc_to_block) {
+    const absl::flat_hash_map<Proc*, ScheduledBlock*>& proc_to_block,
+    const BlockConversionPassOptions& options) {
+  XLS_RETURN_IF_ERROR(CheckChannelInterfaceFanOut(proc));
   bool changed = false;
   for (const std::unique_ptr<ProcInstantiation>& proc_instantiation :
        proc->proc_instantiations()) {
@@ -162,6 +212,7 @@ absl::StatusOr<bool> LowerProcInstantiations(
     changed = true;
   }
 
+  XLS_RETURN_IF_ERROR(AddIOFlopsForForwardedPorts(block, proc, options));
   return changed;
 }
 
@@ -179,8 +230,9 @@ absl::StatusOr<bool> ProcInstantiationLoweringPass::RunInternal(
   }
 
   for (const auto& [block, proc] : blocks) {
-    XLS_ASSIGN_OR_RETURN(bool proc_changed,
-                         LowerProcInstantiations(block, proc, proc_to_block));
+    XLS_ASSIGN_OR_RETURN(
+        bool proc_changed,
+        LowerProcInstantiations(block, proc, proc_to_block, options));
     changed |= proc_changed;
   }
 

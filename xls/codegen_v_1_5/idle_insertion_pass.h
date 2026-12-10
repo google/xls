@@ -41,8 +41,13 @@ namespace xls::codegen {
 // enabled, then the block is not idle if any I/O flops are actively resolving a
 // transaction (i.e., both `valid` and `ready` are high).
 //
+// A block that instantiates other blocks is also not idle unless every
+// instantiated block is idle, so their `idle` outputs are ANDed into its own.
+// An instantiated block without an `idle` output (one with neither stages nor
+// instantiations) is treated as always idle.
+//
 // WARNING: This pass must be run after I/O port lowering is finished for both
-//          function and proc I/O.
+//          function and proc I/O, including proc instantiation lowering.
 class IdleInsertionPass : public BlockConversionPass {
  public:
   static constexpr std::string_view kName = "idle_insertion";
