@@ -778,5 +778,52 @@ TEST(PartialOpsTest, EncodePropagatesDisjointIntervalBounds) {
                              Interval(UBits(20, 5), UBits(23, 5))}));
 }
 
+TEST(PartialOpsTest, OneHotSelectIgnoresImpossibleDeadCase) {
+  PartialInformation selector = PartialInformation::Precise(UBits(0b01, 2));
+  PartialInformation live_case = PartialInformation::Precise(UBits(5, 4));
+  PartialInformation dead_case = PartialInformation::Impossible(4);
+  PartialInformation result = OneHotSelect(selector, {live_case, dead_case},
+                                           /*selector_can_be_zero=*/false);
+  EXPECT_FALSE(result.IsImpossible());
+  EXPECT_EQ(result.GetPreciseValue(), UBits(5, 4));
+}
+
+TEST(PartialOpsTest, OneHotSelectImpossibleWhenSelectorAllZeroButNonZeroReq) {
+  PartialInformation selector = PartialInformation::Precise(UBits(0, 2));
+  PartialInformation c0 = PartialInformation::Precise(UBits(1, 4));
+  PartialInformation c1 = PartialInformation::Precise(UBits(2, 4));
+  PartialInformation result =
+      OneHotSelect(selector, {c0, c1}, /*selector_can_be_zero=*/false);
+  EXPECT_TRUE(result.IsImpossible());
+}
+
+TEST(PartialOpsTest, OneHotSelectImpossibleSelectorReturnsImpossible) {
+  PartialInformation selector = PartialInformation::Impossible(2);
+  PartialInformation c0 = PartialInformation::Precise(UBits(1, 4));
+  PartialInformation c1 = PartialInformation::Precise(UBits(2, 4));
+  PartialInformation result =
+      OneHotSelect(selector, {c0, c1}, /*selector_can_be_zero=*/true);
+  EXPECT_TRUE(result.IsImpossible());
+}
+
+TEST(PartialOpsTest, OneHotSelectUnknownSelectorBitSkipsImpossibleArm) {
+  // selector = 0bX1: arm 0 is live (known 1), arm 1 is kUnknown + Impossible.
+  PartialInformation selector(
+      TernaryVector{TernaryValue::kKnownOne, TernaryValue::kUnknown});
+  PartialInformation live_case = PartialInformation::Precise(UBits(5, 4));
+  PartialInformation dead_case = PartialInformation::Impossible(4);
+  PartialInformation result = OneHotSelect(selector, {live_case, dead_case},
+                                           /*selector_can_be_zero=*/false);
+  EXPECT_FALSE(result.IsImpossible());
+  EXPECT_EQ(result.GetPreciseValue(), UBits(5, 4));
+
+  // If the Impossible arm IS definitely selected (`kKnownOne`), result is
+  // Impossible even when `selector_can_be_zero` is true.
+  PartialInformation taken_dead = OneHotSelect(
+      PartialInformation::Precise(UBits(0b10, 2)), {live_case, dead_case},
+      /*selector_can_be_zero=*/true);
+  EXPECT_TRUE(taken_dead.IsImpossible());
+}
+
 }  // namespace
 }  // namespace xls::partial_ops

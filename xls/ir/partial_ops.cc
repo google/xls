@@ -377,20 +377,52 @@ PartialInformation OneHotSelect(const PartialInformation& selector,
                                 bool selector_can_be_zero) {
   CHECK(!cases.empty());
   const int64_t bit_count = cases.front().BitCount();
+  if (selector.IsImpossible()) {
+    return PartialInformation::Impossible(bit_count);
+  }
   PartialInformation result = PartialInformation::Precise(Bits(bit_count));
   if (!selector_can_be_zero) {
-    // If bit `i` is never low in any case, then it must be high in the result.
-    PartialInformation and_of_cases = cases.front();
-    for (const PartialInformation& case_info : cases.subspan(1)) {
-      and_of_cases.And(case_info);
+    // If bit `b` is never low in any reachable active case, then it must be
+    // high in the result. An arm with `selector_bit == kKnownZero` is never
+    // taken; an `Impossible` arm with `selector_bit == kUnknown` is unreachable
+    // when active (`selector_bit == 1`), so only a `kKnownOne` impossible arm
+    // makes the whole operation impossible.
+    std::optional<PartialInformation> and_of_cases;
+    for (int64_t i = 0; i < cases.size(); ++i) {
+      TernaryValue selector_bit = selector.Ternary().has_value()
+                                      ? selector.Ternary()->at(i)
+                                      : TernaryValue::kUnknown;
+      if (selector_bit == TernaryValue::kKnownZero) {
+        continue;
+      }
+      if (cases[i].IsImpossible()) {
+        if (selector_bit == TernaryValue::kKnownOne) {
+          return PartialInformation::Impossible(bit_count);
+        }
+        continue;
+      }
+      if (!and_of_cases.has_value()) {
+        and_of_cases = cases[i];
+      } else {
+        and_of_cases->And(cases[i]);
+      }
     }
-    result = and_of_cases;
+    if (!and_of_cases.has_value()) {
+      return PartialInformation::Impossible(bit_count);
+    }
+    result = *std::move(and_of_cases);
   }
   for (int64_t i = 0; i < cases.size(); ++i) {
     TernaryValue selector_bit = selector.Ternary().has_value()
                                     ? selector.Ternary()->at(i)
                                     : TernaryValue::kUnknown;
     if (selector_bit == TernaryValue::kKnownZero) {
+      continue;
+    }
+    if (cases[i].IsImpossible()) {
+      if (selector_bit == TernaryValue::kKnownOne) {
+        return PartialInformation::Impossible(bit_count);
+      }
       continue;
     }
     result.Or(partial_ops::Gate(PartialInformation(TernarySpan{selector_bit}),
