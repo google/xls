@@ -39,7 +39,9 @@
 #include "xls/ir/nodes.h"
 #include "xls/ir/op.h"
 #include "xls/ir/ternary.h"
+#include "xls/ir/type.h"
 #include "xls/ir/value.h"
+#include "xls/ir/value_utils.h"
 #include "xls/passes/cached_state_element_query_engine.h"
 #include "xls/passes/optimization_pass.h"
 #include "xls/passes/partial_info_query_engine.h"
@@ -433,13 +435,14 @@ absl::StatusOr<bool> StrengthReduceNode(Node* node,
     Gate* gate = node->As<Gate>();
     if (query_engine.IsAllOnes(gate->condition())) {
       XLS_RETURN_IF_ERROR(gate->ReplaceUsesWith(gate->data()));
-    } else {
-      XLS_RETURN_IF_ERROR(
-          gate->ReplaceUsesWithNew<Literal>(
-                  Value(UBits(0, gate->GetType()->GetFlatBitCount())))
-              .status());
+      return true;
     }
-    return true;
+    if (!TypeHasToken(gate->GetType())) {
+      XLS_RETURN_IF_ERROR(
+          gate->ReplaceUsesWithNew<Literal>(ZeroOfType(gate->GetType()))
+              .status());
+      return true;
+    }
   }
 
   // If the gate results in a known zero regardless of the condition value we
@@ -447,8 +450,7 @@ absl::StatusOr<bool> StrengthReduceNode(Node* node,
   if (node->Is<Gate>() && query_engine.IsAllZeros(node->As<Gate>()->data())) {
     Gate* gate = node->As<Gate>();
     XLS_RETURN_IF_ERROR(
-        gate->ReplaceUsesWithNew<Literal>(
-                Value(UBits(0, gate->GetType()->GetFlatBitCount())))
+        gate->ReplaceUsesWithNew<Literal>(ZeroOfType(gate->GetType()))
             .status());
     return true;
   }

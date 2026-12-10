@@ -33,6 +33,9 @@
 #include "xls/ir/nodes.h"
 #include "xls/ir/op.h"
 #include "xls/ir/package.h"
+#include "xls/ir/type.h"
+#include "xls/ir/value.h"
+#include "xls/ir/value_utils.h"
 #include "xls/passes/dce_pass.h"
 #include "xls/passes/optimization_pass.h"
 #include "xls/passes/pass_base.h"
@@ -442,6 +445,94 @@ TEST_F(StrengthReductionPassTest, GateKnownDataZero) {
 
   EXPECT_THAT(Run(f), IsOkAndHolds(true));
   EXPECT_THAT(f->return_value(), m::Literal(UBits(0, 8)));
+}
+
+TEST_F(StrengthReductionPassTest, GateKnownZeroTuple) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  Type* tuple_type = p->GetTupleType({p->GetBitsType(4), p->GetBitsType(8)});
+  BValue data = fb.Param("data", tuple_type);
+  fb.Gate(fb.Literal(UBits(0, 1)), data);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  ScopedVerifyEquivalence sve(f);
+
+  ASSERT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(), m::Literal(ZeroOfType(tuple_type)));
+}
+
+TEST_F(StrengthReductionPassTest, GateKnownZeroArray) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  Type* array_type = p->GetArrayType(2, p->GetBitsType(8));
+  BValue data = fb.Param("data", array_type);
+  fb.Gate(fb.Literal(UBits(0, 1)), data);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  ScopedVerifyEquivalence sve(f);
+
+  ASSERT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(), m::Literal(ZeroOfType(array_type)));
+}
+
+TEST_F(StrengthReductionPassTest, GateKnownZeroEmptyTuple) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  Type* empty_tuple_type = p->GetTupleType({});
+  BValue data = fb.Param("data", empty_tuple_type);
+  fb.Gate(fb.Literal(UBits(0, 1)), data);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  ScopedVerifyEquivalence sve(f);
+
+  ASSERT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(), m::Literal(Value::Tuple({})));
+}
+
+TEST_F(StrengthReductionPassTest, GateKnownDataZeroTuple) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  Type* tuple_type = p->GetTupleType({p->GetBitsType(4), p->GetBitsType(8)});
+  BValue cond = fb.Param("cond", p->GetBitsType(1));
+  fb.Gate(cond, fb.Literal(ZeroOfType(tuple_type)));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  ScopedVerifyEquivalence sve(f);
+
+  ASSERT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(), m::Literal(ZeroOfType(tuple_type)));
+}
+
+TEST_F(StrengthReductionPassTest, GateKnownDataZeroArray) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  Type* array_type = p->GetArrayType(2, p->GetBitsType(8));
+  BValue cond = fb.Param("cond", p->GetBitsType(1));
+  fb.Gate(cond, fb.Literal(ZeroOfType(array_type)));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  ScopedVerifyEquivalence sve(f);
+
+  ASSERT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(), m::Literal(ZeroOfType(array_type)));
+}
+
+TEST_F(StrengthReductionPassTest, GateKnownDataZeroEmptyTuple) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue cond = fb.Param("cond", p->GetBitsType(1));
+  fb.Gate(cond, fb.Literal(Value::Tuple({})));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  ScopedVerifyEquivalence sve(f);
+
+  ASSERT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(), m::Literal(Value::Tuple({})));
+}
+
+TEST_F(StrengthReductionPassTest, GateKnownZeroTokenNotReplaced) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue tok = fb.Param("tok", p->GetTokenType());
+  fb.Gate(fb.Literal(UBits(0, 1)), tok);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  ASSERT_THAT(Run(f), IsOkAndHolds(false));
+  EXPECT_THAT(f->return_value(), m::Gate(m::Literal(0), m::Param("tok")));
 }
 
 TEST_F(StrengthReductionPassSemanticsTest, ArithToSelect) {
