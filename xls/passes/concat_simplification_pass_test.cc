@@ -361,6 +361,20 @@ TEST_F(ConcatSimplificationPassTest, XorOfConcatZeroBitInput) {
           m::Xor(m::Param("a_var4"), m::Param("b_var2"))));
 }
 
+TEST_F(ConcatSimplificationPassTest, NorOfZeroWidthConcats) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue nor = fb.Nor({fb.Concat({}), fb.Concat({})});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(nor));
+
+  PassResults results;
+  OptimizationContext context;
+  EXPECT_THAT(ConcatSimplificationPass().RunOnFunctionBase(
+                  f, OptimizationPassOptions(), &results, context),
+              IsOkAndHolds(false));
+  EXPECT_THAT(f->return_value(), m::Nor(m::Concat(), m::Concat()));
+}
+
 TEST_F(ConcatSimplificationPassTest, EqOfConcatDistributes) {
   auto p = CreatePackage();
   XLS_ASSERT_OK_AND_ASSIGN(Function * f, ParseFunction(R"(

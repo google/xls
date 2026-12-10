@@ -528,6 +528,11 @@ absl::StatusOr<bool> TryHoistBitWiseOperation(Node* node,
                                               const QueryEngine& query_engine) {
   XLS_RET_CHECK(OpIsBitWise(node->op()));
 
+  // Zero-width operations have nothing to hoist.
+  if (node->BitCountOrDie() == 0) {
+    return false;
+  }
+
   {
     XLS_ASSIGN_OR_RETURN(bool changed,
                          TryHoistBitWiseWithConstant(node, query_engine));
