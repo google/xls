@@ -26,6 +26,7 @@
 
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/ascii.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
@@ -36,9 +37,11 @@
 #include "xls/dslx/bytecode/bytecode.h"
 #include "xls/dslx/bytecode/bytecode_emitter.h"
 #include "xls/dslx/bytecode/bytecode_interpreter.h"
+#include "xls/dslx/bytecode/bytecode_interpreter_options.h"
 #include "xls/dslx/domain_utils.h"
 #include "xls/dslx/frontend/ast.h"
 #include "xls/dslx/frontend/module.h"
+#include "xls/dslx/frontend/tabulate_utils.h"
 #include "xls/dslx/import_data.h"
 #include "xls/dslx/interp_value.h"
 #include "xls/dslx/parse_and_typecheck.h"
@@ -165,6 +168,13 @@ absl::StatusOr<std::vector<ColumnSpec>> BuildColumns(
   return columns;
 }
 
+absl::StatusOr<std::vector<std::string>> ParseTabulateHeaders(
+    std::string_view headers) {
+  // Non-empty `headers` is enforced during semantics analysis.
+  XLS_RET_CHECK(!absl::StripAsciiWhitespace(headers).empty());
+  return SplitPipeDelimitedRow(headers);
+}
+
 // Evaluates `fn` on each input row and appends the unpacked return value(s)
 // to the row in-place.
 absl::Status EvaluateAndAppendOutputs(
@@ -245,13 +255,53 @@ std::string FormatValue(const InterpValue& val, const Type& type) {
   return val.ToString(/*humanize=*/true, FormatPreference::kDefault);
 }
 
+std::string RenderMarkdownTableFromCells(
+    absl::Span<const std::string> headers,
+    absl::Span<const std::vector<std::string>> formatted_rows) {
+  size_t max_cols = headers.size();
+  for (const std::vector<std::string>& row : formatted_rows) {
+    max_cols = std::max(max_cols, row.size());
+  }
+  std::vector<size_t> widths(max_cols, kMinColumnWidth);
+  for (size_t c = 0; c < headers.size(); ++c) {
+    widths[c] = std::max(widths[c], headers[c].size());
+  }
+  for (const std::vector<std::string>& row : formatted_rows) {
+    for (size_t c = 0; c < row.size(); ++c) {
+      widths[c] = std::max(widths[c], row[c].size());
+    }
+  }
+
+  std::string out;
+  absl::StrAppend(&out, "|");
+  for (size_t c = 0; c < headers.size(); ++c) {
+    absl::StrAppendFormat(&out, " %-*s |", static_cast<int>(widths[c]),
+                          headers[c]);
+  }
+  absl::StrAppend(&out, "\n|");
+  for (size_t c = 0; c < headers.size(); ++c) {
+    absl::StrAppend(&out, " ", std::string(widths[c], '-'), " |");
+  }
+  absl::StrAppend(&out, "\n");
+  for (const std::vector<std::string>& row : formatted_rows) {
+    absl::StrAppend(&out, "|");
+    for (size_t c = 0; c < row.size(); ++c) {
+      absl::StrAppendFormat(&out, " %-*s |", static_cast<int>(widths[c]),
+                            row[c]);
+    }
+    absl::StrAppend(&out, "\n");
+  }
+  return out;
+}
+
 std::string RenderMarkdownTable(
     absl::Span<const ColumnSpec> columns,
     absl::Span<const std::vector<InterpValue>> rows) {
   const size_t total_cols = columns.size();
-  std::vector<size_t> widths(total_cols, 0);
-  for (size_t c = 0; c < total_cols; ++c) {
-    widths[c] = std::max(kMinColumnWidth, columns[c].name.size());
+  std::vector<std::string> headers;
+  headers.reserve(total_cols);
+  for (const ColumnSpec& col : columns) {
+    headers.push_back(col.name);
   }
 
   std::vector<std::vector<std::string>> formatted_rows;
@@ -260,33 +310,134 @@ std::string RenderMarkdownTable(
     std::vector<std::string> cells;
     cells.reserve(total_cols);
     for (size_t c = 0; c < total_cols; ++c) {
-      std::string text = FormatValue(row[c], *columns[c].type);
-      widths[c] = std::max(widths[c], text.size());
-      cells.push_back(std::move(text));
+      cells.push_back(FormatValue(row[c], *columns[c].type));
     }
     formatted_rows.push_back(std::move(cells));
   }
+  return RenderMarkdownTableFromCells(headers, formatted_rows);
+}
 
-  std::string out;
-  absl::StrAppend(&out, "|");
-  for (size_t c = 0; c < total_cols; ++c) {
-    absl::StrAppendFormat(&out, " %-*s |", static_cast<int>(widths[c]),
-                          columns[c].name);
+absl::StatusOr<Function*> ResolveAndValidateRowMdFn(
+    Module* module, TypeInfo* type_info, const Function& fn,
+    const FunctionType& fn_type, std::string_view row_md_fn_name) {
+  std::optional<Function*> row_md_fn_opt = module->GetFunction(row_md_fn_name);
+  if (!row_md_fn_opt.has_value()) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("tabulate attribute references unknown row_md_fn `%s`",
+                        row_md_fn_name));
   }
-  absl::StrAppend(&out, "\n|");
-  for (size_t c = 0; c < total_cols; ++c) {
-    absl::StrAppend(&out, " ", std::string(widths[c], '-'), " |");
+  Function* row_md_fn = *row_md_fn_opt;
+  if (row_md_fn->IsParametric()) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "tabulate row_md_fn `%s` cannot be parametric", row_md_fn_name));
   }
-  absl::StrAppend(&out, "\n");
-  for (const std::vector<std::string>& row : formatted_rows) {
-    absl::StrAppend(&out, "|");
-    for (size_t c = 0; c < total_cols; ++c) {
-      absl::StrAppendFormat(&out, " %-*s |", static_cast<int>(widths[c]),
-                            row[c]);
+  std::optional<Type*> row_md_fn_type_opt = type_info->GetItem(row_md_fn);
+  if (!row_md_fn_type_opt.has_value() || !(*row_md_fn_type_opt)->IsFunction()) {
+    return absl::InternalError(absl::StrFormat(
+        "Could not resolve FunctionType for row_md_fn `%s`", row_md_fn_name));
+  }
+  const FunctionType& row_md_fn_type = (*row_md_fn_type_opt)->AsFunction();
+
+  std::string expected_args_name = TabulateArgsStructName(fn.identifier());
+  std::optional<StructDef*> args_struct =
+      module->GetMember<StructDef>(expected_args_name);
+  if (row_md_fn_type.params().size() != 2) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "tabulate row_md_fn `%s` must take 2 parameters: `(%s, %s)`",
+        row_md_fn_name, expected_args_name, fn_type.return_type().ToString()));
+  }
+  const Type& first_param = *row_md_fn_type.params()[0];
+  if (!args_struct.has_value() || !first_param.IsStruct() ||
+      &first_param.AsStruct().nominal_type() != *args_struct) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "First parameter of tabulate row_md_fn `%s` must have type `%s`; got "
+        "`%s`",
+        row_md_fn_name, expected_args_name, first_param.ToString()));
+  }
+  const Type& second_param = *row_md_fn_type.params()[1];
+  if (second_param != fn_type.return_type()) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Second parameter of tabulate row_md_fn `%s` must match return type "
+        "`%s` of `%s`; got `%s`",
+        row_md_fn_name, fn_type.return_type().ToString(), fn.identifier(),
+        second_param.ToString()));
+  }
+  if (!row_md_fn_type.return_type().IsUnit()) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "tabulate row_md_fn `%s` must have unit return type `()`; got `%s`",
+        row_md_fn_name, row_md_fn_type.return_type().ToString()));
+  }
+  return row_md_fn;
+}
+
+absl::StatusOr<std::string> TabulateWithRowMdFn(
+    ImportData* import_data, const TypecheckedModule& tm, const Function& fn,
+    const FunctionType& fn_type, std::string_view row_md_fn_name) {
+  if (fn.params().empty()) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Function `%s` has no parameters; #[tabulate] requires at least one "
+        "parameter",
+        fn.identifier()));
+  }
+
+  XLS_ASSIGN_OR_RETURN(Function * row_md_fn,
+                       ResolveAndValidateRowMdFn(tm.module, tm.type_info, fn,
+                                                 fn_type, row_md_fn_name));
+
+  std::vector<std::string> header_names;
+  if (std::optional<std::string_view> headers = GetTabulateHeaders(fn);
+      headers.has_value()) {
+    XLS_ASSIGN_OR_RETURN(header_names, ParseTabulateHeaders(*headers));
+  } else {
+    XLS_ASSIGN_OR_RETURN(std::vector<ColumnSpec> columns,
+                         BuildColumns(fn, fn_type));
+    header_names.reserve(columns.size());
+    for (ColumnSpec& col : columns) {
+      header_names.push_back(std::move(col.name));
     }
-    absl::StrAppend(&out, "\n");
   }
-  return out;
+
+  XLS_ASSIGN_OR_RETURN(
+      std::vector<std::vector<InterpValue>> input_rows,
+      EnumerateFunctionDomains(import_data, tm.type_info, fn, fn_type,
+                               fn.tabulate_domains(), kMaxDomainPoints));
+
+  XLS_ASSIGN_OR_RETURN(std::unique_ptr<BytecodeFunction> fn_bf,
+                       BytecodeEmitter::Emit(import_data, tm.type_info, fn,
+                                             /*caller_bindings=*/std::nullopt));
+  XLS_ASSIGN_OR_RETURN(
+      std::unique_ptr<BytecodeFunction> row_md_bf,
+      BytecodeEmitter::Emit(import_data, tm.type_info, *row_md_fn,
+                            /*caller_bindings=*/std::nullopt));
+
+  std::vector<std::vector<std::string>> formatted_rows;
+  formatted_rows.reserve(input_rows.size());
+  for (size_t row_idx = 0; row_idx < input_rows.size(); ++row_idx) {
+    const std::vector<InterpValue>& input_row = input_rows[row_idx];
+    XLS_ASSIGN_OR_RETURN(
+        InterpValue result,
+        BytecodeInterpreter::Interpret(import_data, fn_bf.get(), input_row));
+
+    InterpValue args_struct_val = InterpValue::MakeTuple(input_row);
+    DslxInterpreterEvents events;
+    XLS_RETURN_IF_ERROR(BytecodeInterpreter::Interpret(
+                            import_data, row_md_bf.get(),
+                            std::vector<InterpValue>{std::move(args_struct_val),
+                                                     std::move(result)},
+                            /*channel_manager=*/std::nullopt,
+                            BytecodeInterpreterOptions(), &events)
+                            .status());
+
+    std::string emitted = absl::StrJoin(events.GetEmittedStrings(), "");
+    if (events.GetEmittedStrings().empty() || emitted.empty()) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "tabulate row_md_fn `%s` did not emit any markdown output for row %d",
+          row_md_fn->identifier(), row_idx));
+    }
+    formatted_rows.push_back(SplitPipeDelimitedRow(emitted));
+  }
+
+  return RenderMarkdownTableFromCells(header_names, formatted_rows);
 }
 
 }  // namespace
@@ -307,8 +458,23 @@ absl::StatusOr<std::string> TabulateFunction(ImportData* import_data,
   }
   const FunctionType& fn_type = (*fn_type_opt)->AsFunction();
 
+  if (std::optional<std::string_view> row_md_fn_name = GetTabulateRowMdFn(*fn);
+      row_md_fn_name.has_value()) {
+    return TabulateWithRowMdFn(import_data, tm, *fn, fn_type, *row_md_fn_name);
+  }
+
   XLS_ASSIGN_OR_RETURN(std::vector<ColumnSpec> columns,
                        BuildColumns(*fn, fn_type));
+  if (std::optional<std::string_view> headers = GetTabulateHeaders(*fn);
+      headers.has_value()) {
+    XLS_ASSIGN_OR_RETURN(std::vector<std::string> parsed_headers,
+                         ParseTabulateHeaders(*headers));
+    // Header count is validated against the column count during type checking.
+    XLS_RET_CHECK_EQ(parsed_headers.size(), columns.size());
+    for (size_t i = 0; i < columns.size(); ++i) {
+      columns[i].name = std::move(parsed_headers[i]);
+    }
+  }
   XLS_ASSIGN_OR_RETURN(
       std::vector<std::vector<InterpValue>> rows,
       EnumerateFunctionDomains(import_data, tm.type_info, *fn, fn_type,
