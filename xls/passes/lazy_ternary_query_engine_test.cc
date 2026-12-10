@@ -582,6 +582,43 @@ TEST_F(LazyTernaryQueryEngineTest, Sel) {
   }
 }
 
+TEST_F(LazyTernaryQueryEngineTest, SelEmptyCasesWideSelector) {
+  std::unique_ptr<VerifiedPackage> p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue default_val = MakeValueWithKnownBits("default_val", "0b01X0", &fb);
+  BValue sel_64 = fb.Select(fb.Param("sel_64", p->GetBitsType(64)),
+                            /*cases=*/absl::Span<const BValue>{},
+                            /*default_value=*/default_val);
+  BValue sel_wide =
+      fb.Select(fb.ZeroExtend(fb.Param("sel_low", p->GetBitsType(64)), 70),
+                /*cases=*/absl::Span<const BValue>{},
+                /*default_value=*/default_val);
+  BValue out = fb.Tuple({sel_64, sel_wide});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(out));
+  LazyTernaryQueryEngine tqe;
+  XLS_ASSERT_OK(tqe.Populate(f).status());
+  EXPECT_EQ(tqe.ToString(sel_64.node()), "0b01X0");
+  EXPECT_EQ(tqe.ToString(sel_wide.node()), "0b01X0");
+}
+
+TEST_F(LazyTernaryQueryEngineTest, SelEmptyCasesNarrowSelector) {
+  std::unique_ptr<VerifiedPackage> p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue default_val = MakeValueWithKnownBits("default_val", "0b01X0", &fb);
+  BValue sel_narrow = fb.Select(fb.Param("sel_narrow", p->GetBitsType(4)),
+                                /*cases=*/absl::Span<const BValue>{},
+                                /*default_value=*/default_val);
+  BValue sel_zero = fb.Select(fb.Param("sel_zero", p->GetBitsType(0)),
+                              /*cases=*/absl::Span<const BValue>{},
+                              /*default_value=*/default_val);
+  BValue out = fb.Tuple({sel_narrow, sel_zero});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(out));
+  LazyTernaryQueryEngine tqe;
+  XLS_ASSERT_OK(tqe.Populate(f).status());
+  EXPECT_EQ(tqe.ToString(sel_narrow.node()), "0b01X0");
+  EXPECT_EQ(tqe.ToString(sel_zero.node()), "0b01X0");
+}
+
 TEST_F(LazyTernaryQueryEngineTest, OneHotSel) {
   // bits
   {

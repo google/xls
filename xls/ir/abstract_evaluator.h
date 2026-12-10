@@ -838,6 +838,11 @@ class AbstractEvaluator {
       std::optional<const Span> default_value = std::nullopt) {
     // Turn the binary selector into a one-hot selector.
     auto cases = absl::MakeConstSpan(cases_vec);
+    if (cases.empty()) {
+      CHECK(default_value.has_value())
+          << "Selector has no default value and no cases";
+      return SpanToVec(*default_value);
+    }
     Vector one_hot_selector;
     int64_t max_cases = 0;
     for (int64_t i = 0; i < cases.size(); ++i) {

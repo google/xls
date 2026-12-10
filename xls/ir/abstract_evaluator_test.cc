@@ -1067,6 +1067,33 @@ TYPED_TEST(AbstractEvaluatorTest, Select) {
   test_it(UBits(3, 2), {0, 1, 2, 3, 4}, 9);
 }
 
+TYPED_TEST(AbstractEvaluatorTest, SelectEmptyCasesWideSelector) {
+  typename TestFixture::Evaluator eval;
+  const Bits default_bits = UBits(0x12345678, 32);
+  const std::vector<BoxedBool> default_val = ToBoxedVector(default_bits);
+  const std::vector<absl::Span<const BoxedBool>> empty_cases;
+
+  for (const Bits& selector :
+       {UBits(0, 64), Bits::AllOnes(64), UBits(0, 128)}) {
+    EXPECT_EQ(default_bits,
+              FromBoxedVector(eval.Select(ToBoxedVector(selector), empty_cases,
+                                          absl::MakeConstSpan(default_val))));
+  }
+}
+
+TYPED_TEST(AbstractEvaluatorTest, SelectEmptyCasesNarrowSelector) {
+  typename TestFixture::Evaluator eval;
+  const Bits default_bits = UBits(0x12345678, 32);
+  const std::vector<BoxedBool> default_val = ToBoxedVector(default_bits);
+  const std::vector<absl::Span<const BoxedBool>> empty_cases;
+
+  for (const Bits& selector : {UBits(0, 0), UBits(0, 1), UBits(5, 8)}) {
+    EXPECT_EQ(default_bits,
+              FromBoxedVector(eval.Select(ToBoxedVector(selector), empty_cases,
+                                          absl::MakeConstSpan(default_val))));
+  }
+}
+
 TYPED_TEST(AbstractEvaluatorTest, Shift) {
   typename TestFixture::Evaluator eval;
   auto test_eq = [&](int64_t expected, const Bits& input, const Bits& amount) {
