@@ -42,8 +42,8 @@
 #include "cppitertools/zip.hpp"
 #include "xls/codegen/codegen_options.h"
 #include "xls/codegen/conversion_utils.h"
-#include "xls/codegen/ram_configuration.h"
 #include "xls/codegen_v_1_5/block_conversion_pass.h"
+#include "xls/codegen_v_1_5/io_flop_utils.h"
 #include "xls/common/status/ret_check.h"
 #include "xls/common/status/status_macros.h"
 #include "xls/ir/bits.h"
@@ -281,13 +281,36 @@ FlopKind GetDefaultFlopKind(bool enabled,
   return ::xls::verilog::CodegenOptions::IOKindToFlopKind(kind);
 }
 
+// Returns true if `interface` is on the interface of the top-level proc, i.e.,
+// if it is lowered to boundary ports of the top block. Global
+// `--flop_inputs`/`--flop_outputs` defaults apply only to these ports, never to
+// proc-internal channels or to the interfaces of instantiated procs.
+bool IsTopExternalChannelInterface(ChannelInterface* interface,
+                                   ScheduledBlock* block) {
+  return block->package()->IsTop(block) && block->source() != nullptr &&
+         block->source()->IsProc() &&
+         block->source()->AsProcOrDie()->IsOnProcInterface(interface);
+}
+
 absl::StatusOr<FlopKind> GetFlopKind(
     ChannelRef channel, ChannelDirection direction, ScheduledBlock* block,
     const BlockConversionPassOptions& options) {
+  if (std::holds_alternative<ChannelInterface*>(channel) &&
+      GetRamChannelNames(options).contains(ChannelRefName(channel))) {
+    // RAM channels are buffered by RamRewritePass, never by I/O flops.
+    return FlopKind::kNone;
+  }
+
   if (ChannelRefKind(channel) == ChannelKind::kSingleValue) {
     // NOTE: We control the flop insertion for single-value channels globally,
     // with no per-channel configuration. This matches the behavior in codegen
-    // v1.0.
+    // v1.0. For proc-scoped channels, only top-level boundary ports are
+    // flopped.
+    if (std::holds_alternative<ChannelInterface*>(channel) &&
+        !IsTopExternalChannelInterface(std::get<ChannelInterface*>(channel),
+                                       block)) {
+      return FlopKind::kNone;
+    }
     if (!options.codegen_options.flop_single_value_channels()) {
       return FlopKind::kNone;
     }
@@ -329,9 +352,26 @@ absl::StatusOr<FlopKind> GetFlopKind(
     ABSL_UNREACHABLE();
     return absl::InternalError(
         absl::StrFormat("Unknown channel direction %d", direction));
-  } else {
-    return std::get<ChannelInterface*>(channel)->flop_kind();
   }
+
+  ChannelInterface* interface = std::get<ChannelInterface*>(channel);
+  if (interface->flop_kind().has_value()) {
+    return *interface->flop_kind();
+  }
+  if (!IsTopExternalChannelInterface(interface, block)) {
+    return FlopKind::kNone;
+  }
+  switch (direction) {
+    case ChannelDirection::kSend:
+      return GetDefaultFlopKind(options.codegen_options.flop_outputs(),
+                                options.codegen_options.flop_outputs_kind());
+    case ChannelDirection::kReceive:
+      return GetDefaultFlopKind(options.codegen_options.flop_inputs(),
+                                options.codegen_options.flop_inputs_kind());
+  }
+  ABSL_UNREACHABLE();
+  return absl::InternalError(
+      absl::StrFormat("Unknown channel direction %d", direction));
 }
 
 absl::StatusOr<Connector> AddPortsForSend(
@@ -1266,501 +1306,39 @@ absl::Status AddOneShotLogic(Connector& connector, ScheduledBlock* block,
                                incoming_valid_location);
 }
 
-// Returns the set of all names of channels used for RAMs.
-// These channels are handled specially by RamRewritePass and should be excluded
-// from some codegen logic (especially I/O flopping).
-absl::flat_hash_set<std::string> GetRamChannelNames(
-    const BlockConversionPassOptions& options) {
-  absl::flat_hash_set<std::string> ram_channel_names;
-  for (const ::xls::verilog::RamConfiguration& ram_config :
-       options.codegen_options.ram_configurations()) {
-    if (std::holds_alternative<::xls::verilog::Ram1RWConfiguration>(
-            ram_config)) {
-      const auto& config =
-          std::get<::xls::verilog::Ram1RWConfiguration>(ram_config);
-      ram_channel_names.insert(
-          config.rw_port_configuration().request_channel_name);
-      ram_channel_names.insert(
-          config.rw_port_configuration().response_channel_name);
-      ram_channel_names.insert(
-          config.rw_port_configuration().write_completion_channel_name);
-    } else if (std::holds_alternative<::xls::verilog::Ram1R1WConfiguration>(
-                   ram_config)) {
-      const auto& config =
-          std::get<::xls::verilog::Ram1R1WConfiguration>(ram_config);
-      ram_channel_names.insert(
-          config.r_port_configuration().request_channel_name);
-      ram_channel_names.insert(
-          config.r_port_configuration().response_channel_name);
-      ram_channel_names.insert(
-          config.w_port_configuration().request_channel_name);
-      ram_channel_names.insert(
-          config.w_port_configuration().write_completion_channel_name);
-    }
-  }
-  return ram_channel_names;
-}
-
-// Adds a register between the node and all its downstream users.
-// Returns the new register added.
-absl::StatusOr<RegisterRead*> AddRegisterAfterNode(
-    std::string_view name_prefix, std::optional<Node*> load_enable,
-    bool reset_register, Node* node) {
-  Block* block = node->function_base()->AsBlockOrDie();
-  XLS_RET_CHECK(!reset_register || block->GetResetPort().has_value());
-
-  Type* node_type = node->GetType();
-  std::string name = absl::StrFormat("__%s_reg", name_prefix);
-
-  std::optional<Value> reset_value;
-  std::optional<Node*> reset_port;
-  if (reset_register) {
-    reset_value = ZeroOfType(node_type);
-    reset_port = block->GetResetPort();
-  }
-  XLS_ASSIGN_OR_RETURN(Register * reg,
-                       block->AddRegister(name, node_type, reset_value));
-
-  XLS_ASSIGN_OR_RETURN(RegisterRead * reg_read,
-                       block->MakeNodeWithName<RegisterRead>(
-                           /*loc=*/node->loc(),
-                           /*reg=*/reg,
-                           /*name=*/name));
-
-  XLS_RETURN_IF_ERROR(node->ReplaceUsesWith(reg_read));
-
-  XLS_RETURN_IF_ERROR(block
-                          ->MakeNode<RegisterWrite>(
-                              /*loc=*/node->loc(),
-                              /*data=*/node,
-                              /*load_enable=*/load_enable,
-                              /*reset=*/reset_port,
-                              /*reg=*/reg)
-                          .status());
-
-  return reg_read;
-}
-
-// Replace load_en for the register with the given node.
-absl::Status UpdateRegisterLoadEn(Node* load_en, Register* reg, Block* block) {
-  XLS_ASSIGN_OR_RETURN(RegisterWrite * old_reg_write,
-                       block->GetUniqueRegisterWrite(reg));
-
-  XLS_RETURN_IF_ERROR(block
-                          ->MakeNodeWithName<RegisterWrite>(
-                              /*loc=*/old_reg_write->loc(),
-                              /*data=*/old_reg_write->data(),
-                              /*load_enable=*/load_en,
-                              /*reset=*/old_reg_write->reset(),
-                              /*reg=*/old_reg_write->GetRegister(),
-                              /*name=*/old_reg_write->GetName())
-                          .status());
-
-  return block->RemoveNode(old_reg_write);
-}
-
-// Add a zero-latency buffer after a set of data/valid/ready signal.
-//
-// Latency: 0 cycles
-// Capacity: 1
-//
-// Breaks the ready signal timing path, but allows combinational valid/data
-// pass-through (zero latency).
-//
-// Logic will be inserted immediately after from_data and from node.
-// Logic will be inserted immediately before from_rdy,
-//   from_rdy must be a node with a single operand.
-absl::Status AddZeroLatencyBufferToRDVNodes(Node* from_data, Node* from_valid,
-                                            std::optional<Node*> from_rdy,
-                                            std::string_view name_prefix,
-                                            bool reset_data_path,
-                                            Block* block) {
-  bool has_ready = from_rdy.has_value();
-  if (has_ready) {
-    CHECK_EQ((*from_rdy)->operand_count(), 1);
-  }
-
-  // Add a node for load_enables (will be removed later).
-  XLS_ASSIGN_OR_RETURN(Node * literal_1, block->MakeNode<xls::Literal>(
-                                             SourceInfo(), Value(UBits(1, 1))));
-
-  // Create data/valid and their skid counterparts.
-  XLS_ASSIGN_OR_RETURN(
-      RegisterRead * data_skid_reg_read,
-      AddRegisterAfterNode(/*name_prefix=*/absl::StrCat(name_prefix, "_skid"),
-                           /*load_enable=*/literal_1,
-                           /*reset_register=*/reset_data_path, from_data));
-
-  XLS_ASSIGN_OR_RETURN(
-      RegisterRead * data_valid_skid_reg_read,
-      AddRegisterAfterNode(
-          /*name_prefix=*/absl::StrCat(name_prefix, "_valid_skid"),
-          /*load_enable=*/literal_1,
-          /*reset_register=*/block->GetResetPort().has_value(), from_valid));
-
-  // If data_valid_skid_reg_read is 1, then data/valid outputs should
-  // be selected from the skid set.
-  XLS_ASSIGN_OR_RETURN(
-      Node * to_valid,
-      block->MakeNodeWithName<NaryOp>(
-          /*loc=*/from_data->loc(),
-          std::vector<Node*>{from_valid, data_valid_skid_reg_read}, Op::kOr,
-          absl::StrCat(name_prefix, "_valid_or")));
-  XLS_RETURN_IF_ERROR(data_valid_skid_reg_read->ReplaceUsesWith(to_valid));
-
-  XLS_ASSIGN_OR_RETURN(
-      Node * to_data,
-      block->MakeNodeWithName<Select>(
-          /*loc=*/from_data->loc(),
-          /*selector=*/data_valid_skid_reg_read,
-          /*cases=*/std::vector<Node*>{from_data, data_skid_reg_read},
-          /*default_value=*/std::nullopt,
-          /*name=*/absl::StrCat(name_prefix, "_select")));
-  XLS_RETURN_IF_ERROR(data_skid_reg_read->ReplaceUsesWith(to_data));
-
-  XLS_ASSIGN_OR_RETURN(
-      Node * from_skid_rdy,
-      block->MakeNodeWithName<UnOp>(
-          /*loc=*/SourceInfo(), data_valid_skid_reg_read, Op::kNot,
-          absl::StrCat(name_prefix, "_from_skid_rdy")));
-
-  // Skid is loaded from 1st stage whenever
-  //   a) the input is being read (input_ready_and_valid == 1) and
-  //       --> which implies that the skid is invalid
-  //   b) the output is not ready (to_is_ready == 0), if available
-  std::vector<Node*> skid_data_load_en_srcs = {from_valid, from_skid_rdy};
-
-  // Skid is reset to invalid (valid is set to zero) whenever
-  //   a) skid is valid and
-  //   b) output is ready, if available
-  std::vector<Node*> skid_valid_set_zero_srcs = {data_valid_skid_reg_read};
-
-  if (has_ready) {
-    // Input can be accepted whenever the skid registers
-    // are empty/invalid.
-    Node* to_is_ready = (*from_rdy)->operand(0);
-    XLS_RETURN_IF_ERROR((*from_rdy)->ReplaceOperandNumber(0, from_skid_rdy));
-    XLS_ASSIGN_OR_RETURN(Node * to_is_not_rdy,
-                         block->MakeNodeWithName<UnOp>(
-                             /*loc=*/SourceInfo(), to_is_ready, Op::kNot,
-                             absl::StrCat(name_prefix, "_to_is_not_rdy")));
-    skid_data_load_en_srcs.push_back(to_is_not_rdy);
-    skid_valid_set_zero_srcs.push_back(to_is_ready);
-  }
-
-  XLS_ASSIGN_OR_RETURN(
-      Node * skid_data_load_en,
-      block->MakeNodeWithName<NaryOp>(
-          /*loc=*/SourceInfo(), skid_data_load_en_srcs, Op::kAnd,
-          absl::StrCat(name_prefix, "_skid_data_load_en")));
-
-  XLS_ASSIGN_OR_RETURN(
-      Node * skid_valid_set_zero,
-      block->MakeNodeWithName<NaryOp>(
-          /*loc=*/SourceInfo(), skid_valid_set_zero_srcs, Op::kAnd,
-          absl::StrCat(name_prefix, "_skid_valid_set_zero")));
-
-  // Skid valid changes from 0 to 1 (load), or 1 to 0 (set zero).
-  XLS_ASSIGN_OR_RETURN(
-      Node * skid_valid_load_en,
-      block->MakeNodeWithName<NaryOp>(
-          /*loc=*/SourceInfo(),
-          std::vector<Node*>{skid_data_load_en, skid_valid_set_zero}, Op::kOr,
-          absl::StrCat(name_prefix, "_skid_valid_load_en")));
-
-  XLS_RETURN_IF_ERROR(UpdateRegisterLoadEn(
-      skid_data_load_en, data_skid_reg_read->GetRegister(), block));
-
-  XLS_ASSIGN_OR_RETURN(
-      RegisterWrite * data_valid_skid_reg_write,
-      block->GetUniqueRegisterWrite(data_valid_skid_reg_read->GetRegister()));
-
-  // If the skid valid is being set
-  //   - If it's being set to 1, then the input is being read,
-  //     and the prior data is being stored into the skid
-  //   - If it's being set to 0, then the input is not being read
-  //     and we are clearing the skid and sending the data to the output
-  // this implies that
-  //   skid_valid := skid_valid_load_en ? !skid_valid : skid_valid
-  XLS_RETURN_IF_ERROR(data_valid_skid_reg_write->ReplaceOperandNumber(
-      RegisterWrite::kDataOperand, from_skid_rdy));
-  XLS_RETURN_IF_ERROR(UpdateRegisterLoadEn(
-      skid_valid_load_en, data_valid_skid_reg_read->GetRegister(), block));
-
-  return absl::OkStatus();
-}
-
-// Add flops after the data/valid of a set of three data, valid, and ready
-// nodes.
-//
-// Latency: 1 cycle
-// Capacity: 1
-//
-// Breaks the valid/data timing paths, but leaves the ready path combinational.
-// Lower area than a skid buffer, but propagates a timing path backwards.
-//
-// Logic will be inserted immediately after from_data and from node.
-// Logic will be inserted immediately before from_rdy,
-//   from_rdy must be a node with a single operand.
-//
-absl::Status AddRegisterToRDVNodes(Node* from_data, Node* from_valid,
-                                   std::optional<Node*> from_rdy,
-                                   std::string_view name_prefix,
-                                   bool reset_data_path, Block* block) {
-  XLS_ASSIGN_OR_RETURN(
-      RegisterRead * data_reg_read,
-      AddRegisterAfterNode(/*name_prefix=*/name_prefix,
-                           /*load_enable=*/std::nullopt,
-                           /*reset_register=*/reset_data_path, from_data));
-  XLS_ASSIGN_OR_RETURN(
-      RegisterRead * valid_reg_read,
-      AddRegisterAfterNode(/*name_prefix=*/absl::StrCat(name_prefix, "_valid"),
-                           /*load_enable=*/std::nullopt,
-                           /*reset_register=*/block->GetResetPort().has_value(),
-                           from_valid));
-
-  // 2. Construct and update the ready signal.
-  Register* data_reg = data_reg_read->GetRegister();
-  Register* valid_reg = valid_reg_read->GetRegister();
-
-  std::string not_valid_name = absl::StrCat(name_prefix, "_valid_inv");
-  XLS_ASSIGN_OR_RETURN(
-      Node * not_valid,
-      block->MakeNodeWithName<UnOp>(/*loc=*/SourceInfo(), valid_reg_read,
-                                    Op::kNot, not_valid_name));
-
-  Node* flop_rdy = nullptr;
-  if (from_rdy.has_value()) {
-    CHECK_EQ((*from_rdy)->operand_count(), 1);
-    Node* from_rdy_src = (*from_rdy)->operand(0);
-
-    // The flop is ready to receive new data if it's draining OR empty.
-    XLS_ASSIGN_OR_RETURN(
-        flop_rdy, block->MakeNodeWithName<NaryOp>(
-                      /*loc=*/SourceInfo(),
-                      absl::MakeConstSpan({from_rdy_src, not_valid}), Op::kOr,
-                      absl::StrCat(name_prefix, "_flop_rdy")));
-    XLS_RETURN_IF_ERROR((*from_rdy)->ReplaceOperandNumber(0, flop_rdy));
-  }
-
-  Node* data_load_en = nullptr;
-  if (flop_rdy == nullptr) {
-    // No backpressure, so the data just loads whenever the input is valid.
-    data_load_en = from_valid;
-  } else {
-    // The data loads whenever the input is valid & we're ready to receive it.
-    XLS_ASSIGN_OR_RETURN(
-        data_load_en,
-        block->MakeNodeWithName<NaryOp>(
-            /*loc=*/SourceInfo(), absl::MakeConstSpan({from_valid, flop_rdy}),
-            Op::kAnd, absl::StrCat(name_prefix, "_load_en")));
-  }
-
-  // 3. Update load enables for the data and valid registers.
-  XLS_RETURN_IF_ERROR(UpdateRegisterLoadEn(data_load_en, data_reg, block));
-  if (flop_rdy != nullptr) {
-    XLS_RETURN_IF_ERROR(UpdateRegisterLoadEn(flop_rdy, valid_reg, block));
-  }
-
-  return absl::OkStatus();
-}
-
-// Add a skid buffer after the a set of data/valid/ready signal.
-//
-// Latency: 1 cycle
-// Capacity: 2
-//
-// Breaks timing paths on all signals (ready, valid, and data) while maintaining
-// full throughput (1 data per cycle).
-//
-// Logic will be inserted immediately after from_data and from node.
-// Logic will be inserted immediately before from_rdy,
-//   from_rdy must be a node with a single operand.
-absl::Status AddSkidBufferToRDVNodes(Node* from_data, Node* from_valid,
-                                     std::optional<Node*> from_rdy,
-                                     std::string_view name_prefix,
-                                     bool reset_data_path, Block* block) {
-  // A skid buffer is composed of a zero-latency buffer (skid) fed by a
-  // simple pipeline register.
-  //
-  //   [Data/Valid] -> [Register] -> [Skid Buffer] -> [Output]
-  //
-  // Note that the order of insertion is important because AddRegister... and
-  // AddZeroLatency... both insert logic *at the location* of the inputs.
-  //
-  // If we insert the ZeroLatency buffer first, it consumes the original inputs.
-  // Then if we insert the Register buffer on the *same* original inputs, it
-  // effectively places the register *upstream* of the skid buffer, which is
-  // exactly what we want.
-  XLS_RETURN_IF_ERROR(AddZeroLatencyBufferToRDVNodes(
-      from_data, from_valid, from_rdy, name_prefix, reset_data_path, block));
-
-  XLS_RETURN_IF_ERROR(AddRegisterToRDVNodes(
-      from_data, from_valid, from_rdy, name_prefix, reset_data_path, block));
-
-  return absl::OkStatus();
-}
-
-absl::Status AddFlopToRDVNodes(FlopKind flop_kind, Node* data, Node* valid,
-                               std::optional<Node*> ready,
-                               std::string_view name_prefix,
-                               bool reset_data_path, Block* block) {
-  switch (flop_kind) {
-    case FlopKind::kZeroLatency:
-      return AddZeroLatencyBufferToRDVNodes(data, valid, ready, name_prefix,
-                                            reset_data_path, block);
-    case FlopKind::kSkid:
-      return AddSkidBufferToRDVNodes(data, valid, ready, name_prefix,
-                                     reset_data_path, block);
-    case FlopKind::kFlop:
-      return AddRegisterToRDVNodes(data, valid, ready, name_prefix,
-                                   reset_data_path, block);
-    case FlopKind::kNone:
-      return absl::OkStatus();
-  }
-  ABSL_UNREACHABLE();
-  return absl::InternalError(
-      absl::StrFormat("Unknown flop kind %d", flop_kind));
-}
-
-absl::Status AddIOFlopsForReceive(Connector& connector, FlopKind flop_kind,
-                                  ChannelRef channel, bool reset_data_path,
-                                  ScheduledBlock* block,
-                                  const BlockConversionPassOptions& options) {
-  // NOTE: We control the flop insertion for single-value channels globally,
-  // ignoring the flop_kind parameter. This matches the behavior in codegen v1.
-  if (ChannelRefKind(channel) == ChannelKind::kSingleValue) {
-    if (options.codegen_options.flop_inputs() &&
-        options.codegen_options.flop_single_value_channels()) {
-      return AddRegisterAfterNode(/*name_prefix=*/connector.data->GetName(),
-                                  /*load_enable=*/std::nullopt,
-                                  /*reset_register=*/reset_data_path,
-                                  connector.data)
-          .status();
-    }
-    // No flops needed
-    return absl::OkStatus();
-  }
-  CHECK_EQ(ChannelRefKind(channel), ChannelKind::kStreaming);
-  if (flop_kind == FlopKind::kNone) {
-    return absl::OkStatus();
-  }
-
-  std::optional<Node*> consumer_ready = connector.ready;
-  if (!connector.ready.has_value() && connector.commit.has_value()) {
-    // This is a kValidData receive; the consumer is ready exactly if the
-    // operation is being committed.
-    //
-    // We wrap the commit signal in an identity operation to make sure later
-    // operations don't interfere with it by trying to patch the signal.
-    XLS_ASSIGN_OR_RETURN(
-        consumer_ready,
-        block->MakeNodeWithName<UnOp>(
-            /*loc=*/SourceInfo(), *connector.commit, Op::kIdentity,
-            absl::StrCat(ChannelRefName(channel), "_consumer_ready")));
-  }
-  return AddFlopToRDVNodes(flop_kind, connector.data, *connector.valid,
-                           consumer_ready, ChannelRefName(channel),
-                           reset_data_path, block);
-}
-
-absl::Status AddIOFlopsForSend(Connector& connector, FlopKind flop_kind,
-                               ChannelRef channel, bool reset_data_path,
-                               ScheduledBlock* block,
-                               const BlockConversionPassOptions& options) {
-  // NOTE: We control the flop insertion for single-value channels globally,
-  // ignoring the flop_kind parameter. This matches the behavior in codegen v1.
-  if (ChannelRefKind(channel) == ChannelKind::kSingleValue) {
-    if (options.codegen_options.flop_outputs() &&
-        options.codegen_options.flop_single_value_channels()) {
-      flop_kind = FlopKind::kFlop;
-    } else {
-      flop_kind = FlopKind::kNone;
-    }
-  }
-
-  if (flop_kind == FlopKind::kNone) {
-    return absl::OkStatus();
-  }
-
-  const bool should_flop =
-      ChannelRefKind(channel) == ChannelKind::kStreaming ||
-      (ChannelRefKind(channel) == ChannelKind::kSingleValue &&
-       options.codegen_options.flop_outputs() &&
-       options.codegen_options.flop_single_value_channels());
-  if (!should_flop) {
-    return absl::OkStatus();
-  }
-
-  std::string data_buf_name =
-      absl::StrFormat("__%s_buf", ChannelRefName(channel));
-  XLS_ASSIGN_OR_RETURN(Node * output_port_data_buf,
-                       block->MakeNodeWithName<UnOp>(
-                           /*loc=*/SourceInfo(), connector.data->operand(0),
-                           Op::kIdentity, data_buf_name));
-  XLS_RETURN_IF_ERROR(
-      connector.data->ReplaceOperandNumber(0, output_port_data_buf));
-
-  if (ChannelRefKind(channel) == ChannelKind::kSingleValue) {
-    // We just need to flop the outgoing data, adding a register after the data
-    // signal.
-    return AddRegisterAfterNode(/*name_prefix=*/connector.data->GetName(),
-                                /*load_enable=*/std::nullopt,
-                                /*reset_register=*/reset_data_path,
-                                output_port_data_buf)
-        .status();
-  }
-  CHECK_EQ(ChannelRefKind(channel), ChannelKind::kStreaming);
-  CHECK(connector.valid.has_value());
-  // Re-calculate the port name for valid/ready to match what
-  // StreamingIOName does (suffixing based on port type/etc), or just
-  // use the name of the node.
-  std::string valid_buf_name =
-      absl::StrFormat("__%s_buf", (*connector.valid)->GetName());
-  std::optional<Node*> output_port_ready_buf;
-  if (ChannelRefFlowControl(channel) != FlowControl::kValidData) {
-    CHECK(connector.ready.has_value());
-    Node* ready_port = connector.ready_port.has_value() ? *connector.ready_port
-                                                        : *connector.ready;
-    std::string ready_buf_name =
-        absl::StrFormat("__%s_buf", ready_port->GetName());
-    XLS_ASSIGN_OR_RETURN(
-        output_port_ready_buf,
-        block->MakeNodeWithName<UnOp>(
-            /*loc=*/SourceInfo(), ready_port, Op::kIdentity, ready_buf_name));
-
-    XLS_RETURN_IF_ERROR(ready_port->ReplaceUsesWith(*output_port_ready_buf));
-  }
-
-  XLS_ASSIGN_OR_RETURN(Node * output_port_valid_buf,
-                       block->MakeNodeWithName<UnOp>(
-                           /*loc=*/SourceInfo(), (*connector.valid)->operand(0),
-                           Op::kIdentity, valid_buf_name));
-  XLS_RETURN_IF_ERROR(
-      (*connector.valid)->ReplaceOperandNumber(0, output_port_valid_buf));
-
-  return AddFlopToRDVNodes(flop_kind, output_port_data_buf,
-                           output_port_valid_buf, output_port_ready_buf,
-                           ChannelRefName(channel), reset_data_path, block);
-}
-
 absl::Status AddIOFlopsForConnector(Connector& connector, ChannelRef channel,
                                     ScheduledBlock* block,
                                     const BlockConversionPassOptions& options) {
+  if (connector.kind == ConnectionKind::kExternal) {
+    XLS_ASSIGN_OR_RETURN(ChannelPortMetadata metadata,
+                         block->GetChannelPortMetadata(ChannelRefName(channel),
+                                                       connector.direction));
+    return AddIOFlopsForChannelPorts(block, metadata, options,
+                                     connector.commit);
+  }
+
+  // Internal connectors (e.g., FIFO endpoints) have no ports or port metadata,
+  // so flop their signals directly.
   XLS_ASSIGN_OR_RETURN(
       FlopKind flop_kind,
       GetFlopKind(channel, connector.direction, block, options));
-  const bool reset_data_path =
-      block->GetResetPort().has_value() &&
-      options.codegen_options.reset().has_value() &&
-      options.codegen_options.reset()->reset_data_path();
   switch (connector.direction) {
     case ChannelDirection::kReceive:
-      return AddIOFlopsForReceive(connector, flop_kind, channel,
-                                  reset_data_path, block, options);
-    case ChannelDirection::kSend:
-      return AddIOFlopsForSend(connector, flop_kind, channel, reset_data_path,
-                               block, options);
+      return AddIOFlopsForReceive(block, flop_kind, ChannelRefKind(channel),
+                                  ChannelRefName(channel), connector.data,
+                                  connector.valid, connector.ready,
+                                  connector.commit, options);
+    case ChannelDirection::kSend: {
+      // One-shot connectors expose an internal ready signal; flop the real one.
+      std::optional<Node*> ready;
+      if (ChannelRefFlowControl(channel) != FlowControl::kValidData) {
+        ready = connector.ready_port.has_value() ? connector.ready_port
+                                                 : connector.ready;
+      }
+      return AddIOFlopsForSend(block, flop_kind, ChannelRefKind(channel),
+                               ChannelRefName(channel), connector.data,
+                               connector.valid, ready, options);
+    }
   }
   ABSL_UNREACHABLE();
   return absl::InternalError(
@@ -1926,8 +1504,28 @@ absl::StatusOr<bool> LowerIoToPorts(
 
     // Add any configured I/O flops.
     // However, if this is a RAM channel, then we don't want to add any I/O
-    // flops, as RamRewritePass manages the appropriate buffering.
-    if (!ram_channel_names.contains(ChannelRefName(directed_channel.first))) {
+    // flops, as RamRewritePass manages the appropriate buffering. Ports that
+    // are also forwarded to a proc instantiation are flopped by
+    // ProcInstantiationLoweringPass once the instantiation is connected, so
+    // that the local logic and the instantiation share the same flop. Only a
+    // single-value receive interface may be shared that way.
+    const bool forwarded =
+        std::holds_alternative<ChannelInterface*>(directed_channel.first) &&
+        IsForwardedToProcInstantiation(
+            block->source()->AsProcOrDie(),
+            std::get<ChannelInterface*>(directed_channel.first));
+    if (forwarded) {
+      XLS_RET_CHECK(ChannelRefKind(directed_channel.first) ==
+                        ChannelKind::kSingleValue &&
+                    directed_channel.second == ChannelDirection::kReceive)
+          << "Channel interface `" << ChannelRefName(directed_channel.first)
+          << "` of proc `" << block->source()->name()
+          << "` is used by local I/O operations and passed to a proc "
+             "instantiation; only single-value receive interfaces may be "
+             "shared.";
+    }
+    if (!forwarded &&
+        !ram_channel_names.contains(ChannelRefName(directed_channel.first))) {
       XLS_RETURN_IF_ERROR(AddIOFlopsForConnector(
           connector, directed_channel.first, block, options));
     }

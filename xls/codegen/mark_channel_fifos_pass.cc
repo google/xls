@@ -37,8 +37,9 @@ absl::StatusOr<bool> MarkChannelFifosPass::RunInternal(
     Package* package, const CodegenPassOptions& options, PassResults* results,
     CodegenContext& context) const {
   if (package->ChannelsAreProcScoped()) {
-    // Nothing to do for proc-scoped channels. ChannelInterfaces have a FlopKind
-    // not a std::optional<FlopKind>.
+    // Nothing to do for proc-scoped channels; codegen v1.5 resolves unset
+    // `ChannelInterface::flop_kind()` against `CodegenOptions` directly.
+    return false;
   }
   bool changed = false;
   for (Channel* chan : package->channels()) {

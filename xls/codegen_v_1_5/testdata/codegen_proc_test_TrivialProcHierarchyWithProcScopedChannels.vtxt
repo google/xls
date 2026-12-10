@@ -14,29 +14,29 @@ module leaf_proc(
   wire p1_stage_done;
   wire stage_outputs_ready_0;
   wire p0_stage_done;
-  wire or_114;
-  wire [31:0] add_115;
-  wire or_118;
+  wire or_135;
+  wire [31:0] add_136;
+  wire or_139;
   assign p1_stage_done = p1_inputs_valid & accum_out_rdy;
   assign stage_outputs_ready_0 = ~p1_inputs_valid | p1_stage_done;
   assign p0_stage_done = accum_in_vld & stage_outputs_ready_0;
-  assign or_114 = p0_stage_done | rst;
-  assign add_115 = __accum + p0_tuple_index_5;
-  assign or_118 = p0_stage_done | p1_stage_done;
+  assign or_135 = p0_stage_done | rst;
+  assign add_136 = __accum + p0_tuple_index_5;
+  assign or_139 = p0_stage_done | p1_stage_done;
   always @ (posedge clk) begin
-    p0_tuple_index_5 <= or_114 ? accum_in : p0_tuple_index_5;
+    p0_tuple_index_5 <= or_135 ? accum_in : p0_tuple_index_5;
   end
   always @ (posedge clk) begin
     if (rst) begin
       __accum <= 32'h0000_0000;
       p1_inputs_valid <= 1'h0;
     end else begin
-      __accum <= p1_stage_done ? add_115 : __accum;
-      p1_inputs_valid <= or_118 ? p0_stage_done : p1_inputs_valid;
+      __accum <= p1_stage_done ? add_136 : __accum;
+      p1_inputs_valid <= or_139 ? p0_stage_done : p1_inputs_valid;
     end
   end
   assign accum_in_rdy = p0_stage_done;
-  assign accum_out = add_115;
+  assign accum_out = add_136;
   assign accum_out_vld = p1_inputs_valid;
 endmodule
 
@@ -52,21 +52,50 @@ module a_top_proc(
   output wire out_ch_vld
 );
   wire instantiation_output_85;
-  wire [31:0] instantiation_output_86;
   wire instantiation_output_87;
+  wire [31:0] instantiation_output_86;
+  reg [31:0] __in_ch_reg;
+  reg __in_ch_valid_reg;
+  reg [31:0] __out_ch_reg;
+  reg __out_ch_valid_reg;
+  wire in_ch_valid_inv;
+  wire out_ch_valid_inv;
+  wire in_ch_flop_rdy;
+  wire out_ch_flop_rdy;
+  wire in_ch_load_en;
+  wire out_ch_load_en;
 
+  assign in_ch_valid_inv = ~__in_ch_valid_reg;
+  assign out_ch_valid_inv = ~__out_ch_valid_reg;
+  assign in_ch_flop_rdy = instantiation_output_85 | in_ch_valid_inv;
+  assign out_ch_flop_rdy = out_ch_rdy | out_ch_valid_inv;
+  assign in_ch_load_en = in_ch_vld & in_ch_flop_rdy;
+  assign out_ch_load_en = instantiation_output_87 & out_ch_flop_rdy;
+  always @ (posedge clk) begin
+    __in_ch_reg <= in_ch_load_en ? in_ch : __in_ch_reg;
+    __out_ch_reg <= out_ch_load_en ? instantiation_output_86 : __out_ch_reg;
+  end
+  always @ (posedge clk) begin
+    if (rst) begin
+      __in_ch_valid_reg <= 1'h0;
+      __out_ch_valid_reg <= 1'h0;
+    end else begin
+      __in_ch_valid_reg <= in_ch_flop_rdy ? in_ch_vld : __in_ch_valid_reg;
+      __out_ch_valid_reg <= out_ch_flop_rdy ? instantiation_output_87 : __out_ch_valid_reg;
+    end
+  end
   // ===== Instantiations
   leaf_proc inst (
     .rst(rst),
-    .accum_in(in_ch),
-    .accum_in_vld(in_ch_vld),
-    .accum_out_rdy(out_ch_rdy),
+    .accum_in(__in_ch_reg),
+    .accum_in_vld(__in_ch_valid_reg),
+    .accum_out_rdy(out_ch_flop_rdy),
     .accum_in_rdy(instantiation_output_85),
-    .accum_out(instantiation_output_86),
     .accum_out_vld(instantiation_output_87),
+    .accum_out(instantiation_output_86),
     .clk(clk)
   );
-  assign in_ch_rdy = instantiation_output_85;
-  assign out_ch = instantiation_output_86;
-  assign out_ch_vld = instantiation_output_87;
+  assign in_ch_rdy = in_ch_flop_rdy;
+  assign out_ch = __out_ch_reg;
+  assign out_ch_vld = __out_ch_valid_reg;
 endmodule
