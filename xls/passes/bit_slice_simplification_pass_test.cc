@@ -1322,6 +1322,18 @@ TEST_F(BitSliceSimplificationPassTest, HoistedSlicesPreserveNodeNames) {
   EXPECT_EQ(named_slice->GetName(), "explicitly_named_slice");
 }
 
+TEST_F(BitSliceSimplificationPassTest, ZeroWidthSliceOfSignExtend) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(4));
+  BValue ext = fb.SignExtend(x, 8);
+  BValue slice = fb.BitSlice(ext, /*start=*/5, /*width=*/0);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(slice));
+  ScopedVerifyEquivalence sve(f, kProverTimeout);
+  ASSERT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(), m::Literal(UBits(0, 0)));
+}
+
 void IrFuzzBitSliceSimplification(FuzzPackageWithArgs fuzz_package_with_args) {
   BitSliceSimplificationPass pass;
   OptimizationPassChangesOutputs(std::move(fuzz_package_with_args), pass);

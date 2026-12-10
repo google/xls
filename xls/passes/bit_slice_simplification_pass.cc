@@ -174,6 +174,15 @@ absl::StatusOr<bool> SimplifyBitSlice(BitSlice* bit_slice, int64_t opt_level,
     return new_bit_slice;
   };
 
+  // A zero-width slice is always the unique zero-bit literal.
+  if (bit_slice->width() == 0) {
+    VLOG(3) << absl::StreamFormat(
+        "Replacing zero-width bitslice with literal: %s", bit_slice->GetName());
+    XLS_RETURN_IF_ERROR(
+        bit_slice->ReplaceUsesWithNew<Literal>(Value(UBits(0, 0))).status());
+    return true;
+  }
+
   // A full width slice is a nop.
   if (bit_slice->start() == 0 &&
       bit_slice->width() == operand_type->bit_count()) {
@@ -316,43 +325,42 @@ absl::StatusOr<bool> SimplifyBitSlice(BitSlice* bit_slice, int64_t opt_level,
   //   slice = bit_slice(ext, start=s, width=w)
   //
   // Represent ext as 'ssssssssXXXXXXXX' where the 's's are the extended sign
-  // bits and the 'X's are the bits of the value being extended. There are three
-  // possibilities depending upon where the slice falls relative to the sign
-  // bit.
+  // bits and the 'X's are the bits of the value being extended. Depending on
+  // where the slice falls relative to the sign bit:
   //
+  //   * Slice entirely in sign-extend operand:
   //
-  //  (1) Slice entirely in sign-extend operand:
+  //       ssssssssssssXXXXXXXXXXXX
+  //                    | slice |
   //
-  //      ssssssssssssXXXXXXXXXXXX
-  //                   | slice |
+  //     Transformation: replace the slice of the sign-extend with a slice of X
+  //     (the sign-extend's operand).
   //
-  //      Transformation: replace the slice the sign-extend with a slice of X
-  //      (the sign-extend's operand).
-  //
-  //   (2) Slice spans the sign bit of the sign-extend operand.
+  //   * Slice spans the sign bit of the sign-extend operand:
   //
   //       ssssssssssssXXXXXXXXXXXX
   //              | slice |
   //
-  //      Transformation: slice the most-significant bits from X and sign-extend
-  //      the result.
+  //     Transformation: slice the most-significant bits from X and sign-extend
+  //     the result.
   //
-  //   (3) Slice is entirely within the sign extended bits.
+  //   * Slice is entirely within the sign-extended bits:
   //
   //       ssssssssssssXXXXXXXXXXXX
   //        | slice |
   //
-  //       Transformation: slice the sign bit from X and sign-extend the result.
+  //     Transformation: slice the sign bit from X and sign-extend the result.
   //
-  // To avoid introducing an additional sign-extension cases (2) and (3) should
-  // only be performed if the bit-slice is the only user of the sign-extend.
+  // To avoid introducing an additional sign-extension, the second and third
+  // transformations are only performed if the bit-slice is the only user of the
+  // sign-extend.
   if (NarrowingEnabled(opt_level) &&
       bit_slice->operand(0)->op() == Op::kSignExt) {
     ExtendOp* ext = bit_slice->operand(0)->As<ExtendOp>();
     Node* x = ext->operand(0);
     int64_t x_bit_count = x->BitCountOrDie();
     if (bit_slice->start() + bit_slice->width() <= x_bit_count) {
-      // Case (1), replace with slice of sign-extend's operand.
+      // Slice entirely inside sign-extend's operand.
       XLS_ASSIGN_OR_RETURN(
           Node * replacement,
           make_bit_slice(bit_slice->loc(), x, bit_slice->start(),
@@ -365,7 +373,7 @@ absl::StatusOr<bool> SimplifyBitSlice(BitSlice* bit_slice, int64_t opt_level,
     }
     if (HasSingleUse(ext)) {
       if (bit_slice->start() < x_bit_count) {
-        // Case (2), slice straddles the sign bit.
+        // Slice straddles the sign bit.
         XLS_ASSIGN_OR_RETURN(
             Node * x_slice,
             make_bit_slice(bit_slice->loc(), x, /*start=*/bit_slice->start(),
@@ -380,7 +388,7 @@ absl::StatusOr<bool> SimplifyBitSlice(BitSlice* bit_slice, int64_t opt_level,
                     /*new_bit_count=*/bit_slice->BitCountOrDie(), Op::kSignExt)
                 .status());
       } else {
-        // Case (3), slice includes only the extended bits.
+        // Slice includes only the extended bits.
         XLS_ASSIGN_OR_RETURN(
             Node * x_sign_bit,
             make_bit_slice(bit_slice->loc(), x,
