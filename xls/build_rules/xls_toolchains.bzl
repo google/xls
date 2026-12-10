@@ -162,7 +162,7 @@ xls_toolchain_attrs = {
         default = Label(_DEFAULT_BENCHMARK_CODEGEN_TARGET),
         allow_single_file = True,
         executable = True,
-        cfg = "exec",
+        cfg = "target",
     ),
     "_xls_codegen_tool": attr.label(
         doc = "The target of the codegen executable.",
