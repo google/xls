@@ -16,6 +16,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -42,14 +43,24 @@
 #include "xls/ir/channel.h"
 #include "xls/ir/function_builder.h"
 #include "xls/ir/instantiation.h"
+#include "xls/ir/ir_matcher.h"
 #include "xls/ir/ir_test_base.h"
 #include "xls/ir/name_uniquer.h"
+#include "xls/ir/nodes.h"
 #include "xls/ir/package.h"
+#include "xls/ir/register.h"
 #include "xls/ir/type.h"
 #include "xls/passes/pass_base.h"
 
 namespace xls::verilog {
 namespace {
+
+namespace m = ::xls::op_matchers;
+
+using ::absl_testing::IsOkAndHolds;
+using ::testing::ElementsAre;
+using ::testing::IsEmpty;
+using ::testing::SizeIs;
 
 class MaterializeFifosPassTestHelper {
  public:
@@ -358,6 +369,63 @@ inline std::vector<FifoTestParam> GenerateMaterializeFifoTestParams() {
 INSTANTIATE_TEST_SUITE_P(MaterializeFifosPassTest, MaterializeFifosPassTest,
                          testing::ValuesIn(GenerateMaterializeFifoTestParams()),
                          testing::PrintToStringParamName());
+
+// Builds a block which passes input port `x` through a delay line of the given
+// latency to output port `out`.
+absl::StatusOr<Block*> MakeDelayLineBlock(Package* p, std::string_view name,
+                                          int64_t latency) {
+  constexpr ResetBehavior kResetBehavior{.asynchronous = false,
+                                         .active_low = false};
+  BlockBuilder bb(name, p);
+  bb.AddClockPort("clk");
+  BValue reset = bb.ResetPort("rst", kResetBehavior);
+  XLS_ASSIGN_OR_RETURN(DelayLineInstantiation * delay_line,
+                       bb.block()->AddDelayLineInstantiation(
+                           "delay_line", latency, p->GetBitsType(32),
+                           /*channel=*/std::nullopt, kResetBehavior));
+  bb.InstantiationInput(delay_line, DelayLineInstantiation::kResetPortName,
+                        reset);
+  bb.InstantiationInput(delay_line, DelayLineInstantiation::kPushDataPortName,
+                        bb.InputPort("x", p->GetBitsType(32)));
+  bb.OutputPort(
+      "out", bb.InstantiationOutput(delay_line,
+                                    DelayLineInstantiation::kPopDataPortName));
+  return bb.Build();
+}
+
+TEST_F(MaterializeFifosPassTest, ZeroLatencyDelayLineIsReplacedByWire) {
+  auto p = CreatePackage();
+  XLS_ASSERT_OK_AND_ASSIGN(Block * block,
+                           MakeDelayLineBlock(p.get(), TestName(),
+                                              /*latency=*/0));
+
+  MaybeMaterializeFifosPass pass;
+  CodegenContext context(block);
+  PassResults results;
+  EXPECT_THAT(pass.Run(p.get(), CodegenPassOptions(), &results, context),
+              IsOkAndHolds(true));
+
+  EXPECT_THAT(block->GetInstantiations(), IsEmpty());
+  EXPECT_THAT(p->blocks(), SizeIs(1));
+  XLS_ASSERT_OK_AND_ASSIGN(OutputPort * out, block->GetOutputPort("out"));
+  EXPECT_THAT(out->output_source(), m::InputPort("x"));
+}
+
+TEST_F(MaterializeFifosPassTest, NonZeroLatencyDelayLineIsMaterialized) {
+  auto p = CreatePackage();
+  XLS_ASSERT_OK_AND_ASSIGN(Block * block,
+                           MakeDelayLineBlock(p.get(), TestName(),
+                                              /*latency=*/2));
+
+  MaybeMaterializeFifosPass pass;
+  CodegenContext context(block);
+  PassResults results;
+  EXPECT_THAT(pass.Run(p.get(), CodegenPassOptions(), &results, context),
+              IsOkAndHolds(true));
+
+  EXPECT_THAT(block->GetInstantiations(),
+              ElementsAre(m::Instantiation(InstantiationKind::kBlock)));
+}
 
 class MaterializeFifosPassFuzzTest : public MaterializeFifosPassTestHelper {
  public:
