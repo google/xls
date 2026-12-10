@@ -864,6 +864,9 @@ class AbstractEvaluator {
           << "Selector has no default value and no cases";
       return SpanToVec(*default_value);
     }
+    if (selector.empty()) {
+      return SpanToVec(cases.front());
+    }
     int64_t case_bits = Bits::MinBitCountUnsigned(
         cases.size() - (default_value.has_value() ? 0 : 1));
     int64_t selector_bits = selector.size();
