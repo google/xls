@@ -570,6 +570,22 @@ fn f(p: bits[4]) -> bits[1] {
   EXPECT_THAT(proven_nez, IsProvenFalse());
 }
 
+TEST_F(Z3IrTranslatorTest, ReduceZeroWidthOperand) {
+  std::unique_ptr<Package> package = CreatePackage();
+  FunctionBuilder fb(TestName(), package.get());
+  BValue x = fb.Param("x", package->GetBitsType(0));
+  BValue lit1 = fb.Literal(UBits(1, 1));
+  BValue lit0 = fb.Literal(UBits(0, 1));
+  fb.And({fb.Eq(fb.AndReduce(x), lit1), fb.Eq(fb.OrReduce(x), lit0),
+          fb.Eq(fb.XorReduce(x), lit0)});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ProverResult proven,
+      TryProve(f, f->return_value(), Predicate::NotEqualToZero(),
+               absl::InfiniteDuration()));
+  EXPECT_THAT(proven, IsProvenTrue());
+}
+
 TEST_F(Z3IrTranslatorTest, MaskAndReverse) {
   const std::string program = R"(
 fn f(p: bits[2]) -> bits[1] {

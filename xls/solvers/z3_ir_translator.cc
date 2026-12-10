@@ -1589,22 +1589,36 @@ absl::StatusOr<Z3_ast> IrTranslator::FromLeafTypeTree(
 }
 
 absl::Status IrTranslator::HandleAndReduce(BitwiseReductionOp* and_reduce) {
+  if (IsZeroLen(and_reduce->operand(0))) {
+    // Empty AND reduction is the identity element (vacuously 1).
+    XLS_ASSIGN_OR_RETURN(Z3_ast res, TranslateLiteralBits(UBits(1, 1)));
+    NoteTranslation(and_reduce, res);
+    return absl::OkStatus();
+  }
   return HandleUnary(and_reduce, Z3_mk_bvredand);
 }
 
 absl::Status IrTranslator::HandleOrReduce(BitwiseReductionOp* or_reduce) {
+  if (IsZeroLen(or_reduce->operand(0))) {
+    // Empty OR reduction is the identity element (0).
+    XLS_ASSIGN_OR_RETURN(Z3_ast res, TranslateLiteralBits(UBits(0, 1)));
+    NoteTranslation(or_reduce, res);
+    return absl::OkStatus();
+  }
   return HandleUnary(or_reduce, Z3_mk_bvredor);
 }
 
 absl::Status IrTranslator::HandleXorReduce(BitwiseReductionOp* xor_reduce) {
   ScopedErrorHandler seh(ctx_);
-  Z3_ast x = GetBitVec(xor_reduce->operand(0));
   int64_t width = xor_reduce->operand(0)->BitCountOrDie();
 
   if (width == 0) {
-    NoteTranslation(xor_reduce, CreateZeroBitsValue());
-    return absl::OkStatus();
+    // Empty XOR reduction is the identity element (0).
+    XLS_ASSIGN_OR_RETURN(Z3_ast res, TranslateLiteralBits(UBits(0, 1)));
+    NoteTranslation(xor_reduce, res);
+    return seh.status();
   }
+  Z3_ast x = GetBitVec(xor_reduce->operand(0));
 
   // Extract all bits.
   std::vector<Z3_ast> bits;
