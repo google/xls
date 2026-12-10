@@ -13,6 +13,12 @@ on:
   # This lets us trigger manually from the UI.
   workflow_dispatch:
 
+# Cancel superseded runs on PRs; on main, let the running build finish and only
+# keep the latest pending run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build:
     name: Bazel Build (opt)
