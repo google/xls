@@ -917,6 +917,49 @@ TYPED_TEST(AbstractEvaluatorTest, SMul) {
   EXPECT_EQ(c.ToInt64().value(), 8128);
 }
 
+TYPED_TEST(AbstractEvaluatorTest, SignExtendZeroBit) {
+  typename TestFixture::Evaluator eval;
+  Bits empty = UBits(0, 0);
+  EXPECT_TRUE(eval.SignExtend(ToBoxedVector(empty), 0).empty());
+  EXPECT_EQ(FromBoxedVector(eval.SignExtend(ToBoxedVector(empty), 4)),
+            UBits(0, 4));
+}
+
+TYPED_TEST(AbstractEvaluatorTest, SMulZeroBit) {
+  typename TestFixture::Evaluator eval;
+  Bits empty = UBits(0, 0);
+  Bits neg = SBits(-3, 4);
+  Bits zero = SBits(0, 4);
+
+  EXPECT_TRUE(eval.SMul(ToBoxedVector(empty), ToBoxedVector(empty)).empty());
+  EXPECT_EQ(
+      FromBoxedVector(eval.SMul(ToBoxedVector(empty), ToBoxedVector(neg))),
+      UBits(0, 4));
+  EXPECT_EQ(
+      FromBoxedVector(eval.SMul(ToBoxedVector(neg), ToBoxedVector(empty))),
+      UBits(0, 4));
+
+  auto ovf_empty =
+      eval.SMulWithOverflow(ToBoxedVector(empty), ToBoxedVector(empty), 0);
+  EXPECT_TRUE(ovf_empty.result.empty());
+  EXPECT_FALSE(ovf_empty.overflow.value);
+
+  auto ovf_widen =
+      eval.SMulWithOverflow(ToBoxedVector(empty), ToBoxedVector(neg), 6);
+  EXPECT_EQ(FromBoxedVector(ovf_widen.result), UBits(0, 6));
+  EXPECT_FALSE(ovf_widen.overflow.value);
+
+  auto ovf_zero_width_nonzero =
+      eval.SMulWithOverflow(ToBoxedVector(neg), ToBoxedVector(neg), 0);
+  EXPECT_TRUE(ovf_zero_width_nonzero.result.empty());
+  EXPECT_TRUE(ovf_zero_width_nonzero.overflow.value);
+
+  auto ovf_zero_width_zero =
+      eval.SMulWithOverflow(ToBoxedVector(neg), ToBoxedVector(zero), 0);
+  EXPECT_TRUE(ovf_zero_width_zero.result.empty());
+  EXPECT_FALSE(ovf_zero_width_zero.overflow.value);
+}
+
 TYPED_TEST(AbstractEvaluatorTest, SLessThan) {
   typename TestFixture::Evaluator eval;
   for (int a = -4; a <= 3; ++a) {

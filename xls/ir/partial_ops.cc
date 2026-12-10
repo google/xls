@@ -535,7 +535,8 @@ PartialInformation SMul(const PartialInformation& a,
   std::optional<TernaryVector> ternary;
   if (a.Ternary().has_value() && b.Ternary().has_value()) {
     ternary = TernaryEvaluator().SMul(*a.Ternary(), *b.Ternary());
-    ternary->resize(output_bitwidth, ternary->back());
+    ternary->resize(output_bitwidth, ternary->empty() ? TernaryValue::kKnownZero
+                                                      : ternary->back());
   } else if (a.Ternary().has_value() || b.Ternary().has_value()) {
     const int64_t trailing_zeros = a.Ternary().has_value()
                                        ? CountTrailingZeros(*a.Ternary())

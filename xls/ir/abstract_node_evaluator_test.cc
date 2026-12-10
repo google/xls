@@ -645,5 +645,14 @@ TEST_F(AbstractNodeEvaluatorTest, TupleIndex) {
                 IsOkAndHolds(res));
   }
 }
+
+TEST_F(AbstractNodeEvaluatorTest, TestSMulZeroBitWidening) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  auto res = fb.SMul(fb.Literal(UBits(0, 0)), fb.Literal(UBits(0, 0)),
+                     /*result_width=*/4);
+  XLS_ASSERT_OK(fb.Build().status());
+  EXPECT_THAT(AbstractEvaluate(res), IsOkAndHolds(Value(UBits(0, 4))));
+}
 }  // namespace
 }  // namespace xls

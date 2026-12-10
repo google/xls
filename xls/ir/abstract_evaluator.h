@@ -438,9 +438,13 @@ class AbstractEvaluator {
     return Concat({Vector(new_width - input.size(), Zero()), input});
   }
 
+  // A zero-width input has no sign bit and represents 0, so it extends with
+  // zeros (matching `bits_ops::SignExtend`).
   Vector SignExtend(Span input, int64_t new_width) {
-    CHECK_GE(input.size(), 1);
     CHECK_GE(new_width, input.size());
+    if (input.empty()) {
+      return Vector(new_width, Zero());
+    }
     return Concat({Vector(new_width - input.size(), input.back()), input});
   }
 
@@ -535,6 +539,9 @@ class AbstractEvaluator {
   // (by Karen Miller).
   // This will be optimized in the future.
   Vector SMul(Span a, Span b) {
+    if (a.empty() || b.empty()) {
+      return Vector(a.size() + b.size(), Zero());
+    }
     int max = std::max(a.size(), b.size());
     Vector temp_a = SignExtend(a, max * 2);
     Vector temp_b = SignExtend(b, max * 2);
@@ -543,6 +550,14 @@ class AbstractEvaluator {
   }
 
   OverflowResult SMulWithOverflow(Span a, Span b, int64_t output_width) {
+    CHECK_GE(output_width, 0);
+    if (a.empty() || b.empty()) {
+      return {.overflow = Zero(), .result = Vector(output_width, Zero())};
+    }
+    if (output_width == 0) {
+      return {.overflow = And(OrReduce(a).back(), OrReduce(b).back()),
+              .result = {}};
+    }
     Vector mul = SMul(a, b);
     if (output_width >= a.size() + b.size()) {
       Element sign = mul.back();

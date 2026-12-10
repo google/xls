@@ -238,7 +238,7 @@ IntervalSet IntervalSet::PositiveIntervals(bool with_zero) const {
 IntervalSet IntervalSet::NegativeAbsoluteIntervals() const {
   CHECK(IsNormalized());
   if (bit_count_ < 1) {
-    return IntervalSet();
+    return IntervalSet(bit_count_);
   }
   IntervalSet segment = IntervalSet::Intersect(
       *this, IntervalSet::Of({Interval(Bits::MinSigned(bit_count_),

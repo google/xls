@@ -1097,6 +1097,18 @@ TEST_F(LazyTernaryQueryEngineTest, ArrayIndexZeroBitValue) {
   EXPECT_THAT(query_engine.ToString(result.node()), "0b00X");
 }
 
+TEST_F(LazyTernaryQueryEngineTest, SMulZeroBitWidening) {
+  auto package = CreatePackage();
+  FunctionBuilder fb(TestName(), package.get());
+  BValue lhs = fb.Param("lhs", package->GetBitsType(0));
+  BValue rhs = fb.Param("rhs", package->GetBitsType(0));
+  BValue result = fb.SMul(lhs, rhs, /*result_width=*/4);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  LazyTernaryQueryEngine query_engine;
+  XLS_ASSERT_OK(query_engine.Populate(f).status());
+  EXPECT_THAT(query_engine.ToString(result.node()), "0b0000");
+}
+
 TEST_F(LazyTernaryQueryEngineTest, ArrayOperationResult) {
   auto package = CreatePackage();
   FunctionBuilder fb(TestName(), package.get());
