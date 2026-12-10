@@ -781,14 +781,22 @@ Z3_ast IrTranslator::GetArrayElement(ArrayType* array_type, Z3_ast array,
   return Z3_mk_select(ctx_, array, index);
 }
 
+Z3_ast IrTranslator::GetArrayIndexValue(Node* index, ArrayType* array_type) {
+  if (index->BitCountOrDie() == 0) {
+    return GetAsFormattedArrayIndex(ctx_, int64_t{0}, array_type);
+  }
+  return GetValue(index);
+}
+
 absl::Status IrTranslator::HandleArrayIndex(ArrayIndex* array_index) {
   ScopedErrorHandler seh(ctx_);
   Type* array_type = array_index->array()->GetType();
   Z3_ast element = GetValue(array_index->array());
   for (Node* index : array_index->indices()) {
+    ArrayType* arr_type = array_type->AsArrayOrDie();
     element =
-        GetArrayElement(array_type->AsArrayOrDie(), element, GetValue(index));
-    array_type = array_type->AsArrayOrDie()->element_type();
+        GetArrayElement(arr_type, element, GetArrayIndexValue(index, arr_type));
+    array_type = arr_type->element_type();
   }
   NoteTranslation(array_index, element);
   return seh.status();
@@ -826,8 +834,11 @@ absl::Status IrTranslator::HandleArrayUpdate(ArrayUpdate* array_update) {
   ScopedErrorHandler seh(ctx_);
 
   std::vector<Z3_ast> indices;
+  Type* current_type = array_update->GetType();
   for (Node* index : array_update->indices()) {
-    indices.push_back(GetValue(index));
+    ArrayType* arr_type = current_type->AsArrayOrDie();
+    indices.push_back(GetArrayIndexValue(index, arr_type));
+    current_type = arr_type->element_type();
   }
   Z3_ast new_array = UpdateArrayElement(
       /*type=*/array_update->GetType(),
@@ -869,17 +880,15 @@ absl::Status IrTranslator::HandleArraySlice(ArraySlice* array_slice) {
   Z3_ast start_ast = GetValue(array_slice->start());
   ArrayType* input_type = array_slice->array()->GetType()->AsArrayOrDie();
   ArrayType result_type(array_slice->width(), input_type->element_type());
+  int64_t start_width = array_slice->start()->BitCountOrDie();
   int64_t min_offset_bits = Bits::MinBitCountUnsigned(array_slice->width());
   // Make sure we don't overflow.
-  int64_t offset_width =
-      1 + std::max<int64_t>(
-              min_offset_bits,
-              Z3_get_bv_sort_size(ctx_, Z3_get_sort(ctx_, start_ast)));
+  int64_t offset_width = 1 + std::max<int64_t>(min_offset_bits, start_width);
   Z3_sort index_sort = Z3_mk_bv_sort(ctx_, offset_width);
-  Z3_ast start_ext = Z3_mk_zero_ext(
-      ctx_,
-      offset_width - Z3_get_bv_sort_size(ctx_, Z3_get_sort(ctx_, start_ast)),
-      start_ast);
+  Z3_ast start_ext =
+      start_width == 0
+          ? Z3_mk_int64(ctx_, 0, index_sort)
+          : Z3_mk_zero_ext(ctx_, offset_width - start_width, start_ast);
   std::vector<Z3_ast> elements;
   for (uint64_t i = 0; i < array_slice->width(); ++i) {
     Z3_ast i_ast = Z3_mk_int64(ctx_, i, index_sort);

@@ -1314,6 +1314,30 @@ fn f() -> bits[32] {
   }
 }
 
+TEST_F(Z3IrTranslatorTest, ZeroBitArrayIndexUpdateAndSlice) {
+  std::unique_ptr<Package> package = CreatePackage();
+  FunctionBuilder fb(TestName(), package.get());
+  BValue arr =
+      fb.Param("arr", package->GetArrayType(3, package->GetBitsType(8)));
+  BValue i = fb.Param("i", package->GetBitsType(0));
+  BValue v = fb.Param("v", package->GetBitsType(8));
+  BValue idx_zero = fb.Literal(UBits(0, 2));
+  BValue elem_from_bits0 = fb.ArrayIndex(arr, {i});
+  BValue elem_from_zero = fb.ArrayIndex(arr, {idx_zero});
+  BValue upd0 = fb.ArrayUpdate(arr, v, {i});
+  BValue upd_elem0 = fb.ArrayIndex(upd0, {idx_zero});
+  BValue sl = fb.ArraySlice(arr, i, /*width=*/2);
+  BValue sl_elem0 = fb.ArrayIndex(sl, {idx_zero});
+  fb.And({fb.Eq(elem_from_bits0, elem_from_zero), fb.Eq(upd_elem0, v),
+          fb.Eq(sl_elem0, elem_from_zero)});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ProverResult proven,
+      TryProve(f, f->return_value(), Predicate::NotEqualToZero(),
+               absl::InfiniteDuration()));
+  EXPECT_THAT(proven, IsProvenTrue());
+}
+
 TEST_F(Z3IrTranslatorTest, TokensNotEqualToEmptyTuples) {
   const std::string program = R"(
 package p

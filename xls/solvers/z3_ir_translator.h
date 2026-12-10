@@ -319,6 +319,11 @@ class IrTranslator : public DfsVisitorWithDefault {
   // Extracts a value from an array type.
   Z3_ast GetArrayElement(ArrayType* type, Z3_ast array, Z3_ast index);
 
+  // Returns the Z3 value of `index` for indexing into `array_type`. Zero-width
+  // (`bits[0]`) indices have no bit-vector representation in Z3 and always
+  // address element 0.
+  Z3_ast GetArrayIndexValue(Node* index, ArrayType* array_type);
+
   // Conditionally (based on 'cond') replaces the element in 'array' indexed by
   // 'indices' with 'value' and returns the result. 'array' may be a
   // multi-dimensional array in which case 'indices' may have more than one
