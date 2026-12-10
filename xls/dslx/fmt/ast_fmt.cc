@@ -1289,12 +1289,14 @@ DocRef Formatter::FormatFormatMacro(const FormatMacro& n) {
     pieces.push_back(arena_.break1());
   }
 
-  pieces.push_back(arena_.MakeText(
-      absl::StrCat("\"", StepsToXlsFormatString(n.format()), "\"")));
+  if (n.macro() != "emit_cells!") {
+    pieces.push_back(arena_.MakeText(
+        absl::StrCat("\"", StepsToXlsFormatString(n.format()), "\"")));
 
-  if (!n.args().empty()) {
-    pieces.push_back(arena_.comma());
-    pieces.push_back(arena_.break1());
+    if (!n.args().empty()) {
+      pieces.push_back(arena_.comma());
+      pieces.push_back(arena_.break1());
+    }
   }
 
   pieces.push_back(

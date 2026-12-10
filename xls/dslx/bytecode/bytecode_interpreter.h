@@ -54,8 +54,8 @@
 
 namespace xls::dslx {
 
-// A data structure which records trace and assert message in the DSLX
-// interpreter.
+// A data structure which records trace messages, assert messages, and emitted
+// strings in the DSLX interpreter.
 class DslxInterpreterEvents {
  public:
   virtual ~DslxInterpreterEvents() = default;
@@ -83,8 +83,12 @@ class DslxInterpreterEvents {
   virtual void AddAssertMessage(const FileTable& file_table,
                                 const Span& source_location,
                                 std::string_view msg);
+  virtual void AddEmittedString(std::string_view str);
   std::vector<std::string> GetTraceMessageStrings() const;
   std::vector<std::string> GetAssertMessageStrings() const;
+  absl::Span<const std::string> GetEmittedStrings() const {
+    return emitted_strings_;
+  }
 
   static DslxInterpreterEvents FromProto(const EvaluatorEventsProto& proto);
   const EvaluatorEventsProto& AsProto() const { return proto_; }
@@ -95,6 +99,9 @@ class DslxInterpreterEvents {
       absl::Format(&sink, "%s\n", s);
     }
     for (const std::string& s : events.GetAssertMessageStrings()) {
+      absl::Format(&sink, "%s\n", s);
+    }
+    for (const std::string& s : events.GetEmittedStrings()) {
       absl::Format(&sink, "%s\n", s);
     }
   }
@@ -112,6 +119,7 @@ class DslxInterpreterEvents {
                                       std::string_view msg) {}
 
   EvaluatorEventsProto proto_;
+  std::vector<std::string> emitted_strings_;
 };
 
 inline std::ostream& operator<<(std::ostream& os,
@@ -329,6 +337,7 @@ class BytecodeInterpreter {
   absl::Status EvalDecode(const Bytecode& bytecode);
   absl::Status EvalDiv(const Bytecode& bytecode);
   absl::Status EvalDup(const Bytecode& bytecode);
+  absl::Status EvalEmitFmt(const Bytecode& bytecode);
   absl::Status EvalEq(const Bytecode& bytecode);
   absl::Status EvalExpandTuple(const Bytecode& bytecode);
   absl::Status EvalFail(const Bytecode& bytecode);

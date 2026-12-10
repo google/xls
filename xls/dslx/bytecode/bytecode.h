@@ -85,6 +85,9 @@ class Bytecode {
     kEq,
     // Duplicates the value at TOS0 to be the new TOS0.
     kDup,
+    // Formats arguments into a string and appends it to the interpreter's
+    // emitted strings buffer, pushing `()` onto the stack.
+    kEmitFmt,
     // Terminates the current program with a failure status. Consumes as many
     // values from the stack as are specified in the `TraceData` data member.
     kFail,

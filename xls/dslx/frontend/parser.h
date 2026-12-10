@@ -738,6 +738,12 @@ class Parser : public TokenParser {
       const Span& span, std::string_view name, std::vector<Expr*> args,
       const std::vector<ExprOrType>& parametrics);
 
+  // Helper function that builds a `FormatMacro` corresponding to a DSLX
+  // invocation like emit_cells!(arg0, arg1, ...).
+  absl::StatusOr<Expr*> BuildEmitCellsMacro(
+      const Span& span, std::string_view name, std::vector<Expr*> args,
+      const std::vector<ExprOrType>& parametrics);
+
   // Parses a proc config function.
   //
   // Args:

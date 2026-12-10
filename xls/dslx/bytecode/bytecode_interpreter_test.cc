@@ -526,6 +526,61 @@ fn main() -> u32 {
                     "fail: 42")));
 }
 
+TEST_F(BytecodeInterpreterTest, EmitFmtAndCellsRecordEmittedStrings) {
+  constexpr std::string_view kProgram = R"(
+fn main(a: u4, b: u4) {
+  emit_fmt!("0x{:x} | ", a);
+  emit_cells!(b, a + b);
+}
+)";
+  DslxInterpreterEvents events;
+  XLS_ASSERT_OK_AND_ASSIGN(
+      InterpValue value,
+      Interpret(kProgram, "main",
+                {InterpValue::MakeUBits(4, 10), InterpValue::MakeUBits(4, 3)},
+                BytecodeInterpreterOptions(), /*import_data=*/nullptr,
+                &events));
+  EXPECT_EQ(value, InterpValue::MakeUnit());
+  EXPECT_TRUE(events.GetTraceMessageStrings().empty());
+  EXPECT_THAT(events.GetEmittedStrings(),
+              ::testing::ElementsAre("0xa | ", "3|13"));
+}
+
+TEST_F(BytecodeInterpreterTest, EmitCellsWithStringLiterals) {
+  constexpr std::string_view kProgram = R"(
+fn main(a: u4, b: u4) {
+  emit_cells!(a, b, "zero");
+  emit_cells!("zero");
+  emit_cells!("left", "right");
+  emit_cells!("tag", a, "{literal}");
+}
+)";
+  DslxInterpreterEvents events;
+  XLS_ASSERT_OK_AND_ASSIGN(
+      InterpValue value,
+      Interpret(kProgram, "main",
+                {InterpValue::MakeUBits(4, 10), InterpValue::MakeUBits(4, 3)},
+                BytecodeInterpreterOptions(), /*import_data=*/nullptr,
+                &events));
+  EXPECT_EQ(value, InterpValue::MakeUnit());
+  EXPECT_THAT(events.GetEmittedStrings(),
+              ::testing::ElementsAre("10|3|zero", "zero", "left|right",
+                                     "tag|10|{literal}"));
+
+  DslxInterpreterEvents hex_events;
+  XLS_ASSERT_OK_AND_ASSIGN(
+      InterpValue hex_value,
+      Interpret(kProgram, "main",
+                {InterpValue::MakeUBits(4, 10), InterpValue::MakeUBits(4, 3)},
+                BytecodeInterpreterOptions().format_preference(
+                    FormatPreference::kHex),
+                /*import_data=*/nullptr, &hex_events));
+  EXPECT_EQ(hex_value, InterpValue::MakeUnit());
+  EXPECT_THAT(hex_events.GetEmittedStrings(),
+              ::testing::ElementsAre("0xa|0x3|zero", "zero", "left|right",
+                                     "tag|0xa|{literal}"));
+}
+
 // TODO(meheff): 2024/06/25 Enable auto-formatting of assert_eq messages in
 // structs.
 TEST(DISABLED_BytecodeInterpreterTest, AssertEqFailStructAutoFormatMixed) {

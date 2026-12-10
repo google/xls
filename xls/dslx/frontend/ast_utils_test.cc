@@ -405,5 +405,30 @@ fn f<N: u32, T: type, UNUSED: u32>(
       {unused_def}, {a_type, b_type, c_type, d_type}));
 }
 
+TEST(AstUtilsTest, IsEmitMacro) {
+  const std::string kProgram = R"(
+fn f(x: u32) {
+  emit_fmt!("{}", x);
+  emit_cells!(x);
+  trace_fmt!("{}", x);
+  assert_fmt!(x == u32:0, "ok");
+}
+)";
+  FileTable file_table;
+  XLS_ASSERT_OK_AND_ASSIGN(auto module, ParseModule(kProgram, "fake_path.x",
+                                                    "the_module", file_table));
+  Function* f = module->GetFunctionByName().at("f");
+  ASSERT_EQ(f->body()->statements().size(), 4);
+
+  auto get_macro = [&](int idx) -> const FormatMacro& {
+    return *absl::down_cast<const FormatMacro*>(
+        std::get<Expr*>(f->body()->statements()[idx]->wrapped()));
+  };
+  EXPECT_TRUE(IsEmitMacro(get_macro(0)));
+  EXPECT_TRUE(IsEmitMacro(get_macro(1)));
+  EXPECT_FALSE(IsEmitMacro(get_macro(2)));
+  EXPECT_FALSE(IsEmitMacro(get_macro(3)));
+}
+
 }  // namespace
 }  // namespace xls::dslx

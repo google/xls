@@ -1359,10 +1359,14 @@ class InferenceTableConverterImpl : public InferenceTableConverter,
       }
       // `FormatMacro` is essentially an invocation of a "parametric builtin"
       // represented with a custom node, so it meets the condition in
-      // `ConvertInvocation` for the caller to require an implicit token.
-      std::optional<const Function*> caller = GetContainingFunction(node);
-      if (caller.has_value()) {
-        ti->NoteRequiresImplicitToken(**caller, true);
+      // `ConvertInvocation` for the caller to require an implicit token
+      // (except for `emit_fmt!` / `emit_cells!`, which are only used during
+      // bytecode interpretation and cannot be lowered to IR).
+      if (!IsEmitMacro(*fmt)) {
+        std::optional<const Function*> caller = GetContainingFunction(node);
+        if (caller.has_value()) {
+          ti->NoteRequiresImplicitToken(**caller, true);
+        }
       }
     }
 

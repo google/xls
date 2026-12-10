@@ -48,6 +48,8 @@
 #include "xls/dslx/frontend/scanner.h"
 #include "xls/dslx/virtualizable_file_system.h"
 #include "xls/ir/channel.h"
+#include "xls/ir/format_preference.h"
+#include "xls/ir/format_strings.h"
 
 namespace xls::dslx {
 
@@ -6676,6 +6678,55 @@ struct S {
   EXPECT_THAT(Parse(kProgram),
               StatusIs(absl::StatusCode::kInvalidArgument,
                        HasSubstr("#[tabulate] is only valid on a function.")));
+}
+
+TEST_F(ParserTest, EmitFmtAndEmitCellsMacros) {
+  constexpr std::string_view kProgram = R"(fn f(a: u3, b: u3) {
+    emit_fmt!("{} | {:x}", a, b);
+    emit_cells!(a, b, "zero");
+})";
+  std::unique_ptr<Module> module = RoundTrip(kProgram);
+  ASSERT_NE(module, nullptr);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f,
+                           module->GetMemberOrError<Function>("f"));
+  ASSERT_EQ(f->body()->statements().size(), 2);
+  auto* fmt_macro = dynamic_cast<FormatMacro*>(
+      std::get<Expr*>(f->body()->statements()[0]->wrapped()));
+  ASSERT_NE(fmt_macro, nullptr);
+  EXPECT_EQ(fmt_macro->macro(), "emit_fmt!");
+  EXPECT_EQ(fmt_macro->args().size(), 2);
+
+  auto* cells_macro = dynamic_cast<FormatMacro*>(
+      std::get<Expr*>(f->body()->statements()[1]->wrapped()));
+  ASSERT_NE(cells_macro, nullptr);
+  EXPECT_EQ(cells_macro->macro(), "emit_cells!");
+  EXPECT_EQ(cells_macro->args().size(), 3);
+  ASSERT_EQ(cells_macro->format().size(), 5);
+  EXPECT_EQ(cells_macro->format()[0], FormatStep(FormatPreference::kDefault));
+  EXPECT_EQ(cells_macro->format()[1], FormatStep(std::string("|")));
+  EXPECT_EQ(cells_macro->format()[2], FormatStep(FormatPreference::kDefault));
+  EXPECT_EQ(cells_macro->format()[3], FormatStep(std::string("|")));
+  EXPECT_EQ(cells_macro->format()[4], FormatStep(FormatPreference::kDefault));
+}
+
+TEST_F(ParserTest, EmitCellsEmptyArgsFailure) {
+  EXPECT_THAT(Parse(R"(fn f() { emit_cells!(); })"),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("emit_cells! macro must have at least 1 "
+                                 "argument.")));
+}
+
+TEST_F(ParserTest, EmitCellsParametricsFailure) {
+  EXPECT_THAT(Parse(R"(fn f(x: u3) { emit_cells!<u32:1>(x); })"),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("emit_cells! macro does not expect "
+                                 "parametric arguments.")));
+}
+
+TEST_F(ParserTest, EmitFmtNonLiteralFormatFailure) {
+  EXPECT_THAT(Parse(R"(fn f(x: u3) { emit_fmt!(x); })"),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Expected a literal format string")));
 }
 
 }  // namespace xls::dslx

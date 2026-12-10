@@ -117,6 +117,15 @@ absl::StatusOr<ValueFormatDescriptor> ExprToValueFormatDescriptor(
   return MakeValueFormatDescriptor(*maybe_type.value(), field_preference);
 }
 
+void AppendLiteralFormatStep(std::vector<FormatStep>& steps,
+                             std::string_view text) {
+  if (!steps.empty() && std::holds_alternative<std::string>(steps.back())) {
+    absl::StrAppend(&std::get<std::string>(steps.back()), text);
+  } else {
+    steps.push_back(std::string(text));
+  }
+}
+
 std::optional<ValueFormatDescriptor> GetFormatDescriptorFromNumber(
     const Number* node) {
   std::string text = node->ToStringNoType();
@@ -1076,6 +1085,43 @@ absl::Status BytecodeEmitter::HandleFormatMacro(const FormatMacro* node) {
     return absl::OkStatus();
   }
 
+  // For `emit_cells!`, inline literal `String` arguments directly into the
+  // format steps as text rather than lowering them to `u8[N]` arrays (which
+  // would otherwise format as numeric byte arrays).
+  if (node->macro() == "emit_cells!") {
+    XLS_RET_CHECK_EQ(OperandsExpectedByFormat(node->format()),
+                     node->args().size());
+    std::vector<FormatStep> steps;
+    std::vector<ValueFormatDescriptor> value_fmt_descs;
+    size_t arg_idx = 0;
+    for (const FormatStep& step : node->format()) {
+      if (std::holds_alternative<std::string>(step)) {
+        AppendLiteralFormatStep(steps, std::get<std::string>(step));
+        continue;
+      }
+      const Expr* arg = node->args().at(arg_idx++);
+      if (const auto* str = dynamic_cast<const String*>(arg)) {
+        AppendLiteralFormatStep(steps, str->text());
+        continue;
+      }
+      XLS_RETURN_IF_ERROR(arg->AcceptExpr(this));
+      FormatPreference preference = std::get<FormatPreference>(step);
+      if (options_.format_preference != FormatPreference::kDefault &&
+          preference == FormatPreference::kDefault) {
+        preference = options_.format_preference;
+      }
+      XLS_ASSIGN_OR_RETURN(
+          ValueFormatDescriptor value_fmt_desc,
+          ExprToValueFormatDescriptor(arg, type_info_, preference));
+      steps.push_back(preference);
+      value_fmt_descs.push_back(std::move(value_fmt_desc));
+    }
+    bytecode_.push_back(Bytecode(
+        node->span(), Bytecode::Op::kEmitFmt,
+        Bytecode::TraceData(std::move(steps), std::move(value_fmt_descs))));
+    return absl::OkStatus();
+  }
+
   for (const Expr* arg : node->args()) {
     XLS_RETURN_IF_ERROR(arg->AcceptExpr(this));
   }
@@ -1101,11 +1147,16 @@ absl::Status BytecodeEmitter::HandleFormatMacro(const FormatMacro* node) {
     value_fmt_descs.push_back(std::move(value_fmt_desc));
   }
 
-  CHECK(node->macro() == "trace_fmt!" || node->macro() == "vtrace_fmt!")
-      << "Expected trace_fmt! or vtrace_fmt! but got: " << node->macro();
   Bytecode::TraceData trace_data(
       std::vector<FormatStep>(node->format().begin(), node->format().end()),
       std::move(value_fmt_descs));
+  if (IsEmitMacro(*node)) {
+    bytecode_.push_back(
+        Bytecode(node->span(), Bytecode::Op::kEmitFmt, std::move(trace_data)));
+    return absl::OkStatus();
+  }
+  CHECK(node->macro() == "trace_fmt!" || node->macro() == "vtrace_fmt!")
+      << "Expected trace_fmt! or vtrace_fmt! but got: " << node->macro();
   bytecode_.push_back(
       Bytecode(node->span(), Bytecode::Op::kTraceFmt, std::move(trace_data)));
   return absl::OkStatus();

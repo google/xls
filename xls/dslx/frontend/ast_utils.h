@@ -65,6 +65,10 @@ bool IsTestProcDef(const ProcDef* p);
 // Returns true if `fn` is a test function or part of a test proc.
 bool IsTestFn(const Function* fn);
 
+// Returns true if `node` is a string emission format macro (`emit_fmt!` or
+// `emit_cells!`).
+bool IsEmitMacro(const FormatMacro& node);
+
 // Returns true if `callee` refers to a builtin function. If `callee` isn't a
 // NameRef, then this always returns false.
 //

@@ -15,6 +15,7 @@
 #include "xls/dslx/frontend/parser.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <initializer_list>
@@ -66,6 +67,7 @@
 #include "xls/ir/code_template.h"
 #include "xls/ir/foreign_function.h"
 #include "xls/ir/foreign_function_data.pb.h"
+#include "xls/ir/format_preference.h"
 #include "xls/ir/format_strings.h"
 #include "xls/ir/name_uniquer.h"
 
@@ -3378,14 +3380,42 @@ absl::StatusOr<Expr*> Parser::BuildAssertFmtMacro(
                                     args, condition);
 }
 
+absl::StatusOr<Expr*> Parser::BuildEmitCellsMacro(
+    const Span& span, std::string_view name, std::vector<Expr*> args,
+    const std::vector<ExprOrType>& parametrics) {
+  if (!parametrics.empty()) {
+    return ParseErrorStatus(
+        span, absl::Substitute("$0 macro does not expect parametric arguments.",
+                               name));
+  }
+  if (args.empty()) {
+    return ParseErrorStatus(
+        span,
+        absl::Substitute("$0 macro must have at least 1 argument.", name));
+  }
+  std::vector<FormatStep> steps;
+  steps.reserve(args.size() * 2 - 1);
+  for (size_t i = 0; i < args.size(); ++i) {
+    if (i > 0) {
+      steps.push_back(std::string("|"));
+    }
+    steps.push_back(FormatPreference::kDefault);
+  }
+  return module_->Make<FormatMacro>(span, std::string(name), std::move(steps),
+                                    std::move(args));
+}
+
 absl::StatusOr<Expr*> Parser::BuildMacroOrInvocation(
     const Span& span, Bindings& bindings, Expr* callee, std::vector<Expr*> args,
     std::vector<ExprOrType> parametrics) {
   if (auto* name_ref = dynamic_cast<NameRef*>(callee)) {
     if (auto* builtin = TryGet<BuiltinNameDef*>(name_ref->name_def())) {
       std::string name = builtin->identifier();
-      if (name == "trace_fmt!") {
+      if (name == "trace_fmt!" || name == "emit_fmt!") {
         return BuildFormatMacro(span, name, args, parametrics);
+      }
+      if (name == "emit_cells!") {
+        return BuildEmitCellsMacro(span, name, args, parametrics);
       }
       if (name == kAssertFmtMacroIdentifier) {
         return BuildAssertFmtMacro(span, name, args, parametrics);

@@ -4853,5 +4853,15 @@ fn f(a: u32, b: u32, c: u32, d: u32) -> u32 {
 )");
 }
 
+TEST_F(ModuleFmtTest, EmitFmtMacro) {
+  DoFmt(R"(fn fmt_row(a: u3, b: u3) { emit_fmt!("{:x} | {:x}", a, b); }
+)");
+}
+
+TEST_F(ModuleFmtTest, EmitCellsMacro) {
+  DoFmt(R"(fn fmt_row(a: u3, b: u3) { emit_cells!(a, b, "zero"); }
+)");
+}
+
 }  // namespace
 }  // namespace xls::dslx

@@ -162,7 +162,7 @@ bool DslxInterpreterEvents::operator==(
       return false;
     }
   }
-  return true;
+  return emitted_strings_ == other.emitted_strings_;
 }
 
 // How much to indent the data value in the trace emitted when sending/receiving
@@ -252,6 +252,10 @@ void DslxInterpreterEvents::AddAssertMessage(const FileTable& file_table,
   AssertMessageProto* am = proto_.add_assert_msgs();
   am->set_message(std::string{msg});
   SetLocationProto(am->mutable_location(), file_table, source_location);
+}
+
+void DslxInterpreterEvents::AddEmittedString(std::string_view str) {
+  emitted_strings_.emplace_back(str);
 }
 
 std::vector<std::string> DslxInterpreterEvents::GetTraceMessageStrings() const {
@@ -492,6 +496,10 @@ absl::Status BytecodeInterpreter::EvalNextInstruction() {
     }
     case Bytecode::Op::kDup: {
       XLS_RETURN_IF_ERROR(EvalDup(bytecode));
+      break;
+    }
+    case Bytecode::Op::kEmitFmt: {
+      XLS_RETURN_IF_ERROR(EvalEmitFmt(bytecode));
       break;
     }
     case Bytecode::Op::kEq: {
@@ -1005,6 +1013,20 @@ absl::Status BytecodeInterpreter::EvalMod(const Bytecode& bytecode) {
 absl::Status BytecodeInterpreter::EvalDup(const Bytecode& bytecode) {
   XLS_RET_CHECK(!stack_.empty());
   stack_.Push(stack_.PeekOrDie());
+  return absl::OkStatus();
+}
+
+absl::Status BytecodeInterpreter::EvalEmitFmt(const Bytecode& bytecode) {
+  XLS_ASSIGN_OR_RETURN(const Bytecode::TraceData* trace_data,
+                       bytecode.trace_data());
+  std::string emitted;
+  if (!trace_data->steps().empty()) {
+    XLS_ASSIGN_OR_RETURN(emitted, TraceDataToString(*trace_data, stack_));
+  }
+  if (events_.has_value()) {
+    events_->AddEmittedString(emitted);
+  }
+  stack_.Push(InterpValue::MakeUnit());
   return absl::OkStatus();
 }
 

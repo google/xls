@@ -2006,6 +2006,10 @@ std::string FormatMacro::ToStringInternal() const {
   if (verbosity_.has_value()) {
     absl::StrAppendFormat(&result, "%s, ", (*verbosity_)->ToString());
   }
+  if (macro_ == "emit_cells!") {
+    absl::StrAppend(&result, FormatArgs(), ")");
+    return result;
+  }
   absl::StrAppend(&result, "\"");
   for (const auto& step : format_) {
     if (std::holds_alternative<std::string>(step)) {

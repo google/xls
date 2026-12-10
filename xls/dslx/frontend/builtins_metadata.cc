@@ -76,6 +76,10 @@ const absl::flat_hash_map<std::string, BuiltinsData>& GetParametricBuiltins() {
             .allows_explicit_parametrics = false}},
           {"vtrace_fmt!",
            {.is_ast_node = true, .allows_explicit_parametrics = false}},
+          {"emit_fmt!",
+           {.is_ast_node = true, .allows_explicit_parametrics = false}},
+          {"emit_cells!",
+           {.is_ast_node = true, .allows_explicit_parametrics = false}},
 
           // -- Normal built-in functions
           //

@@ -1312,6 +1312,16 @@ fn f(x: u2, flag: bool) -> u2 {
               TypecheckSucceeds(::testing::_));
 }
 
+TEST(TypecheckV2FunctionTest, EmitFmtArgCountMismatchFails) {
+  EXPECT_THAT(
+      R"(
+fn fmt(a: u3) {
+    emit_fmt!("{} | {}", a);
+}
+)",
+      TypecheckFails(HasSubstr("emit_fmt! macro expects 2 argument(s)")));
+}
+
 TEST(TypecheckV2FunctionTest, CallingTestUtilitySucceeds) {
   EXPECT_THAT(R"(
 #[cfg(test)]

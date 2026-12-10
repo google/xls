@@ -587,5 +587,29 @@ TEST_F(IrConverterTest, NonSynthNoCover) {
   ExpectIr(converted);
 }
 
+TEST_F(IrConverterTest, EmitFmtInNormalFunctionFailsIrConversion) {
+  constexpr std::string_view program = R"(
+fn bad(x: u3) -> u3 {
+  emit_fmt!("{}", x);
+  x
+}
+)";
+  EXPECT_THAT(ConvertModuleForTest(program),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("emit_fmt! cannot be converted to IR")));
+}
+
+TEST_F(IrConverterTest, EmitCellsInNormalFunctionFailsIrConversion) {
+  constexpr std::string_view program = R"(
+fn bad(x: u3) -> u3 {
+  emit_cells!(x);
+  x
+}
+)";
+  EXPECT_THAT(ConvertModuleForTest(program),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("emit_cells! cannot be converted to IR")));
+}
+
 }  // namespace
 }  // namespace xls::dslx

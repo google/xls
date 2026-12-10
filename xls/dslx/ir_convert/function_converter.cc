@@ -2653,6 +2653,12 @@ absl::Status FunctionConverter::HandleAssertBuiltin(const Invocation* node,
 }
 
 absl::Status FunctionConverter::HandleFormatMacro(const FormatMacro* node) {
+  if (IsEmitMacro(*node)) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "%s cannot be converted to IR; it is only supported during bytecode "
+        "interpretation @ %s",
+        node->macro(), node->span().ToString(file_table())));
+  }
   XLS_RET_CHECK(implicit_token_data_.has_value())
       << "Invoking " << node->macro()
       << "(), but no implicit token is present for caller @ "

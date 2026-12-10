@@ -90,6 +90,9 @@ absl::StatusOr<Bytecode::Op> OpFromString(std::string_view s) {
   if (s == "dup") {
     return Bytecode::Op::kDup;
   }
+  if (s == "emit_fmt") {
+    return Bytecode::Op::kEmitFmt;
+  }
   if (s == "expand_tuple") {
     return Bytecode::Op::kExpandTuple;
   }
@@ -242,6 +245,8 @@ std::string OpToString(Bytecode::Op op) {
       return "div";
     case Bytecode::Op::kDup:
       return "dup";
+    case Bytecode::Op::kEmitFmt:
+      return "emit_fmt";
     case Bytecode::Op::kExpandTuple:
       return "expand_tuple";
     case Bytecode::Op::kEq:

@@ -282,6 +282,10 @@ bool IsTestFn(const Function* f) {
   return false;
 }
 
+bool IsEmitMacro(const FormatMacro& node) {
+  return node.macro() == "emit_fmt!" || node.macro() == "emit_cells!";
+}
+
 bool IsBuiltinFn(Expr* callee, std::optional<std::string_view> target) {
   BuiltinNameDef* bnd = GetBuiltinNameDef(callee);
   if (bnd == nullptr) {

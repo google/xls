@@ -40,6 +40,7 @@
 #include "absl/strings/substitute.h"
 #include "absl/types/optional_ref.h"
 #include "absl/types/variant.h"
+#include "xls/common/attribute_data.h"
 #include "xls/common/status/ret_check.h"
 #include "xls/common/status/status_macros.h"
 #include "xls/common/visitor.h"
@@ -1949,7 +1950,7 @@ class PopulateInferenceTableVisitor : public PopulateTableVisitor,
           DefineAndSetTypeVariable(node->args()[i], absl::StrCat("arg", i)));
     }
 
-    if (node->macro() == "assert_fmt!") {
+    if (node->macro() == "assert_fmt!" || IsEmitMacro(*node)) {
       XLS_RETURN_IF_ERROR(table_.SetTypeAnnotation(
           node, CreateUnitTupleAnnotation(module_, node->span())));
     } else {
