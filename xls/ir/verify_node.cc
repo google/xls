@@ -800,7 +800,7 @@ class NodeChecker : public DfsVisitor {
   absl::Status HandlePrioritySel(PrioritySelect* sel) override {
     if (sel->operand_count() < 2) {
       return absl::InternalError(absl::StrFormat(
-          "Expected %s to have at least 3 operands", sel->GetName()));
+          "Expected %s to have at least 2 operands", sel->GetName()));
     }
     XLS_RETURN_IF_ERROR(ExpectOperandHasBitsType(sel, /*operand_no=*/0));
     int64_t selector_width = sel->selector()->BitCountOrDie();

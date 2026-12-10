@@ -982,10 +982,6 @@ absl::StatusOr<BValue> Parser::ParseNode(
           arg_parser.AddKeywordArg<std::vector<BValue>>("cases");
       BValue* default_value = arg_parser.AddKeywordArg<BValue>("default");
       XLS_ASSIGN_OR_RETURN(operands, arg_parser.Run(/*arity=*/1));
-      if (case_args->empty()) {
-        return absl::InvalidArgumentError(absl::StrFormat(
-            "Expected at least 1 case @ %s", op_token.pos().ToHumanString()));
-      }
       bvalue = fb->PrioritySelect(operands[0], *case_args, *default_value, *loc,
                                   node_name);
       break;
@@ -996,9 +992,10 @@ absl::StatusOr<BValue> Parser::ParseNode(
       std::optional<BValue>* default_value =
           arg_parser.AddOptionalKeywordArg<BValue>("default");
       XLS_ASSIGN_OR_RETURN(operands, arg_parser.Run(/*arity=*/1));
-      if (case_args->empty()) {
-        return absl::InvalidArgumentError(absl::StrFormat(
-            "Expected at least 1 case @ %s", op_token.pos().ToHumanString()));
+      if (case_args->empty() && !default_value->has_value()) {
+        return absl::InvalidArgumentError(
+            absl::StrFormat("Expected at least 1 case or a default value @ %s",
+                            op_token.pos().ToHumanString()));
       }
       bvalue =
           fb->Select(operands[0], *case_args, *default_value, *loc, node_name);

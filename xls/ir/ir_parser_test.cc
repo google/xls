@@ -1506,4 +1506,35 @@ TEST(IrParserTest, StateElementToStringWithPos) {
             "pos=[(1,10,5)])");
 }
 
+TEST(IrParserTest, EmptyCasesSelectAndPrioritySelect) {
+  constexpr std::string_view kProgram = R"(package test
+
+fn f(s0: bits[0], s2: bits[2], d: bits[8]) -> (bits[8], bits[8], bits[8]) {
+  ps: bits[8] = priority_sel(s0, cases=[], default=d)
+  sel0: bits[8] = sel(s0, cases=[], default=d)
+  sel2: bits[8] = sel(s2, cases=[], default=d)
+  ret out: (bits[8], bits[8], bits[8]) = tuple(ps, sel0, sel2)
+}
+)";
+  XLS_ASSERT_OK_AND_ASSIGN(auto package, Parser::ParsePackage(kProgram));
+  std::string dumped = package->DumpIr();
+  XLS_ASSERT_OK(Parser::ParsePackage(dumped));
+
+  constexpr std::string_view kBadSelNoDefault = R"(package test
+fn f(s2: bits[2]) -> bits[8] {
+  ret x: bits[8] = sel(s2, cases=[])
+}
+)";
+  EXPECT_THAT(Parser::ParsePackage(kBadSelNoDefault),
+              StatusIs(absl::StatusCode::kInvalidArgument));
+
+  constexpr std::string_view kBadOneHotSel = R"(package test
+fn f(s0: bits[0]) -> bits[8] {
+  ret x: bits[8] = one_hot_sel(s0, cases=[])
+}
+)";
+  EXPECT_THAT(Parser::ParsePackage(kBadOneHotSel),
+              StatusIs(absl::StatusCode::kInvalidArgument));
+}
+
 }  // namespace xls
