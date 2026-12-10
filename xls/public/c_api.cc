@@ -29,6 +29,7 @@
 #include <utility>
 #include <vector>
 
+#include "absl/base/attributes.h"
 #include "absl/base/casts.h"
 #include "absl/container/btree_set.h"
 #include "absl/log/check.h"
@@ -1535,6 +1536,17 @@ void xls_aot_exec_context_free(struct xls_aot_exec_context* context) {
   delete context;
 }
 
+namespace {
+ABSL_ATTRIBUTE_NO_SANITIZE_CFI int64_t CallAotEntrypoint(
+    xls::JitFunctionType fn, const uint8_t* const* inputs,
+    uint8_t* const* outputs, void* temp_buffer, xls::InterpreterEvents* events,
+    xls::InstanceContext* instance_context, xls::JitRuntime* jit_runtime,
+    int64_t continuation_point) {
+  return fn(inputs, outputs, temp_buffer, events, instance_context, jit_runtime,
+            continuation_point);
+}
+}  // namespace
+
 int64_t xls_aot_entrypoint_trampoline(
     void* function_ptr, const uint8_t* const* inputs, uint8_t* const* outputs,
     void* temp_buffer, struct xls_aot_exec_context* context,
@@ -1549,9 +1561,10 @@ int64_t xls_aot_entrypoint_trampoline(
   CHECK_NE(assert_messages_count_out, nullptr);
 
   xls::JitFunctionType fn = absl::bit_cast<xls::JitFunctionType>(function_ptr);
-  int64_t continuation = fn(inputs, outputs, temp_buffer, &context->events,
-                            &context->instance_context,
-                            context->jit_runtime.get(), continuation_point);
+  int64_t continuation =
+      CallAotEntrypoint(fn, inputs, outputs, temp_buffer, &context->events,
+                        &context->instance_context, context->jit_runtime.get(),
+                        continuation_point);
   *trace_messages_count_out = context->events.GetTraceMessages().size();
   *assert_messages_count_out = context->events.GetAssertMessages().size();
   return continuation;
