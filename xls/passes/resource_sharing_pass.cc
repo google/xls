@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <iterator>
@@ -1511,78 +1512,517 @@ ResourceSharingPass::LegalizeBinaryFoldingActions(
                         modified || sequence_modified);
 }
 
-// This function sorts the folding actions given as input in descending order
-// based on the amount of area they save.
-void SortFoldingActionsInDescendingOrderOfTheirAreaSavings(
-    std::vector<std::unique_ptr<NaryFoldingAction>>& folding_actions,
-    TimingAnalysis& ta) {
-  auto area_comparator =
-      [&ta](const std::unique_ptr<NaryFoldingAction>& f0,
-            const std::unique_ptr<NaryFoldingAction>& f1) -> bool {
-    // Prioritize folding actions that save more area
-    double area_f0 = f0->area_saved();
-    double area_f1 = f1->area_saved();
-    if (area_f0 > area_f1) {
+namespace {
+
+using NaryFolds = std::vector<std::unique_ptr<NaryFoldingAction>>;
+// Each function key is a temporary function created by an equivalence mapper to
+// represent how a folded node is decomposed.
+using DecompOverheadMap = absl::flat_hash_map<FunctionBase*, double>;
+
+struct ActionTiming {
+  int64_t delay_increase = 0;
+  double delay_spread = 0.0;
+};
+
+// Returns the delay increase and delay spread for the given folding action.
+ActionTiming ComputeActionTiming(const NaryFoldingAction& folding,
+                                 const CriticalPathDelayAnalysis& node_delay) {
+  // Get the information about the destination of the folding.
+  Node* to = folding.GetTo();
+  int64_t to_delay = *node_delay.GetInfo(to);
+
+  double delay_spread = 0.0;
+  // Estimate the delay increase for the destination of the folding.
+  int64_t min_delay = to_delay;
+  int64_t max_delay = to_delay;
+  for (const NaryFoldingAction::NodeVisibility& from : folding.GetFrom()) {
+    delay_spread += GetDelaySpreadBetweenNodes(from.node, to, node_delay);
+    int64_t from_delay = *node_delay.GetInfo(from.node);
+    min_delay = std::min(min_delay, from_delay);
+    max_delay = std::max(max_delay, from_delay);
+  }
+  return ActionTiming{
+      .delay_increase = max_delay - min_delay,
+      .delay_spread = delay_spread,
+  };
+}
+
+// Sorts folding entries in descending order of score (usually a function of
+// area), breaking ties by timing impact (a function of delay increase and delay
+// spread), then destination node/part ID, then source node/part IDs.
+template <typename T, typename ScoreFn, typename ActionFn, typename TimingFn>
+void SortFoldingsByDescendingScoreThenDelayAndNodeId(std::vector<T>& items,
+                                                     ScoreFn score,
+                                                     ActionFn representative,
+                                                     TimingFn timing) {
+  absl::c_sort(items, [&](const T& item0, const T& item1) -> bool {
+    // Prioritize folding actions with higher score.
+    auto score_f0 = score(item0);
+    auto score_f1 = score(item1);
+    if (score_f0 > score_f1) {
       return true;
     }
-    if (area_f0 < area_f1) {
+    if (score_f0 < score_f1) {
       return false;
     }
-    CHECK_EQ(area_f0, area_f1);
+    CHECK(score_f0 == score_f1);
 
-    // The two folding actions given as input save the same amount of area.
+    // The two folding actions given as input have the same score.
     // Prioritize folding actions that have:
     // - a smaller square distance between the delays of the IR nodes involved
-    // in them that have sources, and
+    //   in them that have sources, and
     // - a smaller perturbation to the destination of the folding action.
-    int64_t f0_id = f0->GetTo()->id();
-    int64_t f1_id = f1->GetTo()->id();
-    uint64_t f0_delay_delta = ta.GetDelayIncrease(*f0);
-    uint64_t f1_delay_delta = ta.GetDelayIncrease(*f1);
-    double f0_delay_spread = ta.GetDelaySpread(*f0);
-    double f1_delay_spread = ta.GetDelaySpread(*f1);
-    const double kDelayDeltaWeight =
+    const NaryFoldingAction& f0 = representative(item0);
+    const NaryFoldingAction& f1 = representative(item1);
+    ActionTiming t0 = timing(f0);
+    ActionTiming t1 = timing(f1);
+    int64_t f0_id = f0.GetTo()->id();
+    int64_t f1_id = f1.GetTo()->id();
+    constexpr double kDelayDeltaWeight =
         1.01;  // We care more about the delay
                // increase to the destination of the
                // folding action than the delay spread.
     double f0_delay_total =
-        (static_cast<double>(f0_delay_delta) * kDelayDeltaWeight) +
-        f0_delay_spread;
+        (static_cast<double>(t0.delay_increase) * kDelayDeltaWeight) +
+        t0.delay_spread;
     double f1_delay_total =
-        (static_cast<double>(f1_delay_delta) * kDelayDeltaWeight) +
-        f1_delay_spread;
+        (static_cast<double>(t1.delay_increase) * kDelayDeltaWeight) +
+        t1.delay_spread;
 
     // Certain nodes (Add and DynamicBitSlice) behave differently than others.
     // They tend to lead to better area savings even when their folding leads to
     // higher delay spread. We ignore their delay information as those with
     // higher delay spread still can yield better area savings, and we
     // prioritize larger node IDs to maintain pre-existing arbitrary behavior.
-    bool f0_special = f0->GetTo()->OpIn({Op::kAdd, Op::kDynamicBitSlice});
-    bool f1_special = f1->GetTo()->OpIn({Op::kAdd, Op::kDynamicBitSlice});
-    if (f0_special) {
+    if (f0.GetTo()->OpIn({Op::kAdd, Op::kDynamicBitSlice})) {
       f0_delay_total = 0;
       f0_id *= -1;
     }
-    if (f1_special) {
+    if (f1.GetTo()->OpIn({Op::kAdd, Op::kDynamicBitSlice})) {
       f1_delay_total = 0;
       f1_id *= -1;
     }
 
-    if (auto cmp = std::make_tuple(f0_delay_total, f0_id, f0->GetToId()) <=>
-                   std::make_tuple(f1_delay_total, f1_id, f1->GetToId());
+    if (auto cmp = std::make_tuple(f0_delay_total, f0_id, f0.GetToId()) <=>
+                   std::make_tuple(f1_delay_total, f1_id, f1.GetToId());
         cmp != 0) {
       return cmp < 0;
     }
 
-    // Tie break on source nodes
+    // Tie break on source nodes.
     return absl::c_lexicographical_compare(
-        f0->GetFrom(), f1->GetFrom(),
+        f0.GetFrom(), f1.GetFrom(),
         [](const NaryFoldingAction::NodeVisibility& a,
            const NaryFoldingAction::NodeVisibility& b) {
           return a.GetNodeOrPartId() < b.GetNodeOrPartId();
         });
+  });
+}
+
+// Visits each decomposition function referenced by `action`. Yields the same
+// function more than once if `action` folds 2+ parts of one decomposition.
+void ForEachActionDecomp(const NaryFoldingAction& action,
+                         absl::FunctionRef<void(FunctionBase*)> visitor) {
+  if (action.to_composition().has_value()) {
+    visitor(action.to_composition()->part->function_base());
+  }
+  for (const NaryFoldingAction::NodeVisibility& from : action.GetFrom()) {
+    if (from.composition.has_value()) {
+      visitor(from.composition->part->function_base());
+    }
+  }
+}
+
+// Returns unique decomposition functions referenced by `action` in
+// `ForEachActionDecomp` visitation order.
+std::vector<FunctionBase*> ActionDecompFuncs(const NaryFoldingAction& action) {
+  std::vector<FunctionBase*> decomps;
+  absl::flat_hash_set<FunctionBase*> seen;
+  ForEachActionDecomp(action, [&](FunctionBase* decomp_fn) {
+    if (seen.insert(decomp_fn).second) {
+      decomps.push_back(decomp_fn);
+    }
+  });
+  return decomps;
+}
+
+// Computes area overhead once per temporary decomposition function; ensures
+// profitability checks do not double count shared overheads.
+absl::StatusOr<DecompOverheadMap> ComputeDecompOverheads(
+    const FoldingGraph& folding_graph, const AreaEstimator& area_estimator) {
+  DecompOverheadMap decomp_overheads;
+  auto record = [&](const std::optional<CompositionPart>& comp,
+                    Node* original_node) -> absl::Status {
+    if (!comp.has_value()) {
+      return absl::OkStatus();
+    }
+    FunctionBase* decomp_fn = comp->part->function_base();
+    auto [it, inserted] = decomp_overheads.try_emplace(decomp_fn, 0.0);
+    if (!inserted) {
+      return absl::OkStatus();
+    }
+    XLS_ASSIGN_OR_RETURN(
+        double overhead,
+        comp->mapping->EstimateAreaOverhead(
+            area_estimator, original_node->operands(), original_node));
+    it->second = overhead;
+    return absl::OkStatus();
   };
-  absl::c_sort(folding_actions, area_comparator);
+  for (const BinaryFoldingAction* edge : folding_graph.GetEdges()) {
+    XLS_RETURN_IF_ERROR(record(edge->to_composition(), edge->GetTo()));
+    XLS_RETURN_IF_ERROR(record(edge->from_composition(), edge->GetFrom()));
+  }
+  return decomp_overheads;
+}
+
+// A connected component of folding actions sharing temporary decomposition
+// functions (`part->function_base()`) across sources/destinations. Individual
+// action `area_saved()` only account for node/part savings. `net_area_saved`
+// accounts for both decomposition overheads and all fold's `area_saved()`.
+struct FoldingGroup {
+  NaryFolds actions;
+  double net_area_saved = 0.0;
+};
+
+struct DecompGroupScore {
+  // Total area saved if performing all folds in the group after decomposing.
+  double area_saved = 0.0;
+  // The cost in area of decomposing if no sharing is performed.
+  double decomp_overhead = 0.0;
+  // Decomposition with the lowest margin (`incident_fold_savings -
+  // decomp_overhead`), or `nullptr` when the group has no decomposed actions.
+  FunctionBase* worst_decomp = nullptr;
+  // When `worst_decomp_margin < 0`, assuming non-negative overheads, dropping
+  // `worst_decomp` strictly increases net area saved.
+  double worst_decomp_margin = 0.0;
+
+  double net_area_saved() const { return area_saved - decomp_overhead; }
+};
+
+// Partitions `folding_actions` into connected components by shared temporary
+// decomposition functions. Ensures determinism by preserving the order the
+// foldings are passed in.
+std::vector<NaryFolds> GroupActionsBySharedDecomp(NaryFolds folding_actions) {
+  if (folding_actions.empty()) {
+    return {};
+  }
+
+  // Union decomposition functions that both are used by the same folding.
+  UnionFind<FunctionBase*> decomp_uf;
+  std::vector<FunctionBase*> first_decomp(folding_actions.size(), nullptr);
+  for (size_t i = 0; i < folding_actions.size(); ++i) {
+    for (FunctionBase* decomp_fn : ActionDecompFuncs(*folding_actions[i])) {
+      decomp_uf.Insert(decomp_fn);
+      if (first_decomp[i] == nullptr) {
+        first_decomp[i] = decomp_fn;
+      } else {
+        decomp_uf.Union(first_decomp[i], decomp_fn);
+      }
+    }
+  }
+
+  // Group folding actions by union-ed set of decomposition functions.
+  std::vector<NaryFolds> groups;
+  absl::flat_hash_map<FunctionBase*, size_t> root_to_group;
+  for (size_t i = 0; i < folding_actions.size(); ++i) {
+    if (first_decomp[i] == nullptr) {
+      groups.emplace_back().push_back(std::move(folding_actions[i]));
+      continue;
+    }
+    FunctionBase* root = decomp_uf.Find(first_decomp[i]);
+    auto [it, inserted] = root_to_group.try_emplace(root, groups.size());
+    if (inserted) {
+      groups.emplace_back();
+    }
+    groups[it->second].push_back(std::move(folding_actions[i]));
+  }
+  return groups;
+}
+
+// Tallies area saved by a group of foldings actions, the decomposition
+// overheads that are needed to perform the folds, and the decomposition with
+// the smallest net area saved after decomposing/enabling folds in the group.
+DecompGroupScore ScoreDecompGroup(
+    absl::Span<const std::unique_ptr<NaryFoldingAction>> actions,
+    const DecompOverheadMap& decomp_overheads) {
+  double area_saved = 0.0;
+  double total_decomp_overhead = 0.0;
+  std::vector<FunctionBase*> decomp_order;
+  absl::flat_hash_map<FunctionBase*, double> incident_fold_savings_by_decomp;
+  for (const std::unique_ptr<NaryFoldingAction>& action : actions) {
+    double action_area = action->area_saved();
+    area_saved += action_area;
+    for (FunctionBase* decomp_fn : ActionDecompFuncs(*action)) {
+      auto [it, inserted] =
+          incident_fold_savings_by_decomp.try_emplace(decomp_fn, 0.0);
+      if (inserted) {
+        decomp_order.push_back(decomp_fn);
+        total_decomp_overhead += decomp_overheads.at(decomp_fn);
+      }
+      it->second += action_area;
+    }
+  }
+
+  FunctionBase* worst_decomp = nullptr;
+  double worst_decomp_margin = 0.0;
+  for (FunctionBase* decomp_fn : decomp_order) {
+    double incident_fold_savings =
+        incident_fold_savings_by_decomp.at(decomp_fn);
+    double decomp_overhead = decomp_overheads.at(decomp_fn);
+    double margin = incident_fold_savings - decomp_overhead;
+    if (worst_decomp == nullptr || margin < worst_decomp_margin) {
+      worst_decomp = decomp_fn;
+      worst_decomp_margin = margin;
+    }
+  }
+  return DecompGroupScore{
+      .area_saved = area_saved,
+      .decomp_overhead = total_decomp_overhead,
+      .worst_decomp = worst_decomp,
+      .worst_decomp_margin = worst_decomp_margin,
+  };
+}
+
+// Partitions `actions` into connected components by shared decomposition and
+// keeps components whose net area saved (`area_saved - decomp_overhead`) meets
+// `min_area_savings` and whose decompositions each have non-negative margin.
+// Dropping negative-margin decompositions also drops actions that depend on it.
+std::vector<FoldingGroup> PruneUnprofitableDecompositions(
+    NaryFolds actions, const DecompOverheadMap& decomp_overheads,
+    double min_area_savings) {
+  // Preserves the original component's order of foldings.
+  std::vector<NaryFolds> worklist;
+  auto enqueue_components = [&](NaryFolds items) {
+    std::vector<NaryFolds> groups =
+        GroupActionsBySharedDecomp(std::move(items));
+    worklist.insert(worklist.end(), std::make_move_iterator(groups.rbegin()),
+                    std::make_move_iterator(groups.rend()));
+  };
+  enqueue_components(std::move(actions));
+
+  std::vector<FoldingGroup> profitable;
+  while (!worklist.empty()) {
+    NaryFolds component = std::move(worklist.back());
+    worklist.pop_back();
+
+    DecompGroupScore score = ScoreDecompGroup(component, decomp_overheads);
+    if (score.worst_decomp == nullptr ||
+        (score.net_area_saved() >= min_area_savings &&
+         score.worst_decomp_margin >= 0)) {
+      profitable.push_back(FoldingGroup{
+          .actions = std::move(component),
+          .net_area_saved = score.net_area_saved(),
+      });
+      continue;
+    }
+
+    std::erase_if(component,
+                  [&](const std::unique_ptr<NaryFoldingAction>& action) {
+                    return absl::c_linear_search(ActionDecompFuncs(*action),
+                                                 score.worst_decomp);
+                  });
+    enqueue_components(std::move(component));
+  }
+  return profitable;
+}
+
+// Legalizes each decomposed group before ordering them by profitability.
+absl::StatusOr<NaryFolds> OrderProfitableFoldingGroups(
+    NaryFolds actions,
+    const absl::btree_set<ResourceSharingPass::MutuallyExclPair>&
+        mutual_exclusivity,
+    const NodeBackwardDependencyAnalysis& nda,
+    const AreaEstimator& area_estimator,
+    const CriticalPathDelayAnalysis& critical_path_delay,
+    const DecompOverheadMap& decomp_overheads,
+    const ResourceSharingPass::Config& config) {
+  std::vector<FoldingGroup> profitable_groups;
+  for (NaryFolds& group : GroupActionsBySharedDecomp(std::move(actions))) {
+    if (!ActionDecompFuncs(*group.front()).empty()) {
+      XLS_ASSIGN_OR_RETURN(
+          std::tie(group, std::ignore),
+          ResourceSharingPass::LegalizeSequenceOfFolding(
+              group, mutual_exclusivity, nda, area_estimator, config));
+    }
+    for (FoldingGroup& kept : PruneUnprofitableDecompositions(
+             std::move(group), decomp_overheads, config.min_area_savings)) {
+      profitable_groups.push_back(std::move(kept));
+    }
+  }
+
+  SortFoldingsByDescendingScoreThenDelayAndNodeId(
+      profitable_groups, [](const FoldingGroup& g) { return g.net_area_saved; },
+      [](const FoldingGroup& g) -> const NaryFoldingAction& {
+        return *g.actions.front();
+      },
+      [&](const NaryFoldingAction& f) {
+        return ComputeActionTiming(f, critical_path_delay);
+      });
+
+  NaryFolds ordered;
+  for (FoldingGroup& group : profitable_groups) {
+    for (std::unique_ptr<NaryFoldingAction>& action : group.actions) {
+      ordered.push_back(std::move(action));
+    }
+  }
+  return ordered;
+}
+
+// Returns the prefix/subset of `group` whose cumulative delay increase fits
+// within `remaining_budget`.
+NaryFolds FilterGroupByDelayBudget(
+    NaryFolds group, const CriticalPathDelayAnalysis& critical_path_delay,
+    uint64_t remaining_budget) {
+  NaryFolds within_budget;
+  for (std::unique_ptr<NaryFoldingAction>& action : group) {
+    uint64_t delay_increase =
+        ComputeActionTiming(*action, critical_path_delay).delay_increase;
+    if (delay_increase <= remaining_budget) {
+      remaining_budget -= delay_increase;
+      within_budget.push_back(std::move(action));
+    }
+  }
+  return within_budget;
+}
+
+// Returns all unique temporary decomposition functions referenced by `actions`.
+absl::flat_hash_set<FunctionBase*> CollectDecomps(
+    absl::Span<const std::unique_ptr<NaryFoldingAction>> actions) {
+  absl::flat_hash_set<FunctionBase*> decomps;
+  for (const std::unique_ptr<NaryFoldingAction>& action : actions) {
+    ForEachActionDecomp(
+        *action, [&](FunctionBase* decomp_fn) { decomps.insert(decomp_fn); });
+  }
+  return decomps;
+}
+
+// Removes all actions referencing any decomposition in `decomps_to_drop` and
+// returns the number of removed actions.
+size_t EraseActionsWithDecomps(
+    NaryFolds& actions,
+    const absl::flat_hash_set<FunctionBase*>& decomps_to_drop) {
+  return std::erase_if(
+      actions, [&](const std::unique_ptr<NaryFoldingAction>& action) {
+        bool dropped = false;
+        ForEachActionDecomp(*action, [&](FunctionBase* decomp_fn) {
+          dropped |= decomps_to_drop.contains(decomp_fn);
+        });
+        return dropped;
+      });
+}
+
+// Applies `max_delay_increase` and `PruneUnprofitableDecompositions` per
+// connected group. Stops at the first group that drops any decomposition and
+// returns those pruned decompositions so the caller can remove them from
+// candidates and re-legalize before judging lower-ranked groups.
+absl::StatusOr<std::pair<NaryFolds, absl::flat_hash_set<FunctionBase*>>>
+BudgetAndPruneGroups(NaryFolds legalized,
+                     const CriticalPathDelayAnalysis& critical_path_delay,
+                     const DecompOverheadMap& decomp_overheads,
+                     const ResourceSharingPass::Config& config) {
+  NaryFolds selected;
+  uint64_t remaining_budget = config.max_delay_increase;
+  for (NaryFolds& group : GroupActionsBySharedDecomp(std::move(legalized))) {
+    absl::flat_hash_set<FunctionBase*> group_decomps = CollectDecomps(group);
+    NaryFolds within_budget = FilterGroupByDelayBudget(
+        std::move(group), critical_path_delay, remaining_budget);
+
+    absl::flat_hash_set<FunctionBase*> kept_decomps;
+    for (FoldingGroup& kept : PruneUnprofitableDecompositions(
+             std::move(within_budget), decomp_overheads,
+             config.min_area_savings)) {
+      for (std::unique_ptr<NaryFoldingAction>& action : kept.actions) {
+        ForEachActionDecomp(*action, [&](FunctionBase* decomp_fn) {
+          kept_decomps.insert(decomp_fn);
+        });
+        uint64_t delay_increase =
+            ComputeActionTiming(*action, critical_path_delay).delay_increase;
+        XLS_RET_CHECK_LE(delay_increase, remaining_budget);
+        remaining_budget -= delay_increase;
+        selected.push_back(std::move(action));
+      }
+    }
+
+    absl::flat_hash_set<FunctionBase*> pruned_decomps;
+    for (FunctionBase* decomp_fn : group_decomps) {
+      if (!kept_decomps.contains(decomp_fn)) {
+        pruned_decomps.insert(decomp_fn);
+      }
+    }
+    if (!pruned_decomps.empty()) {
+      return std::make_pair(NaryFolds{}, std::move(pruned_decomps));
+    }
+  }
+  return std::make_pair(std::move(selected),
+                        absl::flat_hash_set<FunctionBase*>{});
+}
+
+// Legalizes `actions` and filters by `max_delay_increase`. When
+// `decomp_overheads` is provided, orders profitable decomposition groups first,
+// evaluates connected groups atomically against the delay budget, and drops
+// any decomposition pruned after legalization/budgeting so it neither consumes
+// delay budget nor evicts lower-ranked folds.
+absl::StatusOr<NaryFolds> LegalizeAndFilterByDelayBudget(
+    NaryFolds actions,
+    const absl::btree_set<ResourceSharingPass::MutuallyExclPair>&
+        mutual_exclusivity,
+    const NodeBackwardDependencyAnalysis& nda,
+    const AreaEstimator& area_estimator,
+    const CriticalPathDelayAnalysis& critical_path_delay,
+    absl::optional_ref<const DecompOverheadMap> decomp_overheads,
+    const ResourceSharingPass::Config& config) {
+  if (!decomp_overheads.has_value() || decomp_overheads->empty()) {
+    XLS_ASSIGN_OR_RETURN(
+        std::tie(actions, std::ignore),
+        ResourceSharingPass::LegalizeSequenceOfFolding(
+            actions, mutual_exclusivity, nda, area_estimator, config));
+    return FilterGroupByDelayBudget(std::move(actions), critical_path_delay,
+                                    config.max_delay_increase);
+  }
+
+  XLS_ASSIGN_OR_RETURN(
+      NaryFolds candidates,
+      OrderProfitableFoldingGroups(std::move(actions), mutual_exclusivity, nda,
+                                   area_estimator, critical_path_delay,
+                                   *decomp_overheads, config));
+
+  // Each iteration either finishes with no pruned decompositions or erases at
+  // least one candidate action referencing a pruned decomposition.
+  while (!candidates.empty()) {
+    XLS_ASSIGN_OR_RETURN(
+        (auto [legalized, unused]),
+        ResourceSharingPass::LegalizeSequenceOfFolding(
+            candidates, mutual_exclusivity, nda, area_estimator, config));
+    XLS_ASSIGN_OR_RETURN(
+        (auto [selected, pruned_decomps]),
+        BudgetAndPruneGroups(std::move(legalized), critical_path_delay,
+                             *decomp_overheads, config));
+    if (pruned_decomps.empty()) {
+      return std::move(selected);
+    }
+    XLS_RET_CHECK_GT(EraseActionsWithDecomps(candidates, pruned_decomps), 0);
+  }
+  return NaryFolds{};
+}
+
+}  // namespace
+
+// This function sorts the folding actions given as input in descending order
+// based on the amount of area they save.
+void SortFoldingActionsInDescendingOrderOfTheirAreaSavings(
+    std::vector<std::unique_ptr<NaryFoldingAction>>& folding_actions,
+    TimingAnalysis& ta) {
+  SortFoldingsByDescendingScoreThenDelayAndNodeId(
+      folding_actions,
+      [](const std::unique_ptr<NaryFoldingAction>& f) {
+        return f->area_saved();
+      },
+      [](const std::unique_ptr<NaryFoldingAction>& f)
+          -> const NaryFoldingAction& { return *f; },
+      [&ta](const NaryFoldingAction& f) {
+        return ActionTiming{.delay_increase = ta.GetDelayIncrease(f),
+                            .delay_spread = ta.GetDelaySpread(f)};
+      });
 }
 
 // The edges that fold into the given destination node.
@@ -1903,11 +2343,15 @@ SelectFoldingActions(
   // instances to ensure deterministic ordering.
   XLS_RETURN_IF_ERROR(VerifyUniqueCompositionIds(folding_graph->GetEdges()));
   std::vector<std::unique_ptr<NaryFoldingAction>> folding_actions_to_perform;
+  std::optional<DecompOverheadMap> decomp_overheads;
   VLOG(3) << "Choosing the best folding actions";
 
   // Decide the sub-set of legal folding actions to perform
   switch (heuristics) {
     case ResourceSharingPass::ProfitabilityGuard::kInDegree: {
+      XLS_ASSIGN_OR_RETURN(
+          decomp_overheads,
+          ComputeDecompOverheads(*folding_graph, area_estimator));
       XLS_ASSIGN_OR_RETURN(folding_actions_to_perform,
                            SelectFoldingActionsBasedOnInDegree(
                                context, folding_graph, mutual_exclusivity,
@@ -1941,30 +2385,22 @@ SelectFoldingActions(
     }
   }
 
-  // Make the current sequence of n-ary folding legal.
+  // Make the current sequence of n-ary folding legal and filter by delay
+  // budget.
   //
   // In more detail, at this point, every n-ary folding action is legal in
   // isolation.
   // However, a given n-ary folding action might be illegal if another one run
   // before.
-  XLS_ASSIGN_OR_RETURN(std::tie(folding_actions_to_perform, std::ignore),
-                       ResourceSharingPass::LegalizeSequenceOfFolding(
-                           folding_actions_to_perform, mutual_exclusivity, nda,
-                           area_estimator, config));
-
-  TimingAnalysis ta{folding_actions_to_perform, critical_path_delay};
-  std::vector<std::unique_ptr<NaryFoldingAction>>
-      foldings_within_delay_increase;
-  uint64_t total_delay_increase = 0;
-  for (auto& folding : folding_actions_to_perform) {
-    uint64_t delay_increase = ta.GetDelayIncrease(*folding);
-    if (total_delay_increase + delay_increase > config.max_delay_increase) {
-      continue;
-    }
-    total_delay_increase += delay_increase;
-    foldings_within_delay_increase.push_back(std::move(folding));
-  }
-  folding_actions_to_perform = std::move(foldings_within_delay_increase);
+  XLS_ASSIGN_OR_RETURN(
+      folding_actions_to_perform,
+      LegalizeAndFilterByDelayBudget(
+          std::move(folding_actions_to_perform), mutual_exclusivity, nda,
+          area_estimator, critical_path_delay,
+          decomp_overheads.has_value()
+              ? absl::optional_ref<const DecompOverheadMap>(*decomp_overheads)
+              : std::nullopt,
+          config));
 
   // Print the folding actions we selected
   if (VLOG_IS_ON(2)) {
@@ -1972,6 +2408,7 @@ SelectFoldingActions(
             << " folding actions to perform";
     for (const std::unique_ptr<NaryFoldingAction>& folding :
          folding_actions_to_perform) {
+      ActionTiming timing = ComputeActionTiming(*folding, critical_path_delay);
       VLOG(2) << "    To: " << folding->GetTo()->ToString();
       for (const NaryFoldingAction::NodeVisibility& from : folding->GetFrom()) {
         VLOG(2) << "      From: " << from.node->ToString();
@@ -1980,8 +2417,8 @@ SelectFoldingActions(
       if (area_saved.has_value()) {
         VLOG(2) << "      Area saved (estimate): " << *area_saved;
       }
-      VLOG(2) << "      Time analysis = " << ta.GetDelaySpread(*folding) << ","
-              << ta.GetDelayIncrease(*folding);
+      VLOG(2) << "      Time analysis = " << timing.delay_spread << ","
+              << timing.delay_increase;
     }
   }
 
@@ -2732,24 +3169,9 @@ TimingAnalysis::TimingAnalysis(
     const std::vector<std::unique_ptr<NaryFoldingAction>>& folding_actions,
     const CriticalPathDelayAnalysis& node_delay) {
   for (const std::unique_ptr<NaryFoldingAction>& folding : folding_actions) {
-    // Get the information about the destination of the folding
-    Node* to = folding->GetTo();
-    int64_t to_delay = *node_delay.GetInfo(to);
-
-    double delta_spread = 0.0;
-    for (const NaryFoldingAction::NodeVisibility& from : folding->GetFrom()) {
-      delta_spread += GetDelaySpreadBetweenNodes(from.node, to, node_delay);
-    }
-    delay_spread_[folding.get()] = delta_spread;
-
-    // Estimate the delay increase for the destination of the folding
-    int64_t min_delay = to_delay;
-    int64_t max_delay = to_delay;
-    for (const NaryFoldingAction::NodeVisibility& from : folding->GetFrom()) {
-      min_delay = std::min(min_delay, *node_delay.GetInfo(from.node));
-      max_delay = std::max(max_delay, *node_delay.GetInfo(from.node));
-    }
-    delay_increase_[folding.get()] = max_delay - min_delay;
+    ActionTiming timing = ComputeActionTiming(*folding, node_delay);
+    delay_spread_[folding.get()] = timing.delay_spread;
+    delay_increase_[folding.get()] = timing.delay_increase;
   }
 }
 

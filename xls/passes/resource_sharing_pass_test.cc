@@ -1875,6 +1875,227 @@ TEST_F(ResourceSharingPassTest,
 }
 
 TEST_F(ResourceSharingPassTest,
+       ProfitabilityGuardPrunesCoupledGroupBelowMinAreaWithPositiveMargins) {
+  auto p = CreatePackage();
+  XLS_ASSERT_OK_AND_ASSIGN(
+      DecomposedMulSetup tc,
+      DecomposedMulSetup::Create(p.get(), TestName(), /*num_small=*/4));
+  // Each fold saves 11.0 and each decomposition has 24.0 overhead: both
+  // decompositions have 3 incident folds (margin +9.0 >= 0), but the shared
+  // bridge fold gives combined net savings 55.0 - 48.0 = 7.0 < 8.0.
+  ResourceSharingPass pass(ResourceSharingPass::ProfitabilityGuard::kInDegree,
+                           /*min_area_savings=*/8.0);
+  EXPECT_THAT(tc.SelectFolds(
+                  {
+                      {tc.small[0], tc.a_parts[0]},
+                      {tc.small[1], tc.a_parts[1]},
+                      {tc.b_parts[0], tc.a_parts[2]},
+                      {tc.small[2], tc.b_parts[1]},
+                      {tc.small[3], tc.b_parts[2]},
+                  },
+                  pass),
+              IsOkAndHolds(IsEmpty()));
+}
+
+TEST_F(ResourceSharingPassTest,
+       ProfitabilityGuardAccountsForSharedDecomposedOverhead) {
+  auto p = CreatePackage();
+  XLS_ASSERT_OK_AND_ASSIGN(
+      DecomposedMulSetup tc,
+      DecomposedMulSetup::Create(p.get(), TestName(), /*num_small=*/4));
+
+  // One or two `small[i] -> a_parts[i]` folds don't cover `big_a` decomposition
+  // overhead, so direct `small[0] -> big_a` wins instead.
+  EXPECT_THAT(tc.SelectFolds({{tc.small[0], tc.a_parts[0]}}),
+              IsOkAndHolds(IsEmpty()));
+  EXPECT_THAT(tc.SelectFolds({
+                  {tc.small[0], tc.a_parts[0]},
+                  {tc.small[1], tc.a_parts[1]},
+                  {tc.small[0], tc.big_a},
+              }),
+              IsOkAndHolds(FoldsMatch({{{tc.small[0]}, tc.big_a}})));
+
+  // Distinct parts of `big_a` targeting `small[0]` cannot fold simultaneously,
+  // nor does any one on its own cover the decomposition overhead.
+  EXPECT_THAT(tc.SelectFolds({
+                  {tc.a_parts[0], tc.small[0]},
+                  {tc.a_parts[1], tc.small[0]},
+                  {tc.a_parts[2], tc.small[0]},
+              }),
+              IsOkAndHolds(IsEmpty()));
+
+  // Four decomposed source folds share `big_a`'s overhead symmetrically.
+  EXPECT_THAT(tc.SelectFolds({
+                  {tc.a_parts[0], tc.small[0]},
+                  {tc.a_parts[1], tc.small[1]},
+                  {tc.a_parts[2], tc.small[2]},
+                  {tc.a_parts[3], tc.small[3]},
+              }),
+              IsOkAndHolds(FoldsMatch({
+                  {{tc.a_parts[0]}, tc.small[0]},
+                  {{tc.a_parts[1]}, tc.small[1]},
+                  {{tc.a_parts[2]}, tc.small[2]},
+                  {{tc.a_parts[3]}, tc.small[3]},
+              })));
+}
+
+TEST_F(ResourceSharingPassTest,
+       ProfitabilityGuardRanksDecomposedGroupsAndUnblocksConflictingFolds) {
+  auto p = CreatePackage();
+  XLS_ASSERT_OK_AND_ASSIGN(
+      DecomposedMulSetup tc,
+      DecomposedMulSetup::Create(p.get(), TestName(), /*num_small=*/7));
+  // `big_b` (4 legal folds) outranks `big_a` (5 raw edges, 3 legal folds) and
+  // takes `small[0..3]`. `big_a`'s remaining `small[4] -> a_parts[2]` would
+  // block `small[4]` from folding into `big_c`, leaving `big_c` with 2 folds
+  // which doesn't cover decomp overhead. Pruning `big_a` first should prevent
+  // this suboptimal decision, unblocking `big_c` folds.
+  EXPECT_THAT(tc.SelectFolds({
+                  {tc.small[0], tc.a_parts[0]},
+                  // illegal, overlapping destination tc.a_parts[0] with above:
+                  {tc.small[2], tc.a_parts[0]},
+                  {tc.small[1], tc.a_parts[1]},
+                  {tc.small[4], tc.a_parts[2]},
+                  // illegal, overlapping source tc.small[0] with above:
+                  {tc.small[0], tc.a_parts[3]},
+                  {tc.small[0], tc.b_parts[0]},
+                  {tc.small[1], tc.b_parts[1]},
+                  {tc.small[2], tc.b_parts[2]},
+                  {tc.small[3], tc.b_parts[3]},
+                  {tc.small[4], tc.c_parts[0]},
+                  {tc.small[5], tc.c_parts[1]},
+                  {tc.small[6], tc.c_parts[2]},
+              }),
+              IsOkAndHolds(FoldsMatch({
+                  {{tc.small[0]}, tc.b_parts[0]},
+                  {{tc.small[1]}, tc.b_parts[1]},
+                  {{tc.small[2]}, tc.b_parts[2]},
+                  {{tc.small[3]}, tc.b_parts[3]},
+                  {{tc.small[4]}, tc.c_parts[0]},
+                  {{tc.small[5]}, tc.c_parts[1]},
+                  {{tc.small[6]}, tc.c_parts[2]},
+              })));
+
+  // Ranking uses net savings (`area_saved - overhead`), not raw fold savings:
+  // `big_c`, 3 folds and one decomp, outranks group `{big_a, big_b}`, 5 folds
+  // and 2 decomps, despite lower raw savings if you ignored overhead.
+  EXPECT_THAT(tc.SelectFolds({
+                  {tc.small[0], tc.a_parts[0]},
+                  {tc.small[1], tc.a_parts[1]},
+                  {tc.b_parts[0], tc.a_parts[2]},
+                  {tc.small[2], tc.b_parts[1]},
+                  {tc.small[3], tc.b_parts[2]},
+                  {tc.small[0], tc.c_parts[0]},
+                  {tc.small[1], tc.c_parts[1]},
+                  {tc.small[2], tc.c_parts[2]},
+              }),
+              IsOkAndHolds(FoldsMatch({
+                  {{tc.small[0]}, tc.c_parts[0]},
+                  {{tc.small[1]}, tc.c_parts[1]},
+                  {{tc.small[2]}, tc.c_parts[2]},
+              })));
+}
+
+TEST_F(ResourceSharingPassTest,
+       ProfitabilityGuardRefundsDroppedDecompBudgetAndKeepsProfitableSubset) {
+  auto p = CreatePackage();
+  XLS_ASSERT_OK_AND_ASSIGN(DecomposedMulSetup tc,
+                           DecomposedMulSetup::Create(p.get(), TestName()));
+  auto pass_with_budget = [](uint64_t budget) {
+    return ResourceSharingPass(
+        ResourceSharingPass::ProfitabilityGuard::kInDegree,
+        DecomposedMulSetup::kMinAreaSavings,
+        ResourceSharingPass::kDefaultMaxDelaySpreadSquared,
+        /*max_delay_increase=*/budget);
+  };
+
+  // Budget of 1 fits only 1 of `big_a`'s 4 folds (`delay_increase = 1` each),
+  // failing overhead; dropping `big_a` should allow for `small[0] -> big_b`.
+  EXPECT_THAT(tc.SelectFolds(
+                  {
+                      {tc.small[0], tc.a_parts[0]},
+                      {tc.small[1], tc.a_parts[1]},
+                      {tc.small[2], tc.a_parts[2]},
+                      {tc.small[3], tc.a_parts[3]},
+                      {tc.small[0], tc.big_b},
+                  },
+                  pass_with_budget(/*budget=*/1)),
+              IsOkAndHolds(FoldsMatch({{{tc.small[0]}, tc.big_b}})));
+
+  // Budget of 3 fits 3 of 4 `big_a` folds, which covers overhead, and exhausts
+  // the budget, leaving none for `small[4] -> big_b`.
+  EXPECT_THAT(tc.SelectFolds(
+                  {
+                      {tc.small[0], tc.a_parts[0]},
+                      {tc.small[1], tc.a_parts[1]},
+                      {tc.small[2], tc.a_parts[2]},
+                      {tc.small[3], tc.a_parts[3]},
+                      {tc.small[4], tc.big_b},
+                  },
+                  pass_with_budget(/*budget=*/3)),
+              IsOkAndHolds(FoldsMatch({
+                  {{tc.small[0]}, tc.a_parts[0]},
+                  {{tc.small[1]}, tc.a_parts[1]},
+                  {{tc.small[2]}, tc.a_parts[2]},
+              })));
+
+  // Budget of 4 cuts `small[4] -> b_parts[2]` from group `{big_a, big_b}`
+  // (`b_parts[0] -> a_parts[3]` has delay 0), leaving `big_b` below overhead.
+  // Only `big_b` is pruned, keeping `big_a`, budget 3, and unblocking
+  // `small[3] -> big_c` in the remaining budget of 1.
+  EXPECT_THAT(tc.SelectFolds(
+                  {
+                      {tc.small[0], tc.a_parts[0]},
+                      {tc.small[1], tc.a_parts[1]},
+                      {tc.small[2], tc.a_parts[2]},
+                      {tc.b_parts[0], tc.a_parts[3]},
+                      {tc.small[3], tc.b_parts[1]},
+                      {tc.small[4], tc.b_parts[2]},
+                      {tc.small[3], tc.big_c},
+                  },
+                  pass_with_budget(/*budget=*/4)),
+              IsOkAndHolds(FoldsMatch({
+                  {{tc.small[0]}, tc.a_parts[0]},
+                  {{tc.small[1]}, tc.a_parts[1]},
+                  {{tc.small[2]}, tc.a_parts[2]},
+                  {{tc.small[3]}, tc.big_c},
+              })));
+}
+
+TEST_F(ResourceSharingPassTest,
+       ProfitabilityGuardPrunesAndResplitsCoupledDecompositions) {
+  auto p = CreatePackage();
+  XLS_ASSERT_OK_AND_ASSIGN(
+      DecomposedMulSetup tc,
+      DecomposedMulSetup::Create(p.get(), TestName(), /*num_small=*/6));
+
+  // `big_b`'s two bridge folds don't cover overhead and are pruned, splitting
+  // the remaining 6 folds into two components on `big_a` and `big_c`.
+  const std::vector<std::pair<NodeVisibility, NodeVisibility>> edges = {
+      {tc.small[0], tc.a_parts[0]},   {tc.small[1], tc.a_parts[1]},
+      {tc.small[2], tc.a_parts[2]},   {tc.b_parts[0], tc.a_parts[3]},
+      {tc.b_parts[1], tc.c_parts[3]}, {tc.small[3], tc.c_parts[0]},
+      {tc.small[4], tc.c_parts[1]},   {tc.small[5], tc.c_parts[2]},
+  };
+  EXPECT_THAT(tc.SelectFolds(edges), IsOkAndHolds(FoldsMatch({
+                                         {{tc.small[0]}, tc.a_parts[0]},
+                                         {{tc.small[1]}, tc.a_parts[1]},
+                                         {{tc.small[2]}, tc.a_parts[2]},
+                                         {{tc.small[3]}, tc.c_parts[0]},
+                                         {{tc.small[4]}, tc.c_parts[1]},
+                                         {{tc.small[5]}, tc.c_parts[2]},
+                                     })));
+
+  // Each split component must meet `min_area_savings` independently, which if
+  // they do not results in no foldings.
+  EXPECT_THAT(tc.SelectFolds(
+                  edges, ResourceSharingPass(
+                             ResourceSharingPass::ProfitabilityGuard::kInDegree,
+                             /*min_area_savings=*/10.0)),
+              IsOkAndHolds(IsEmpty()));
+}
+
+TEST_F(ResourceSharingPassTest,
        ProfitabilityGuardBatchesDecomposedPartsSeparately) {
   auto p = CreatePackage();
   XLS_ASSERT_OK_AND_ASSIGN(
