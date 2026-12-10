@@ -24,9 +24,10 @@ jobs:
     runs-on:
       labels: ubuntu-22.04-64core
     steps:
-      - uses: actions/checkout@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0 # so that git-describe can find previous tags
+          persist-credentials: false
 
       - name: Install dependencies via apt
         run: sudo apt-get install python3-dev python-is-python3 libtinfo6 build-essential liblapack-dev libblas-dev gfortran
@@ -197,7 +198,7 @@ jobs:
 
       # used by `continuous-integration` and `one-bazel-test-` workflows.
       - name: Save Bazel Cache
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: "~/.cache/bazel"
           key: bazel-cache-nightly-${{ runner.os }}-${{ github.sha }}
