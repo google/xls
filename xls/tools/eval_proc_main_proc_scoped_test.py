@@ -71,6 +71,9 @@ PROC_ABSTRACT_MEMORY_IR_PATH = runfiles.get_path(
 PROC_REWRITTEN_MEMORY_IR_PATH = runfiles.get_path(
     "xls/tools/testdata/eval_proc_main_test_memory_proc_scoped.opt.ir"
 )
+SAME_NAME_RAM_REQUEST_IR_PATH = runfiles.get_path(
+    "xls/tools/testdata/eval_proc_main_memory_same_name_request.ir"
+)
 
 # Block generated from the proc with:
 # --delay_model=unit --pipeline_stages=1 --reset=rst
@@ -1164,6 +1167,19 @@ rewrites {
     self.assertIn(
         "Proc __eval_proc_main_test_memory__test_proc_0_next", output.stderr
     )
+
+  @parameterized_proc_backends
+  def test_proc_rewritten_memory_with_same_name_request(self, backend):
+    value_file = self.create_tempfile(content="bits[32]:42\n")
+    run_command([
+        EVAL_PROC_MAIN_PATH,
+        SAME_NAME_RAM_REQUEST_IR_PATH,
+        f"--inputs_for_channels=mem_req={value_file.full_path}",
+        f"--expected_outputs_for_channels=result={value_file.full_path}",
+        f"--ram_rewrites_textproto={BLOCK_MEMORY_REWRITES_PATH}",
+        "--ticks=2",  # Issue the write, then consume its completion.
+        *backend,
+    ])
 
   @parameterized_block_backends
   def test_single_value_block(self, backend):

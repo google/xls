@@ -18,7 +18,6 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -144,8 +143,7 @@ class ProcIrInterpreter : public IrInterpreter {
         active_next_values_(active_next_values) {}
 
   absl::Status HandleReceive(Receive* receive) override {
-    XLS_ASSIGN_OR_RETURN(ChannelQueue * queue,
-                         GetChannelQueue(receive->channel_name()));
+    XLS_ASSIGN_OR_RETURN(ChannelQueue * queue, GetChannelQueue(receive));
 
     if (receive->predicate().has_value()) {
       const Bits& pred = ResolveAsBits(receive->predicate().value());
@@ -178,8 +176,7 @@ class ProcIrInterpreter : public IrInterpreter {
   }
 
   absl::Status HandleSend(Send* send) override {
-    XLS_ASSIGN_OR_RETURN(ChannelQueue * queue,
-                         GetChannelQueue(send->channel_name()));
+    XLS_ASSIGN_OR_RETURN(ChannelQueue * queue, GetChannelQueue(send));
     if (send->predicate().has_value()) {
       const Bits& pred = ResolveAsBits(send->predicate().value());
       if (pred.IsZero()) {
@@ -233,18 +230,11 @@ class ProcIrInterpreter : public IrInterpreter {
   }
 
  private:
-  // Get the channel queue for the channel or channel reference of the given
-  // name.
-  absl::StatusOr<ChannelQueue*> GetChannelQueue(std::string_view name) {
-    if (proc_instance_->path().has_value()) {
-      // New-style proc-scoped channel.
-      XLS_ASSIGN_OR_RETURN(ChannelInstance * channel_instance,
-                           queue_manager_->elaboration().GetChannelInstance(
-                               name, *proc_instance_->path()));
-      return &queue_manager_->GetQueue(channel_instance);
-    }
-    // Old-style global channel.
-    return queue_manager_->GetQueueByName(name);
+  absl::StatusOr<ChannelQueue*> GetChannelQueue(const ChannelNode* node) {
+    XLS_ASSIGN_OR_RETURN(ChannelInstance * instance,
+                         proc_instance_->GetChannelInstance(
+                             node->channel_name(), node->direction()));
+    return &queue_manager_->GetQueue(instance);
   }
 
   ProcInstance* proc_instance_;
