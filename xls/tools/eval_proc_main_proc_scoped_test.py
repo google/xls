@@ -1165,6 +1165,147 @@ rewrites {
         "Proc __eval_proc_main_test_memory__test_proc_0_next", output.stderr
     )
 
+  @parameterized_proc_backends
+  def test_proc_abstract_memory_default_proc_name(self, backend):
+    ir_file = PROC_ABSTRACT_MEMORY_IR_PATH
+    ram_rewrites_file = self.create_tempfile(content=textwrap.dedent("""
+          rewrites {
+            from_config {
+              kind: RAM_ABSTRACT
+              depth: 4
+            }
+            from_channels_logical_to_physical {
+              key: "abstract_read_req"
+              value: "_mem_read_request"
+            }
+            from_channels_logical_to_physical {
+              key: "abstract_read_resp"
+              value: "_mem_read_response"
+            }
+            from_channels_logical_to_physical {
+              key: "abstract_write_req"
+              value: "_mem_write_request"
+            }
+            from_channels_logical_to_physical {
+              key: "write_completion"
+              value: "_mem_write_response"
+            }
+            to_config {
+              kind: RAM_1RW
+              depth: 4
+            }
+            to_name_prefix: "mem"
+          }
+        """))
+    input_file = self.create_tempfile(content=textwrap.dedent("""
+          _in_ch : {
+            bits[32]:42
+            bits[32]:101
+            bits[32]:50
+            bits[32]:11
+          }
+        """))
+    output_file = self.create_tempfile(content=textwrap.dedent("""
+          _out_ch : {
+            bits[32]:126
+            bits[32]:303
+            bits[32]:150
+            bits[32]:33
+          }
+        """))
+
+    shared_args = [
+        EVAL_PROC_MAIN_PATH,
+        ir_file,
+        "--ticks",
+        "17",  # Need double the ticks for the memory model to run
+        "-v=1",
+        "--show_trace",
+        "--logtostderr",
+        "--inputs_for_all_channels",
+        input_file.full_path,
+        "--expected_outputs_for_all_channels",
+        output_file.full_path,
+        "--ram_rewrites_textproto",
+        ram_rewrites_file.full_path,
+        "--abstract_ram_model",
+    ] + backend
+
+    output = run_command(shared_args)
+    self.assertIn(
+        "Proc __eval_proc_main_test_memory__test_proc_0_next", output.stderr
+    )
+
+  @parameterized_proc_backends
+  def test_proc_rewritten_memory_default_proc_name(self, backend):
+    ir_file = PROC_REWRITTEN_MEMORY_IR_PATH
+    ram_rewrites_file = self.create_tempfile(content=textwrap.dedent("""
+          rewrites {
+            from_config {
+              kind: RAM_ABSTRACT
+              depth: 4
+            }
+            from_channels_logical_to_physical {
+              key: "abstract_read_req"
+              value: "_mem_read_request"
+            }
+            from_channels_logical_to_physical {
+              key: "abstract_read_resp"
+              value: "_mem_read_response"
+            }
+            from_channels_logical_to_physical {
+              key: "abstract_write_req"
+              value: "_mem_write_request"
+            }
+            from_channels_logical_to_physical {
+              key: "write_completion"
+              value: "_mem_write_response"
+            }
+            to_config {
+              kind: RAM_1RW
+              depth: 4
+            }
+            to_name_prefix: "mem"
+          }
+        """))
+    input_file = self.create_tempfile(content=textwrap.dedent("""
+          _in_ch : {
+            bits[32]:42
+            bits[32]:101
+            bits[32]:50
+            bits[32]:11
+          }
+        """))
+    output_file = self.create_tempfile(content=textwrap.dedent("""
+          _out_ch : {
+            bits[32]:126
+            bits[32]:303
+            bits[32]:150
+            bits[32]:33
+          }
+        """))
+
+    shared_args = [
+        EVAL_PROC_MAIN_PATH,
+        ir_file,
+        "--ticks",
+        "17",  # Need double the ticks for the memory model to run
+        "-v=1",
+        "--show_trace",
+        "--logtostderr",
+        "--inputs_for_all_channels",
+        input_file.full_path,
+        "--expected_outputs_for_all_channels",
+        output_file.full_path,
+        "--ram_rewrites_textproto",
+        ram_rewrites_file.full_path,
+    ] + backend
+
+    output = run_command(shared_args)
+    self.assertIn(
+        "Proc __eval_proc_main_test_memory__test_proc_0_next", output.stderr
+    )
+
   @parameterized_block_backends
   def test_single_value_block(self, backend):
     ir_file = self.create_tempfile(content=SINGLE_VALUE_IR)

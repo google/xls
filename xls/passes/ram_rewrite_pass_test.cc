@@ -20,6 +20,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "gmock/gmock.h"
@@ -36,6 +37,9 @@
 #include "xls/common/status/status_macros.h"
 #include "xls/fuzzer/ir_fuzzer/ir_fuzz_domain.h"
 #include "xls/fuzzer/ir_fuzzer/ir_fuzz_test_library.h"
+#include "xls/interpreter/channel_queue.h"
+#include "xls/interpreter/interpreter_proc_runtime.h"
+#include "xls/interpreter/serial_proc_runtime.h"
 #include "xls/ir/bits.h"
 #include "xls/ir/channel.h"
 #include "xls/ir/channel_ops.h"
@@ -43,7 +47,9 @@
 #include "xls/ir/ir_matcher.h"
 #include "xls/ir/ir_test_base.h"
 #include "xls/ir/package.h"
+#include "xls/ir/proc.h"
 #include "xls/ir/value.h"
+#include "xls/ir/verifier.h"
 #include "xls/passes/optimization_pass.h"
 #include "xls/passes/optimization_pass_pipeline.h"
 #include "xls/passes/pass_base.h"
@@ -915,6 +921,1039 @@ TEST_F(RamRewritePassTest, SingleAbstractTo1R1WRewriteProcScoped) {
               IsOkAndHolds(m::ChannelWithType("(bits[10], bits[32], ())")));
   EXPECT_THAT(proc->GetReceiveChannelInterface("ram_1r1w_write_completion"),
               IsOkAndHolds(m::ChannelWithType("()")));
+}
+
+TEST_F(RamRewritePassTest, SingleAbstractTo1RWRewriteProcScopedDefaultTop) {
+  auto p = std::make_unique<Package>(TestName());
+  TokenlessProcBuilder pb(NewStyleProc(), TestName(), "tkn", p.get());
+  RamConfig config_abstract{.kind = RamKind::kAbstract,
+                            .depth = 1024,
+                            .word_partition_size = std::nullopt,
+                            .initial_value = std::nullopt};
+  RamConfig config_1rw = config_abstract;
+  config_1rw.kind = RamKind::k1RW;
+  XLS_ASSERT_OK_AND_ASSIGN(
+      RamChannels channels,
+      MakeAbstractRam(p.get(), config_abstract, "ram_abstract",
+                      /*data_type=*/p->GetBitsType(32),
+                      ChannelStrictness::kTotalOrder, pb.proc()));
+
+  pb.Send(BSendChannelRef(channels.read_req),
+          pb.Literal(Value::Tuple({Value(UBits(0, 10)), Value::Tuple({})})));
+  pb.Receive(BReceiveChannelRef(channels.read_resp));
+  pb.Send(BSendChannelRef(channels.write_req),
+          pb.Literal(Value::Tuple(
+              {Value(UBits(0, 10)), Value(UBits(0, 32)), Value::Tuple({})})));
+  pb.Receive(BReceiveChannelRef(channels.write_resp));
+
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build({}));
+  XLS_ASSERT_OK(p->SetTopByName(TestName()));
+
+  std::vector<RamRewrite> ram_rewrites{RamRewrite{
+      .from_config = config_abstract,
+      .from_channels_logical_to_physical =
+          absl::flat_hash_map<std::string, std::string>{
+              {"abstract_read_req", "ram_abstract_read_req"},
+              {"abstract_read_resp", "ram_abstract_read_resp"},
+              {"abstract_write_req", "ram_abstract_write_req"},
+              {"write_completion", "ram_abstract_write_resp"},
+          },
+      .to_config = config_1rw,
+      .to_name_prefix = "ram_1rw",
+      .proc_name = std::nullopt,
+  }};
+  EXPECT_THAT(Run(p.get(), ram_rewrites), IsOkAndHolds(true));
+  XLS_EXPECT_OK(VerifyPackage(p.get()));
+
+  EXPECT_EQ(p->procs().size(), 1);
+  EXPECT_EQ(proc->interface().size(), 3);
+  EXPECT_THAT(proc->GetSendChannelInterface("ram_1rw_req"),
+              IsOkAndHolds(m::ChannelWithType(
+                  "(bits[10], bits[32], (), (), bits[1], bits[1])")));
+  EXPECT_THAT(proc->GetReceiveChannelInterface("ram_1rw_resp"),
+              IsOkAndHolds(m::ChannelWithType("(bits[32])")));
+  EXPECT_THAT(proc->GetReceiveChannelInterface("ram_1rw_write_completion"),
+              IsOkAndHolds(m::ChannelWithType("()")));
+}
+
+TEST_F(RamRewritePassTest, SingleAbstractTo1R1WRewriteProcScopedDefaultTop) {
+  auto p = std::make_unique<Package>(TestName());
+  TokenlessProcBuilder pb(NewStyleProc(), TestName(), "tkn", p.get());
+  RamConfig config_abstract{.kind = RamKind::kAbstract,
+                            .depth = 1024,
+                            .word_partition_size = std::nullopt,
+                            .initial_value = std::nullopt};
+  RamConfig config_1r1w = config_abstract;
+  config_1r1w.kind = RamKind::k1R1W;
+  XLS_ASSERT_OK_AND_ASSIGN(
+      RamChannels channels,
+      MakeAbstractRam(p.get(), config_abstract, "ram_abstract",
+                      /*data_type=*/p->GetBitsType(32),
+                      ChannelStrictness::kTotalOrder, pb.proc()));
+
+  pb.Send(BSendChannelRef(channels.read_req),
+          pb.Literal(Value::Tuple({Value(UBits(0, 10)), Value::Tuple({})})));
+  pb.Receive(BReceiveChannelRef(channels.read_resp));
+  pb.Send(BSendChannelRef(channels.write_req),
+          pb.Literal(Value::Tuple(
+              {Value(UBits(0, 10)), Value(UBits(0, 32)), Value::Tuple({})})));
+  pb.Receive(BReceiveChannelRef(channels.write_resp));
+
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build({}));
+  XLS_ASSERT_OK(p->SetTopByName(TestName()));
+
+  // Empty string proc_name should also default to top.
+  std::vector<RamRewrite> ram_rewrites{RamRewrite{
+      .from_config = config_abstract,
+      .from_channels_logical_to_physical =
+          absl::flat_hash_map<std::string, std::string>{
+              {"abstract_read_req", "ram_abstract_read_req"},
+              {"abstract_read_resp", "ram_abstract_read_resp"},
+              {"abstract_write_req", "ram_abstract_write_req"},
+              {"write_completion", "ram_abstract_write_resp"},
+          },
+      .to_config = config_1r1w,
+      .to_name_prefix = "ram_1r1w",
+      .proc_name = "",
+  }};
+  EXPECT_THAT(Run(p.get(), ram_rewrites), IsOkAndHolds(true));
+  XLS_EXPECT_OK(VerifyPackage(p.get()));
+
+  EXPECT_EQ(p->procs().size(), 1);
+  EXPECT_EQ(proc->interface().size(), 4);
+  EXPECT_THAT(proc->GetSendChannelInterface("ram_1r1w_read_req"),
+              IsOkAndHolds(m::ChannelWithType("(bits[10], ())")));
+  EXPECT_THAT(proc->GetReceiveChannelInterface("ram_1r1w_read_resp"),
+              IsOkAndHolds(m::ChannelWithType("(bits[32])")));
+  EXPECT_THAT(proc->GetSendChannelInterface("ram_1r1w_write_req"),
+              IsOkAndHolds(m::ChannelWithType("(bits[10], bits[32], ())")));
+  EXPECT_THAT(proc->GetReceiveChannelInterface("ram_1r1w_write_completion"),
+              IsOkAndHolds(m::ChannelWithType("()")));
+}
+
+TEST_F(RamRewritePassTest, ProcScopedDefaultTopRequiresTopProc) {
+  auto p = std::make_unique<Package>(TestName());
+  TokenlessProcBuilder pb(NewStyleProc(), "p", "tkn", p.get());
+  RamConfig config_abstract{.kind = RamKind::kAbstract,
+                            .depth = 16,
+                            .word_partition_size = std::nullopt,
+                            .initial_value = std::nullopt};
+  RamConfig config_1rw = config_abstract;
+  config_1rw.kind = RamKind::k1RW;
+  XLS_ASSERT_OK_AND_ASSIGN(
+      RamChannels channels,
+      MakeAbstractRam(p.get(), config_abstract, "ram_abstract",
+                      /*data_type=*/p->GetBitsType(8),
+                      ChannelStrictness::kTotalOrder, pb.proc()));
+  pb.Send(BSendChannelRef(channels.read_req),
+          pb.Literal(Value::Tuple({Value(UBits(0, 4)), Value::Tuple({})})));
+  pb.Receive(BReceiveChannelRef(channels.read_resp));
+  pb.Send(BSendChannelRef(channels.write_req),
+          pb.Literal(Value::Tuple(
+              {Value(UBits(0, 4)), Value(UBits(0, 8)), Value::Tuple({})})));
+  pb.Receive(BReceiveChannelRef(channels.write_resp));
+  XLS_ASSERT_OK(pb.Build({}).status());
+
+  std::vector<RamRewrite> ram_rewrites{RamRewrite{
+      .from_config = config_abstract,
+      .from_channels_logical_to_physical =
+          absl::flat_hash_map<std::string, std::string>{
+              {"abstract_read_req", "ram_abstract_read_req"},
+              {"abstract_read_resp", "ram_abstract_read_resp"},
+              {"abstract_write_req", "ram_abstract_write_req"},
+              {"write_completion", "ram_abstract_write_resp"},
+          },
+      .to_config = config_1rw,
+      .to_name_prefix = "ram_1rw",
+      .proc_name = std::nullopt,
+  }};
+  PassResults results;
+  OptimizationContext context;
+  OptimizationPassOptions options;
+  options.ram_rewrites = ram_rewrites;
+  RamRewritePass pass;
+  EXPECT_THAT(pass.Run(p.get(), options, &results, context),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("requires top to be a proc")));
+}
+
+TEST_F(RamRewritePassTest, MultiProcForwardedAbstractTo1RWRewrite) {
+  auto p = std::make_unique<Package>(TestName());
+  RamConfig config_abstract{.kind = RamKind::kAbstract,
+                            .depth = 16,
+                            .word_partition_size = std::nullopt,
+                            .initial_value = std::nullopt};
+  RamConfig config_1rw = config_abstract;
+  config_1rw.kind = RamKind::k1RW;
+
+  // Child proc owns all Send/Receive operations on the forwarded RAM channels
+  // plus non-RAM input/output channels.
+  TokenlessProcBuilder child_pb(NewStyleProc(), "child", "tkn", p.get());
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ReceiveChannelInterface * child_in,
+      child_pb.proc()->AddInputChannel(
+          "c_in", p->GetBitsType(8), ChannelKind::kStreaming,
+          FlowControl::kReadyValid,
+          ChannelStrictness::kProvenMutuallyExclusive));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      RamChannels child_ram,
+      MakeAbstractRam(p.get(), config_abstract, "c_ram",
+                      /*data_type=*/p->GetBitsType(8),
+                      ChannelStrictness::kTotalOrder, child_pb.proc()));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      SendChannelInterface * child_out,
+      child_pb.proc()->AddOutputChannel(
+          "c_out", p->GetBitsType(8), ChannelKind::kStreaming,
+          FlowControl::kReadyValid,
+          ChannelStrictness::kProvenMutuallyExclusive));
+
+  // Child writes the incoming value to address 3, waits for write completion,
+  // then reads back address 3 and sends it to `c_out`.
+  BValue data = child_pb.Receive(BReceiveChannelRef(child_in));
+  BValue addr = child_pb.Literal(UBits(3, 4));
+  BValue empty_mask = child_pb.Literal(Value::Tuple({}));
+  child_pb.Send(BSendChannelRef(child_ram.write_req),
+                child_pb.Tuple({addr, data, empty_mask}));
+  child_pb.Receive(BReceiveChannelRef(child_ram.write_resp));
+  child_pb.Send(BSendChannelRef(child_ram.read_req),
+                child_pb.Tuple({addr, empty_mask}));
+  BValue resp = child_pb.Receive(BReceiveChannelRef(child_ram.read_resp));
+  child_pb.Send(BSendChannelRef(child_out), child_pb.TupleIndex(resp, 0));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * child, child_pb.Build({}));
+
+  // Top proc has no local RAM Send/Receive nodes; it only forwards the RAM
+  // channels and non-RAM channels to `child`.
+  TokenlessProcBuilder top_pb(NewStyleProc(), "top_proc", "tkn", p.get());
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ReceiveChannelInterface * top_in,
+      top_pb.proc()->AddInputChannel(
+          "in_ch", p->GetBitsType(8), ChannelKind::kStreaming,
+          FlowControl::kReadyValid,
+          ChannelStrictness::kProvenMutuallyExclusive));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      RamChannels top_ram,
+      MakeAbstractRam(p.get(), config_abstract, "ram_abstract",
+                      /*data_type=*/p->GetBitsType(8),
+                      ChannelStrictness::kTotalOrder, top_pb.proc()));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      SendChannelInterface * top_out,
+      top_pb.proc()->AddOutputChannel(
+          "out_ch", p->GetBitsType(8), ChannelKind::kStreaming,
+          FlowControl::kReadyValid,
+          ChannelStrictness::kProvenMutuallyExclusive));
+
+  XLS_ASSERT_OK(
+      top_pb.proc()
+          ->AddProcInstantiation(
+              "child_inst",
+              {top_in, std::get<SendChannelInterface*>(top_ram.read_req),
+               std::get<ReceiveChannelInterface*>(top_ram.read_resp),
+               std::get<SendChannelInterface*>(top_ram.write_req),
+               std::get<ReceiveChannelInterface*>(top_ram.write_resp), top_out},
+              child)
+          .status());
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * top, top_pb.Build({}));
+  XLS_ASSERT_OK(p->SetTop(top));
+
+  std::vector<RamRewrite> ram_rewrites{RamRewrite{
+      .from_config = config_abstract,
+      .from_channels_logical_to_physical =
+          absl::flat_hash_map<std::string, std::string>{
+              {"abstract_read_req", "ram_abstract_read_req"},
+              {"abstract_read_resp", "ram_abstract_read_resp"},
+              {"abstract_write_req", "ram_abstract_write_req"},
+              {"write_completion", "ram_abstract_write_resp"},
+          },
+      .to_config = config_1rw,
+      .to_name_prefix = "ram_1rw",
+      .proc_name = std::nullopt,
+  }};
+  EXPECT_THAT(Run(p.get(), ram_rewrites), IsOkAndHolds(true));
+  XLS_ASSERT_OK(VerifyPackage(p.get()));
+
+  EXPECT_EQ(p->procs().size(), 2);
+  EXPECT_EQ(top->interface().size(), 5);
+  EXPECT_EQ(child->interface().size(), 5);
+  EXPECT_THAT(top->GetSendChannelInterface("ram_1rw_req"),
+              IsOkAndHolds(m::ChannelWithType(
+                  "(bits[4], bits[8], (), (), bits[1], bits[1])")));
+  EXPECT_THAT(top->GetReceiveChannelInterface("ram_1rw_resp"),
+              IsOkAndHolds(m::ChannelWithType("(bits[8])")));
+  EXPECT_THAT(top->GetReceiveChannelInterface("ram_1rw_write_completion"),
+              IsOkAndHolds(m::ChannelWithType("()")));
+  EXPECT_THAT(child->GetSendChannelInterface("ram_1rw_req"),
+              IsOkAndHolds(m::ChannelWithType(
+                  "(bits[4], bits[8], (), (), bits[1], bits[1])")));
+  EXPECT_THAT(child->GetReceiveChannelInterface("ram_1rw_resp"),
+              IsOkAndHolds(m::ChannelWithType("(bits[8])")));
+  EXPECT_THAT(child->GetReceiveChannelInterface("ram_1rw_write_completion"),
+              IsOkAndHolds(m::ChannelWithType("()")));
+
+  // Functionally simulate the rewritten multi-proc network with a simple 1RW
+  // backing array.
+  XLS_ASSERT_OK_AND_ASSIGN(std::unique_ptr<SerialProcRuntime> runtime,
+                           CreateInterpreterSerialProcRuntime(top));
+  ChannelQueueManager& qm = runtime->queue_manager();
+  XLS_ASSERT_OK_AND_ASSIGN(ChannelQueue * in_q,
+                           qm.GetBoundaryQueueByName("in_ch"));
+  XLS_ASSERT_OK_AND_ASSIGN(ChannelQueue * out_q,
+                           qm.GetBoundaryQueueByName("out_ch"));
+  XLS_ASSERT_OK_AND_ASSIGN(ChannelQueue * req_q,
+                           qm.GetBoundaryQueueByName("ram_1rw_req"));
+  XLS_ASSERT_OK_AND_ASSIGN(ChannelQueue * resp_q,
+                           qm.GetBoundaryQueueByName("ram_1rw_resp"));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ChannelQueue * wc_q,
+      qm.GetBoundaryQueueByName("ram_1rw_write_completion"));
+
+  XLS_ASSERT_OK(in_q->Write(Value(UBits(0x5a, 8))));
+  std::vector<Value> mem(16, Value(UBits(0, 8)));
+  for (int i = 0; i < 6 && out_q->IsEmpty(); ++i) {
+    XLS_ASSERT_OK(runtime->Tick());
+    while (!req_q->IsEmpty()) {
+      Value req = req_q->Read().value();
+      XLS_ASSERT_OK_AND_ASSIGN(uint64_t a, req.element(0).bits().ToUint64());
+      bool we = req.element(4).bits().IsAllOnes();
+      bool re = req.element(5).bits().IsAllOnes();
+      ASSERT_NE(we, re);
+      if (we) {
+        mem[a] = req.element(1);
+        XLS_ASSERT_OK(wc_q->Write(Value::Tuple({})));
+      } else {
+        XLS_ASSERT_OK(resp_q->Write(Value::Tuple({mem[a]})));
+      }
+    }
+  }
+  EXPECT_EQ(out_q->Read(), Value(UBits(0x5a, 8)));
+}
+
+TEST_F(RamRewritePassTest, MultiProcMultiLevelForwarded1RWAndMultipleRams) {
+  auto p = std::make_unique<Package>(TestName());
+  RamConfig config_abstract{.kind = RamKind::kAbstract,
+                            .depth = 8,
+                            .word_partition_size = std::nullopt,
+                            .initial_value = std::nullopt};
+  RamConfig config_1rw = config_abstract;
+  config_1rw.kind = RamKind::k1RW;
+
+  // Leaf proc accesses two separate RAMs forwarded across Top -> Mid -> Leaf.
+  TokenlessProcBuilder leaf_pb(NewStyleProc(), "leaf", "tkn", p.get());
+  XLS_ASSERT_OK_AND_ASSIGN(
+      RamChannels leaf_ram0,
+      MakeAbstractRam(p.get(), config_abstract, "l_ram0",
+                      /*data_type=*/p->GetBitsType(8),
+                      ChannelStrictness::kTotalOrder, leaf_pb.proc()));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      RamChannels leaf_ram1,
+      MakeAbstractRam(p.get(), config_abstract, "l_ram1",
+                      /*data_type=*/p->GetBitsType(8),
+                      ChannelStrictness::kTotalOrder, leaf_pb.proc()));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      SendChannelInterface * leaf_out,
+      leaf_pb.proc()->AddOutputChannel(
+          "l_out", p->GetBitsType(8), ChannelKind::kStreaming,
+          FlowControl::kReadyValid,
+          ChannelStrictness::kProvenMutuallyExclusive));
+
+  // Add a colliding interface channel name in leaf to verify NameUniquer avoids
+  // collisions on child procs.
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ReceiveChannelInterface * leaf_in,
+      leaf_pb.proc()->AddInputChannel(
+          "ram0_1rw_req", p->GetBitsType(8), ChannelKind::kStreaming,
+          FlowControl::kReadyValid,
+          ChannelStrictness::kProvenMutuallyExclusive));
+
+  BValue val = leaf_pb.Receive(BReceiveChannelRef(leaf_in));
+  BValue addr = leaf_pb.Literal(UBits(2, 3));
+  BValue empty_mask = leaf_pb.Literal(Value::Tuple({}));
+  leaf_pb.Send(BSendChannelRef(leaf_ram0.write_req),
+               leaf_pb.Tuple({addr, val, empty_mask}));
+  leaf_pb.Receive(BReceiveChannelRef(leaf_ram0.write_resp));
+  leaf_pb.Send(BSendChannelRef(leaf_ram0.read_req),
+               leaf_pb.Tuple({addr, empty_mask}));
+  BValue r0 = leaf_pb.TupleIndex(
+      leaf_pb.Receive(BReceiveChannelRef(leaf_ram0.read_resp)), 0);
+
+  leaf_pb.Send(
+      BSendChannelRef(leaf_ram1.write_req),
+      leaf_pb.Tuple(
+          {addr, leaf_pb.Add(r0, leaf_pb.Literal(UBits(1, 8))), empty_mask}));
+  leaf_pb.Receive(BReceiveChannelRef(leaf_ram1.write_resp));
+  leaf_pb.Send(BSendChannelRef(leaf_ram1.read_req),
+               leaf_pb.Tuple({addr, empty_mask}));
+  BValue r1 = leaf_pb.TupleIndex(
+      leaf_pb.Receive(BReceiveChannelRef(leaf_ram1.read_resp)), 0);
+  leaf_pb.Send(BSendChannelRef(leaf_out), r1);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * leaf, leaf_pb.Build({}));
+
+  // Mid proc forwards both RAM bundles and the data channels to `leaf`.
+  TokenlessProcBuilder mid_pb(NewStyleProc(), "mid", "tkn", p.get());
+  XLS_ASSERT_OK_AND_ASSIGN(
+      RamChannels mid_ram0,
+      MakeAbstractRam(p.get(), config_abstract, "m_ram0",
+                      /*data_type=*/p->GetBitsType(8),
+                      ChannelStrictness::kTotalOrder, mid_pb.proc()));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      RamChannels mid_ram1,
+      MakeAbstractRam(p.get(), config_abstract, "m_ram1",
+                      /*data_type=*/p->GetBitsType(8),
+                      ChannelStrictness::kTotalOrder, mid_pb.proc()));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      SendChannelInterface * mid_out,
+      mid_pb.proc()->AddOutputChannel(
+          "m_out", p->GetBitsType(8), ChannelKind::kStreaming,
+          FlowControl::kReadyValid,
+          ChannelStrictness::kProvenMutuallyExclusive));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ReceiveChannelInterface * mid_in,
+      mid_pb.proc()->AddInputChannel(
+          "m_in", p->GetBitsType(8), ChannelKind::kStreaming,
+          FlowControl::kReadyValid,
+          ChannelStrictness::kProvenMutuallyExclusive));
+  XLS_ASSERT_OK(
+      mid_pb.proc()
+          ->AddProcInstantiation(
+              "leaf_inst",
+              {std::get<SendChannelInterface*>(mid_ram0.read_req),
+               std::get<ReceiveChannelInterface*>(mid_ram0.read_resp),
+               std::get<SendChannelInterface*>(mid_ram0.write_req),
+               std::get<ReceiveChannelInterface*>(mid_ram0.write_resp),
+               std::get<SendChannelInterface*>(mid_ram1.read_req),
+               std::get<ReceiveChannelInterface*>(mid_ram1.read_resp),
+               std::get<SendChannelInterface*>(mid_ram1.write_req),
+               std::get<ReceiveChannelInterface*>(mid_ram1.write_resp), mid_out,
+               mid_in},
+              leaf)
+          .status());
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * mid, mid_pb.Build({}));
+
+  // Top proc forwards both RAM bundles to `mid`.
+  TokenlessProcBuilder top_pb(NewStyleProc(), "top_proc", "tkn", p.get());
+  XLS_ASSERT_OK_AND_ASSIGN(
+      RamChannels top_ram0,
+      MakeAbstractRam(p.get(), config_abstract, "top_ram0",
+                      /*data_type=*/p->GetBitsType(8),
+                      ChannelStrictness::kTotalOrder, top_pb.proc()));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      RamChannels top_ram1,
+      MakeAbstractRam(p.get(), config_abstract, "top_ram1",
+                      /*data_type=*/p->GetBitsType(8),
+                      ChannelStrictness::kTotalOrder, top_pb.proc()));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      SendChannelInterface * top_out,
+      top_pb.proc()->AddOutputChannel(
+          "out_ch", p->GetBitsType(8), ChannelKind::kStreaming,
+          FlowControl::kReadyValid,
+          ChannelStrictness::kProvenMutuallyExclusive));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ReceiveChannelInterface * top_in,
+      top_pb.proc()->AddInputChannel(
+          "in_ch", p->GetBitsType(8), ChannelKind::kStreaming,
+          FlowControl::kReadyValid,
+          ChannelStrictness::kProvenMutuallyExclusive));
+  XLS_ASSERT_OK(
+      top_pb.proc()
+          ->AddProcInstantiation(
+              "mid_inst",
+              {std::get<SendChannelInterface*>(top_ram0.read_req),
+               std::get<ReceiveChannelInterface*>(top_ram0.read_resp),
+               std::get<SendChannelInterface*>(top_ram0.write_req),
+               std::get<ReceiveChannelInterface*>(top_ram0.write_resp),
+               std::get<SendChannelInterface*>(top_ram1.read_req),
+               std::get<ReceiveChannelInterface*>(top_ram1.read_resp),
+               std::get<SendChannelInterface*>(top_ram1.write_req),
+               std::get<ReceiveChannelInterface*>(top_ram1.write_resp), top_out,
+               top_in},
+              mid)
+          .status());
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * top, top_pb.Build({}));
+  XLS_ASSERT_OK(p->SetTop(top));
+
+  std::vector<RamRewrite> ram_rewrites{
+      RamRewrite{
+          .from_config = config_abstract,
+          .from_channels_logical_to_physical = {
+              {"abstract_read_req", "top_ram0_read_req"},
+              {"abstract_read_resp", "top_ram0_read_resp"},
+              {"abstract_write_req", "top_ram0_write_req"},
+              {"write_completion", "top_ram0_write_resp"},
+          },
+          .to_config = config_1rw,
+          .to_name_prefix = "ram0_1rw",
+          .proc_name = std::nullopt,
+      },
+      RamRewrite{
+          .from_config = config_abstract,
+          .from_channels_logical_to_physical = {
+              {"abstract_read_req", "top_ram1_read_req"},
+              {"abstract_read_resp", "top_ram1_read_resp"},
+              {"abstract_write_req", "top_ram1_write_req"},
+              {"write_completion", "top_ram1_write_resp"},
+          },
+          .to_config = config_1rw,
+          .to_name_prefix = "ram1_1rw",
+          .proc_name = std::nullopt,
+      },
+  };
+  EXPECT_THAT(Run(p.get(), ram_rewrites), IsOkAndHolds(true));
+  XLS_ASSERT_OK(VerifyPackage(p.get()));
+
+  EXPECT_EQ(top->interface().size(), 8);
+  EXPECT_EQ(mid->interface().size(), 8);
+  EXPECT_EQ(leaf->interface().size(), 8);
+
+  // Functionally simulate Top -> Mid -> Leaf with two 1RW memories.
+  XLS_ASSERT_OK_AND_ASSIGN(std::unique_ptr<SerialProcRuntime> runtime,
+                           CreateInterpreterSerialProcRuntime(top));
+  ChannelQueueManager& qm = runtime->queue_manager();
+  XLS_ASSERT_OK_AND_ASSIGN(ChannelQueue * in_q,
+                           qm.GetBoundaryQueueByName("in_ch"));
+  XLS_ASSERT_OK_AND_ASSIGN(ChannelQueue * out_q,
+                           qm.GetBoundaryQueueByName("out_ch"));
+  XLS_ASSERT_OK_AND_ASSIGN(ChannelQueue * req0_q,
+                           qm.GetBoundaryQueueByName("ram0_1rw_req"));
+  XLS_ASSERT_OK_AND_ASSIGN(ChannelQueue * resp0_q,
+                           qm.GetBoundaryQueueByName("ram0_1rw_resp"));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ChannelQueue * wc0_q,
+      qm.GetBoundaryQueueByName("ram0_1rw_write_completion"));
+  XLS_ASSERT_OK_AND_ASSIGN(ChannelQueue * req1_q,
+                           qm.GetBoundaryQueueByName("ram1_1rw_req"));
+  XLS_ASSERT_OK_AND_ASSIGN(ChannelQueue * resp1_q,
+                           qm.GetBoundaryQueueByName("ram1_1rw_resp"));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ChannelQueue * wc1_q,
+      qm.GetBoundaryQueueByName("ram1_1rw_write_completion"));
+
+  auto service_1rw = [](ChannelQueue* req_q, ChannelQueue* resp_q,
+                        ChannelQueue* wc_q,
+                        std::vector<Value>& mem) -> absl::Status {
+    while (!req_q->IsEmpty()) {
+      Value req = req_q->Read().value();
+      XLS_ASSIGN_OR_RETURN(uint64_t a, req.element(0).bits().ToUint64());
+      if (req.element(4).bits().IsAllOnes()) {
+        mem[a] = req.element(1);
+        XLS_RETURN_IF_ERROR(wc_q->Write(Value::Tuple({})));
+      } else {
+        XLS_RETURN_IF_ERROR(resp_q->Write(Value::Tuple({mem[a]})));
+      }
+    }
+    return absl::OkStatus();
+  };
+
+  XLS_ASSERT_OK(in_q->Write(Value(UBits(41, 8))));
+  std::vector<Value> mem0(8, Value(UBits(0, 8)));
+  std::vector<Value> mem1(8, Value(UBits(0, 8)));
+  for (int i = 0; i < 10 && out_q->IsEmpty(); ++i) {
+    XLS_ASSERT_OK(runtime->Tick());
+    XLS_ASSERT_OK(service_1rw(req0_q, resp0_q, wc0_q, mem0));
+    XLS_ASSERT_OK(service_1rw(req1_q, resp1_q, wc1_q, mem1));
+  }
+  EXPECT_EQ(out_q->Read(), Value(UBits(42, 8)));
+}
+
+TEST_F(RamRewritePassTest, MultiProcSplitReadWrite1R1WRewrite) {
+  auto p = std::make_unique<Package>(TestName());
+  RamConfig config_abstract{.kind = RamKind::kAbstract,
+                            .depth = 16,
+                            .word_partition_size = std::nullopt,
+                            .initial_value = std::nullopt};
+  RamConfig config_1r1w = config_abstract;
+  config_1r1w.kind = RamKind::k1R1W;
+
+  Type* addr_type = p->GetBitsType(4);
+  Type* data_type = p->GetBitsType(8);
+  Type* mask_type = p->GetTupleType({});
+
+  // Reader child only receives read_req and read_resp.
+  TokenlessProcBuilder reader_pb(NewStyleProc(), "reader", "tkn", p.get());
+  XLS_ASSERT_OK_AND_ASSIGN(ReceiveChannelInterface * r_addr_in,
+                           reader_pb.proc()->AddInputChannel(
+                               "addr_in", addr_type, ChannelKind::kStreaming,
+                               FlowControl::kReadyValid,
+                               ChannelStrictness::kProvenMutuallyExclusive));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      SendChannelInterface * r_req,
+      reader_pb.proc()->AddOutputChannel(
+          "r_read_req", p->GetTupleType({addr_type, mask_type}),
+          ChannelKind::kStreaming, FlowControl::kReadyValid,
+          ChannelStrictness::kTotalOrder));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ReceiveChannelInterface * r_resp,
+      reader_pb.proc()->AddInputChannel(
+          "r_read_resp", p->GetTupleType({data_type}), ChannelKind::kStreaming,
+          FlowControl::kReadyValid, ChannelStrictness::kTotalOrder));
+  XLS_ASSERT_OK_AND_ASSIGN(SendChannelInterface * r_data_out,
+                           reader_pb.proc()->AddOutputChannel(
+                               "data_out", data_type, ChannelKind::kStreaming,
+                               FlowControl::kReadyValid,
+                               ChannelStrictness::kProvenMutuallyExclusive));
+  BValue r_addr = reader_pb.Receive(BReceiveChannelRef(r_addr_in));
+  reader_pb.Send(
+      BSendChannelRef(r_req),
+      reader_pb.Tuple({r_addr, reader_pb.Literal(Value::Tuple({}))}));
+  BValue r_val =
+      reader_pb.TupleIndex(reader_pb.Receive(BReceiveChannelRef(r_resp)), 0);
+  reader_pb.Send(BSendChannelRef(r_data_out), r_val);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * reader, reader_pb.Build({}));
+
+  // Writer child only receives write_req and write_resp.
+  TokenlessProcBuilder writer_pb(NewStyleProc(), "writer", "tkn", p.get());
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ReceiveChannelInterface * w_in,
+      writer_pb.proc()->AddInputChannel(
+          "w_in", p->GetTupleType({addr_type, data_type}),
+          ChannelKind::kStreaming, FlowControl::kReadyValid,
+          ChannelStrictness::kProvenMutuallyExclusive));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      SendChannelInterface * w_req,
+      writer_pb.proc()->AddOutputChannel(
+          "w_write_req", p->GetTupleType({addr_type, data_type, mask_type}),
+          ChannelKind::kStreaming, FlowControl::kReadyValid,
+          ChannelStrictness::kTotalOrder));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ReceiveChannelInterface * w_resp,
+      writer_pb.proc()->AddInputChannel(
+          "w_write_resp", p->GetTupleType({}), ChannelKind::kStreaming,
+          FlowControl::kReadyValid, ChannelStrictness::kTotalOrder));
+  XLS_ASSERT_OK_AND_ASSIGN(SendChannelInterface * w_done,
+                           writer_pb.proc()->AddOutputChannel(
+                               "w_done", addr_type, ChannelKind::kStreaming,
+                               FlowControl::kReadyValid,
+                               ChannelStrictness::kProvenMutuallyExclusive));
+  BValue w_pair = writer_pb.Receive(BReceiveChannelRef(w_in));
+  BValue w_addr = writer_pb.TupleIndex(w_pair, 0);
+  BValue w_data = writer_pb.TupleIndex(w_pair, 1);
+  writer_pb.Send(
+      BSendChannelRef(w_req),
+      writer_pb.Tuple({w_addr, w_data, writer_pb.Literal(Value::Tuple({}))}));
+  writer_pb.Receive(BReceiveChannelRef(w_resp));
+  writer_pb.Send(BSendChannelRef(w_done), w_addr);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * writer, writer_pb.Build({}));
+
+  // Top proc connects writer -> reader via an internal channel and splits the
+  // RAM channels across writer and reader.
+  TokenlessProcBuilder top_pb(NewStyleProc(), "top_proc", "tkn", p.get());
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ReceiveChannelInterface * top_in,
+      top_pb.proc()->AddInputChannel(
+          "in_ch", p->GetTupleType({addr_type, data_type}),
+          ChannelKind::kStreaming, FlowControl::kReadyValid,
+          ChannelStrictness::kProvenMutuallyExclusive));
+  XLS_ASSERT_OK_AND_ASSIGN(SendChannelInterface * top_out,
+                           top_pb.proc()->AddOutputChannel(
+                               "out_ch", data_type, ChannelKind::kStreaming,
+                               FlowControl::kReadyValid,
+                               ChannelStrictness::kProvenMutuallyExclusive));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      RamChannels top_ram,
+      MakeAbstractRam(p.get(), config_abstract, "ram_abstract", data_type,
+                      ChannelStrictness::kTotalOrder, top_pb.proc()));
+  BChannelWithInterfaces written_addr =
+      top_pb.AddChannel("written_addr", addr_type);
+
+  XLS_ASSERT_OK(
+      top_pb.proc()
+          ->AddProcInstantiation(
+              "writer_inst",
+              {top_in, std::get<SendChannelInterface*>(top_ram.write_req),
+               std::get<ReceiveChannelInterface*>(top_ram.write_resp),
+               written_addr.ToChannelWithInterfaces().send_interface},
+              writer)
+          .status());
+  XLS_ASSERT_OK(
+      top_pb.proc()
+          ->AddProcInstantiation(
+              "reader_inst",
+              {written_addr.ToChannelWithInterfaces().receive_interface,
+               std::get<SendChannelInterface*>(top_ram.read_req),
+               std::get<ReceiveChannelInterface*>(top_ram.read_resp), top_out},
+              reader)
+          .status());
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * top, top_pb.Build({}));
+  XLS_ASSERT_OK(p->SetTop(top));
+
+  std::vector<RamRewrite> ram_rewrites{RamRewrite{
+      .from_config = config_abstract,
+      .from_channels_logical_to_physical = {
+          {"abstract_read_req", "ram_abstract_read_req"},
+          {"abstract_read_resp", "ram_abstract_read_resp"},
+          {"abstract_write_req", "ram_abstract_write_req"},
+          {"write_completion", "ram_abstract_write_resp"},
+      },
+      .to_config = config_1r1w,
+      .to_name_prefix = "ram_1r1w",
+      .proc_name = std::nullopt,
+  }};
+  EXPECT_THAT(Run(p.get(), ram_rewrites), IsOkAndHolds(true));
+  XLS_ASSERT_OK(VerifyPackage(p.get()));
+
+  EXPECT_EQ(reader->interface().size(), 4);
+  EXPECT_THAT(reader->GetSendChannelInterface("ram_1r1w_read_req"),
+              IsOkAndHolds(m::ChannelWithType("(bits[4], ())")));
+  EXPECT_THAT(reader->GetReceiveChannelInterface("ram_1r1w_read_resp"),
+              IsOkAndHolds(m::ChannelWithType("(bits[8])")));
+  EXPECT_EQ(writer->interface().size(), 4);
+  EXPECT_THAT(writer->GetSendChannelInterface("ram_1r1w_write_req"),
+              IsOkAndHolds(m::ChannelWithType("(bits[4], bits[8], ())")));
+  EXPECT_THAT(writer->GetReceiveChannelInterface("ram_1r1w_write_completion"),
+              IsOkAndHolds(m::ChannelWithType("()")));
+
+  // Functionally simulate writer -> 1R1W RAM -> reader.
+  XLS_ASSERT_OK_AND_ASSIGN(std::unique_ptr<SerialProcRuntime> runtime,
+                           CreateInterpreterSerialProcRuntime(top));
+  ChannelQueueManager& qm = runtime->queue_manager();
+  XLS_ASSERT_OK_AND_ASSIGN(ChannelQueue * in_q,
+                           qm.GetBoundaryQueueByName("in_ch"));
+  XLS_ASSERT_OK_AND_ASSIGN(ChannelQueue * out_q,
+                           qm.GetBoundaryQueueByName("out_ch"));
+  XLS_ASSERT_OK_AND_ASSIGN(ChannelQueue * rreq_q,
+                           qm.GetBoundaryQueueByName("ram_1r1w_read_req"));
+  XLS_ASSERT_OK_AND_ASSIGN(ChannelQueue * rresp_q,
+                           qm.GetBoundaryQueueByName("ram_1r1w_read_resp"));
+  XLS_ASSERT_OK_AND_ASSIGN(ChannelQueue * wreq_q,
+                           qm.GetBoundaryQueueByName("ram_1r1w_write_req"));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ChannelQueue * wc_q,
+      qm.GetBoundaryQueueByName("ram_1r1w_write_completion"));
+
+  XLS_ASSERT_OK(
+      in_q->Write(Value::Tuple({Value(UBits(5, 4)), Value(UBits(0xab, 8))})));
+  std::vector<Value> mem(16, Value(UBits(0, 8)));
+  for (int i = 0; i < 8 && out_q->IsEmpty(); ++i) {
+    XLS_ASSERT_OK(runtime->Tick());
+    while (!wreq_q->IsEmpty()) {
+      Value req = wreq_q->Read().value();
+      XLS_ASSERT_OK_AND_ASSIGN(uint64_t a, req.element(0).bits().ToUint64());
+      mem[a] = req.element(1);
+      XLS_ASSERT_OK(wc_q->Write(Value::Tuple({})));
+    }
+    while (!rreq_q->IsEmpty()) {
+      Value req = rreq_q->Read().value();
+      XLS_ASSERT_OK_AND_ASSIGN(uint64_t a, req.element(0).bits().ToUint64());
+      XLS_ASSERT_OK(rresp_q->Write(Value::Tuple({mem[a]})));
+    }
+  }
+  EXPECT_EQ(out_q->Read(), Value(UBits(0xab, 8)));
+}
+
+TEST_F(RamRewritePassTest, MultiProcPreservesFlopKind) {
+  auto p = std::make_unique<Package>(TestName());
+  RamConfig config_abstract{.kind = RamKind::kAbstract,
+                            .depth = 16,
+                            .word_partition_size = std::nullopt,
+                            .initial_value = std::nullopt};
+  RamConfig config_1rw = config_abstract;
+  config_1rw.kind = RamKind::k1RW;
+
+  TokenlessProcBuilder child_pb(NewStyleProc(), "child", "tkn", p.get());
+  XLS_ASSERT_OK_AND_ASSIGN(
+      RamChannels child_ram,
+      MakeAbstractRam(p.get(), config_abstract, "c_ram",
+                      /*data_type=*/p->GetBitsType(8),
+                      ChannelStrictness::kTotalOrder, child_pb.proc()));
+  std::get<SendChannelInterface*>(child_ram.read_req)
+      ->SetFlopKind(FlopKind::kFlop);
+  std::get<SendChannelInterface*>(child_ram.write_req)
+      ->SetFlopKind(FlopKind::kFlop);
+  std::get<ReceiveChannelInterface*>(child_ram.read_resp)
+      ->SetFlopKind(FlopKind::kSkid);
+  child_pb.Send(
+      BSendChannelRef(child_ram.read_req),
+      child_pb.Literal(Value::Tuple({Value(UBits(0, 4)), Value::Tuple({})})));
+  child_pb.Receive(BReceiveChannelRef(child_ram.read_resp));
+  child_pb.Send(
+      BSendChannelRef(child_ram.write_req),
+      child_pb.Literal(Value::Tuple(
+          {Value(UBits(0, 4)), Value(UBits(0, 8)), Value::Tuple({})})));
+  child_pb.Receive(BReceiveChannelRef(child_ram.write_resp));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * child, child_pb.Build({}));
+
+  TokenlessProcBuilder top_pb(NewStyleProc(), "top_proc", "tkn", p.get());
+  XLS_ASSERT_OK_AND_ASSIGN(
+      RamChannels top_ram,
+      MakeAbstractRam(p.get(), config_abstract, "ram_abstract",
+                      /*data_type=*/p->GetBitsType(8),
+                      ChannelStrictness::kTotalOrder, top_pb.proc()));
+  std::get<SendChannelInterface*>(top_ram.read_req)
+      ->SetFlopKind(FlopKind::kFlop);
+  std::get<SendChannelInterface*>(top_ram.write_req)
+      ->SetFlopKind(FlopKind::kFlop);
+  std::get<ReceiveChannelInterface*>(top_ram.read_resp)
+      ->SetFlopKind(FlopKind::kSkid);
+  XLS_ASSERT_OK(
+      top_pb.proc()
+          ->AddProcInstantiation(
+              "child_inst",
+              {std::get<SendChannelInterface*>(top_ram.read_req),
+               std::get<ReceiveChannelInterface*>(top_ram.read_resp),
+               std::get<SendChannelInterface*>(top_ram.write_req),
+               std::get<ReceiveChannelInterface*>(top_ram.write_resp)},
+              child)
+          .status());
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * top, top_pb.Build({}));
+  XLS_ASSERT_OK(p->SetTop(top));
+
+  std::vector<RamRewrite> ram_rewrites{RamRewrite{
+      .from_config = config_abstract,
+      .from_channels_logical_to_physical = {
+          {"abstract_read_req", "ram_abstract_read_req"},
+          {"abstract_read_resp", "ram_abstract_read_resp"},
+          {"abstract_write_req", "ram_abstract_write_req"},
+          {"write_completion", "ram_abstract_write_resp"},
+      },
+      .to_config = config_1rw,
+      .to_name_prefix = "ram_1rw",
+      .proc_name = std::nullopt,
+  }};
+  EXPECT_THAT(Run(p.get(), ram_rewrites), IsOkAndHolds(true));
+  XLS_ASSERT_OK(VerifyPackage(p.get()));
+
+  XLS_ASSERT_OK_AND_ASSIGN(SendChannelInterface * top_req,
+                           top->GetSendChannelInterface("ram_1rw_req"));
+  XLS_ASSERT_OK_AND_ASSIGN(ReceiveChannelInterface * top_resp,
+                           top->GetReceiveChannelInterface("ram_1rw_resp"));
+  EXPECT_EQ(top_req->flop_kind(), FlopKind::kFlop);
+  EXPECT_EQ(top_resp->flop_kind(), FlopKind::kSkid);
+
+  XLS_ASSERT_OK_AND_ASSIGN(SendChannelInterface * child_req,
+                           child->GetSendChannelInterface("ram_1rw_req"));
+  XLS_ASSERT_OK_AND_ASSIGN(ReceiveChannelInterface * child_resp,
+                           child->GetReceiveChannelInterface("ram_1rw_resp"));
+  EXPECT_EQ(child_req->flop_kind(), FlopKind::kFlop);
+  EXPECT_EQ(child_resp->flop_kind(), FlopKind::kSkid);
+}
+
+TEST_F(RamRewritePassTest, MultiProcConflictingChildInstantiationsRejected) {
+  auto p = std::make_unique<Package>(TestName());
+  RamConfig config_abstract{.kind = RamKind::kAbstract,
+                            .depth = 16,
+                            .word_partition_size = std::nullopt,
+                            .initial_value = std::nullopt};
+  RamConfig config_1rw = config_abstract;
+  config_1rw.kind = RamKind::k1RW;
+
+  TokenlessProcBuilder child_pb(NewStyleProc(), "child", "tkn", p.get());
+  XLS_ASSERT_OK_AND_ASSIGN(
+      RamChannels child_ram,
+      MakeAbstractRam(p.get(), config_abstract, "c_ram",
+                      /*data_type=*/p->GetBitsType(8),
+                      ChannelStrictness::kTotalOrder, child_pb.proc()));
+  child_pb.Send(
+      BSendChannelRef(child_ram.read_req),
+      child_pb.Literal(Value::Tuple({Value(UBits(0, 4)), Value::Tuple({})})));
+  child_pb.Receive(BReceiveChannelRef(child_ram.read_resp));
+  child_pb.Send(
+      BSendChannelRef(child_ram.write_req),
+      child_pb.Literal(Value::Tuple(
+          {Value(UBits(0, 4)), Value(UBits(0, 8)), Value::Tuple({})})));
+  child_pb.Receive(BReceiveChannelRef(child_ram.write_resp));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * child, child_pb.Build({}));
+
+  // Top instantiates `child` twice: once with the rewritten RAM and once with a
+  // different RAM not in this rewrite.
+  TokenlessProcBuilder top_pb(NewStyleProc(), "top_proc", "tkn", p.get());
+  XLS_ASSERT_OK_AND_ASSIGN(
+      RamChannels ram0,
+      MakeAbstractRam(p.get(), config_abstract, "ram0",
+                      /*data_type=*/p->GetBitsType(8),
+                      ChannelStrictness::kTotalOrder, top_pb.proc()));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      RamChannels ram1,
+      MakeAbstractRam(p.get(), config_abstract, "ram1",
+                      /*data_type=*/p->GetBitsType(8),
+                      ChannelStrictness::kTotalOrder, top_pb.proc()));
+  XLS_ASSERT_OK(top_pb.proc()
+                    ->AddProcInstantiation(
+                        "inst0",
+                        {std::get<SendChannelInterface*>(ram0.read_req),
+                         std::get<ReceiveChannelInterface*>(ram0.read_resp),
+                         std::get<SendChannelInterface*>(ram0.write_req),
+                         std::get<ReceiveChannelInterface*>(ram0.write_resp)},
+                        child)
+                    .status());
+  XLS_ASSERT_OK(top_pb.proc()
+                    ->AddProcInstantiation(
+                        "inst1",
+                        {std::get<SendChannelInterface*>(ram1.read_req),
+                         std::get<ReceiveChannelInterface*>(ram1.read_resp),
+                         std::get<SendChannelInterface*>(ram1.write_req),
+                         std::get<ReceiveChannelInterface*>(ram1.write_resp)},
+                        child)
+                    .status());
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * top, top_pb.Build({}));
+  XLS_ASSERT_OK(p->SetTop(top));
+
+  std::vector<RamRewrite> ram_rewrites{RamRewrite{
+      .from_config = config_abstract,
+      .from_channels_logical_to_physical = {
+          {"abstract_read_req", "ram0_read_req"},
+          {"abstract_read_resp", "ram0_read_resp"},
+          {"abstract_write_req", "ram0_write_req"},
+          {"write_completion", "ram0_write_resp"},
+      },
+      .to_config = config_1rw,
+      .to_name_prefix = "ram0_1rw",
+      .proc_name = std::nullopt,
+  }};
+  EXPECT_THAT(Run(p.get(), ram_rewrites),
+              StatusIs(absl::StatusCode::kUnimplemented,
+                       HasSubstr("binds different channels")));
+}
+
+TEST_F(RamRewritePassTest, MultiProcParentAndChildUseSame1R1WRam) {
+  auto p = std::make_unique<Package>(TestName());
+  RamConfig config_abstract{.kind = RamKind::kAbstract,
+                            .depth = 16,
+                            .word_partition_size = std::nullopt,
+                            .initial_value = std::nullopt};
+  RamConfig config_1r1w = config_abstract;
+  config_1r1w.kind = RamKind::k1R1W;
+
+  Type* addr_type = p->GetBitsType(4);
+  Type* data_type = p->GetBitsType(8);
+  Type* mask_type = p->GetTupleType({});
+
+  // Child proc owns only the read half; parent proc owns the write half and
+  // forwards the read half to `child`.
+  TokenlessProcBuilder child_pb(NewStyleProc(), "reader", "tkn", p.get());
+  XLS_ASSERT_OK_AND_ASSIGN(ReceiveChannelInterface * r_addr_in,
+                           child_pb.proc()->AddInputChannel(
+                               "addr_in", addr_type, ChannelKind::kStreaming,
+                               FlowControl::kReadyValid,
+                               ChannelStrictness::kProvenMutuallyExclusive));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      SendChannelInterface * r_req,
+      child_pb.proc()->AddOutputChannel(
+          "r_read_req", p->GetTupleType({addr_type, mask_type}),
+          ChannelKind::kStreaming, FlowControl::kReadyValid,
+          ChannelStrictness::kTotalOrder));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ReceiveChannelInterface * r_resp,
+      child_pb.proc()->AddInputChannel(
+          "r_read_resp", p->GetTupleType({data_type}), ChannelKind::kStreaming,
+          FlowControl::kReadyValid, ChannelStrictness::kTotalOrder));
+  XLS_ASSERT_OK_AND_ASSIGN(SendChannelInterface * r_data_out,
+                           child_pb.proc()->AddOutputChannel(
+                               "data_out", data_type, ChannelKind::kStreaming,
+                               FlowControl::kReadyValid,
+                               ChannelStrictness::kProvenMutuallyExclusive));
+  BValue r_addr = child_pb.Receive(BReceiveChannelRef(r_addr_in));
+  child_pb.Send(BSendChannelRef(r_req),
+                child_pb.Tuple({r_addr, child_pb.Literal(Value::Tuple({}))}));
+  BValue r_val =
+      child_pb.TupleIndex(child_pb.Receive(BReceiveChannelRef(r_resp)), 0);
+  child_pb.Send(BSendChannelRef(r_data_out), r_val);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * reader, child_pb.Build({}));
+
+  TokenlessProcBuilder top_pb(NewStyleProc(), "top_proc", "tkn", p.get());
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ReceiveChannelInterface * top_in,
+      top_pb.proc()->AddInputChannel(
+          "in_ch", p->GetTupleType({addr_type, data_type}),
+          ChannelKind::kStreaming, FlowControl::kReadyValid,
+          ChannelStrictness::kProvenMutuallyExclusive));
+  XLS_ASSERT_OK_AND_ASSIGN(SendChannelInterface * top_out,
+                           top_pb.proc()->AddOutputChannel(
+                               "out_ch", data_type, ChannelKind::kStreaming,
+                               FlowControl::kReadyValid,
+                               ChannelStrictness::kProvenMutuallyExclusive));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      RamChannels top_ram,
+      MakeAbstractRam(p.get(), config_abstract, "ram_abstract", data_type,
+                      ChannelStrictness::kTotalOrder, top_pb.proc()));
+  BChannelWithInterfaces written_addr =
+      top_pb.AddChannel("written_addr", addr_type);
+
+  BValue in_pair = top_pb.Receive(BReceiveChannelRef(top_in));
+  BValue addr = top_pb.TupleIndex(in_pair, 0);
+  BValue data = top_pb.TupleIndex(in_pair, 1);
+  top_pb.Send(BSendChannelRef(top_ram.write_req),
+              top_pb.Tuple({addr, data, top_pb.Literal(Value::Tuple({}))}));
+  top_pb.Receive(BReceiveChannelRef(top_ram.write_resp));
+  top_pb.Send(
+      BSendChannelRef(written_addr.ToChannelWithInterfaces().send_interface),
+      addr);
+
+  XLS_ASSERT_OK(
+      top_pb.proc()
+          ->AddProcInstantiation(
+              "reader_inst",
+              {written_addr.ToChannelWithInterfaces().receive_interface,
+               std::get<SendChannelInterface*>(top_ram.read_req),
+               std::get<ReceiveChannelInterface*>(top_ram.read_resp), top_out},
+              reader)
+          .status());
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * top, top_pb.Build({}));
+  XLS_ASSERT_OK(p->SetTop(top));
+
+  std::vector<RamRewrite> ram_rewrites{RamRewrite{
+      .from_config = config_abstract,
+      .from_channels_logical_to_physical = {
+          {"abstract_read_req", "ram_abstract_read_req"},
+          {"abstract_read_resp", "ram_abstract_read_resp"},
+          {"abstract_write_req", "ram_abstract_write_req"},
+          {"write_completion", "ram_abstract_write_resp"},
+      },
+      .to_config = config_1r1w,
+      .to_name_prefix = "ram_1r1w",
+      .proc_name = std::nullopt,
+  }};
+  EXPECT_THAT(Run(p.get(), ram_rewrites), IsOkAndHolds(true));
+  XLS_ASSERT_OK(VerifyPackage(p.get()));
+
+  EXPECT_EQ(top->interface().size(), 6);
+  EXPECT_EQ(reader->interface().size(), 4);
+  EXPECT_THAT(reader->GetSendChannelInterface("ram_1r1w_read_req"),
+              IsOkAndHolds(m::ChannelWithType("(bits[4], ())")));
+  EXPECT_THAT(reader->GetReceiveChannelInterface("ram_1r1w_read_resp"),
+              IsOkAndHolds(m::ChannelWithType("(bits[8])")));
+}
+
+TEST_F(RamRewritePassTest, MismatchedFlopKindOnMerged1RWRequestRejected) {
+  auto p = std::make_unique<Package>(TestName());
+  TokenlessProcBuilder pb(NewStyleProc(), "top_proc", "tkn", p.get());
+  RamConfig config_abstract{.kind = RamKind::kAbstract,
+                            .depth = 16,
+                            .word_partition_size = std::nullopt,
+                            .initial_value = std::nullopt};
+  RamConfig config_1rw = config_abstract;
+  config_1rw.kind = RamKind::k1RW;
+  XLS_ASSERT_OK_AND_ASSIGN(
+      RamChannels channels,
+      MakeAbstractRam(p.get(), config_abstract, "ram_abstract",
+                      /*data_type=*/p->GetBitsType(8),
+                      ChannelStrictness::kTotalOrder, pb.proc()));
+  std::get<SendChannelInterface*>(channels.read_req)
+      ->SetFlopKind(FlopKind::kFlop);
+  std::get<SendChannelInterface*>(channels.write_req)
+      ->SetFlopKind(FlopKind::kSkid);
+  pb.Send(BSendChannelRef(channels.read_req),
+          pb.Literal(Value::Tuple({Value(UBits(0, 4)), Value::Tuple({})})));
+  pb.Receive(BReceiveChannelRef(channels.read_resp));
+  pb.Send(BSendChannelRef(channels.write_req),
+          pb.Literal(Value::Tuple(
+              {Value(UBits(0, 4)), Value(UBits(0, 8)), Value::Tuple({})})));
+  pb.Receive(BReceiveChannelRef(channels.write_resp));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * top, pb.Build({}));
+  XLS_ASSERT_OK(p->SetTop(top));
+
+  std::vector<RamRewrite> ram_rewrites{RamRewrite{
+      .from_config = config_abstract,
+      .from_channels_logical_to_physical = {
+          {"abstract_read_req", "ram_abstract_read_req"},
+          {"abstract_read_resp", "ram_abstract_read_resp"},
+          {"abstract_write_req", "ram_abstract_write_req"},
+          {"write_completion", "ram_abstract_write_resp"},
+      },
+      .to_config = config_1rw,
+      .to_name_prefix = "ram_1rw",
+      .proc_name = std::nullopt,
+  }};
+  EXPECT_THAT(Run(p.get(), ram_rewrites),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("mismatched flop_kind")));
 }
 
 void IrFuzzRamRewrite(FuzzPackageWithArgs fuzz_package_with_args) {

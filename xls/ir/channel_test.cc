@@ -14,8 +14,10 @@
 
 #include "xls/ir/channel.h"
 
+#include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "gmock/gmock.h"
@@ -32,6 +34,7 @@
 #include "xls/ir/ir_matcher.h"
 #include "xls/ir/ir_parser.h"
 #include "xls/ir/package.h"
+#include "xls/ir/proc.h"
 #include "xls/ir/type.h"
 #include "xls/ir/value.h"
 
@@ -307,6 +310,73 @@ TEST(ChannelTest, ChannelDirectionTest) {
               IsOkAndHolds(ChannelDirection::kReceive));
   EXPECT_THAT(ChannelDirectionFromString("foo"),
               StatusIs(absl::StatusCode::kInvalidArgument));
+}
+
+TEST(ChannelTest, ChannelInterfaceUnsetFlopKindIsOmittedFromToString) {
+  Package p("my_package");
+  ReceiveChannelInterface interface("in", p.GetBitsType(32),
+                                    ChannelKind::kStreaming);
+  interface.SetFlowControl(FlowControl::kReadyValid);
+  interface.SetStrictness(ChannelStrictness::kProvenMutuallyExclusive);
+
+  EXPECT_EQ(interface.flop_kind(), std::nullopt);
+  EXPECT_EQ(interface.ToString(),
+            "chan_interface in(direction=receive, kind=streaming, "
+            "strictness=proven_mutually_exclusive, flow_control=ready_valid)");
+}
+
+TEST(ChannelTest, ChannelInterfaceExplicitNoneFlopKindIsInToString) {
+  Package p("my_package");
+  ReceiveChannelInterface interface("in", p.GetBitsType(32),
+                                    ChannelKind::kStreaming);
+  interface.SetFlowControl(FlowControl::kReadyValid);
+  interface.SetStrictness(ChannelStrictness::kProvenMutuallyExclusive);
+  interface.SetFlopKind(FlopKind::kNone);
+
+  EXPECT_EQ(interface.ToString(),
+            "chan_interface in(direction=receive, kind=streaming, "
+            "strictness=proven_mutually_exclusive, flow_control=ready_valid, "
+            "flop_kind=none)");
+}
+
+TEST(ChannelTest, ChannelInterfaceExplicitSkidFlopKindIsInToString) {
+  Package p("my_package");
+  SendChannelInterface interface("out", p.GetBitsType(32),
+                                 ChannelKind::kStreaming);
+  interface.SetFlowControl(FlowControl::kReadyValid);
+  interface.SetStrictness(ChannelStrictness::kProvenMutuallyExclusive);
+  interface.SetFlopKind(FlopKind::kSkid);
+
+  EXPECT_EQ(interface.ToString(),
+            "chan_interface out(direction=send, kind=streaming, "
+            "strictness=proven_mutually_exclusive, flow_control=ready_valid, "
+            "flop_kind=skid)");
+}
+
+TEST(ChannelTest, ChannelInterfaceFlopKindRoundTripsThroughIr) {
+  // Parsing and printing preserves the distinction between an unset flop kind
+  // and an explicit `flop_kind=none`.
+  constexpr std::string_view kIr = R"(package test
+
+top proc main<unset_in: bits[32] in, none_in: bits[32] in, skid_out: bits[32] out>() {
+  chan_interface unset_in(direction=receive, kind=streaming, strictness=proven_mutually_exclusive, flow_control=ready_valid)
+  chan_interface none_in(direction=receive, kind=streaming, strictness=proven_mutually_exclusive, flow_control=ready_valid, flop_kind=none)
+  chan_interface skid_out(direction=send, kind=streaming, strictness=proven_mutually_exclusive, flow_control=ready_valid, flop_kind=skid)
+}
+)";
+  XLS_ASSERT_OK_AND_ASSIGN(std::unique_ptr<Package> parsed,
+                           Parser::ParsePackage(kIr));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, parsed->GetProc("main"));
+  XLS_ASSERT_OK_AND_ASSIGN(ChannelInterface * parsed_unset,
+                           proc->GetReceiveChannelInterface("unset_in"));
+  XLS_ASSERT_OK_AND_ASSIGN(ChannelInterface * parsed_none,
+                           proc->GetReceiveChannelInterface("none_in"));
+  XLS_ASSERT_OK_AND_ASSIGN(ChannelInterface * parsed_skid,
+                           proc->GetSendChannelInterface("skid_out"));
+  EXPECT_EQ(parsed_unset->flop_kind(), std::nullopt);
+  EXPECT_EQ(parsed_none->flop_kind(), FlopKind::kNone);
+  EXPECT_EQ(parsed_skid->flop_kind(), FlopKind::kSkid);
+  EXPECT_EQ(parsed->DumpIr(), kIr);
 }
 
 }  // namespace
