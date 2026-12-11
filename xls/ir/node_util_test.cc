@@ -1183,6 +1183,171 @@ FUZZ_TEST(NodeUtilFuzzTest, RemoveRestoreKnownBits)
         },
         TypeDomain(/*max_bit_count=*/10, /*max_elements=*/5)));
 
+TEST_F(NodeUtilTest, OverlayBitsScalarDefaultOnes) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(8));
+  const Bits mask = UBits(0b10110010, 8);
+  XLS_ASSERT_OK_AND_ASSIGN(Node * overlaid, OverlayBits(mask, x.node()));
+  EXPECT_THAT(
+      overlaid,
+      m::Concat(m::Literal(UBits(0b1, 1)), m::BitSlice(x.node(), 6, 1),
+                m::Literal(UBits(0b11, 2)), m::BitSlice(x.node(), 2, 2),
+                m::Literal(UBits(0b1, 1)), m::BitSlice(x.node(), 0, 1)));
+  BValue expected = fb.Or(x, fb.Literal(mask));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(fb.Eq(
+                                             BValue(overlaid, &fb), expected)));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      auto solver_result,
+      solvers::TryProve(f, f->return_value(),
+                        solvers::Predicate::NotEqualToZero(),
+                        solvers::SolverLimit{}));
+  EXPECT_THAT(solver_result, solvers::IsProvenTrue());
+}
+
+TEST_F(NodeUtilTest, OverlayBitsScalarDynamicBit) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(6));
+  BValue bit = fb.Param("bit", p->GetBitsType(1));
+  const Bits mask = UBits(0b110010, 6);
+  XLS_ASSERT_OK_AND_ASSIGN(Node * overlaid,
+                           OverlayBits(mask, x.node(), bit.node()));
+  EXPECT_THAT(overlaid,
+              m::Concat(bit.node(), bit.node(), m::BitSlice(x.node(), 2, 2),
+                        bit.node(), m::BitSlice(x.node(), 0, 1)));
+  BValue expected =
+      fb.Or(fb.And(x, fb.Literal(bits_ops::Not(mask))),
+            fb.Select(bit, {fb.Literal(UBits(0, 6)), fb.Literal(mask)}));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(fb.Eq(
+                                             BValue(overlaid, &fb), expected)));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      auto solver_result,
+      solvers::TryProve(f, f->return_value(),
+                        solvers::Predicate::NotEqualToZero(),
+                        solvers::SolverLimit{}));
+  EXPECT_THAT(solver_result, solvers::IsProvenTrue());
+}
+
+TEST_F(NodeUtilTest, OverlayBitsEdgeCases) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x0 = fb.Param("x0", p->GetBitsType(0));
+  BValue x4 = fb.Param("x4", p->GetBitsType(4));
+  BValue x1 = fb.Param("x1", p->GetBitsType(1));
+  BValue bit = fb.Param("bit", p->GetBitsType(1));
+  BValue tup = fb.Tuple({x4, x1});
+
+  // Zero-width bits returns `on` unchanged.
+  XLS_ASSERT_OK_AND_ASSIGN(Node * zero_width,
+                           OverlayBits(Bits(), x0.node(), bit.node()));
+  EXPECT_EQ(zero_width, x0.node());
+
+  // All-zero mask returns `on` unchanged (both scalar and LeafTypeTree).
+  XLS_ASSERT_OK_AND_ASSIGN(Node * noop,
+                           OverlayBits(UBits(0, 4), x4.node(), bit.node()));
+  EXPECT_EQ(noop, x4.node());
+  LeafTypeTree<Bits> zero_tree(tup.GetType(), {UBits(0, 4), UBits(0, 1)});
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Node * noop_tree,
+      OverlayBits(zero_tree.AsView(), tup.node(), bit.node()));
+  EXPECT_EQ(noop_tree, tup.node());
+
+  // 1-bit all-ones with dynamic bit returns `overlay_bit` directly.
+  XLS_ASSERT_OK_AND_ASSIGN(Node * single,
+                           OverlayBits(UBits(1, 1), x1.node(), bit.node()));
+  EXPECT_EQ(single, bit.node());
+
+  // Multi-bit all-ones with dynamic bit concats copies of `overlay_bit`.
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Node * all_dyn, OverlayBits(UBits(0b1111, 4), x4.node(), bit.node()));
+  EXPECT_THAT(all_dyn,
+              m::Concat(bit.node(), bit.node(), bit.node(), bit.node()));
+
+  // Multi-bit all-ones with default nullopt returns literal all-ones.
+  XLS_ASSERT_OK_AND_ASSIGN(Node * all_ones,
+                           OverlayBits(UBits(0b1111, 4), x4.node()));
+  EXPECT_THAT(all_ones, m::Literal(UBits(0b1111, 4)));
+
+  // Token leaves (0-bit mask) pass through untouched in composite types.
+  BValue tok = fb.Param("tok", p->GetTokenType());
+  BValue tok_tup = fb.Tuple({tok, x4});
+  LeafTypeTree<Bits> tok_mask(tok_tup.GetType(), {Bits(), UBits(0b1010, 4)});
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Node * tok_overlaid,
+      OverlayBits(tok_mask.AsView(), tok_tup.node(), bit.node()));
+  EXPECT_EQ(tok_overlaid->GetType(), tok_tup.GetType());
+
+  XLS_ASSERT_OK(fb.BuildWithReturnValue(
+                      fb.Tuple({BValue(zero_width, &fb), BValue(noop, &fb),
+                                BValue(noop_tree, &fb), BValue(single, &fb),
+                                BValue(all_dyn, &fb), BValue(all_ones, &fb),
+                                BValue(tok_overlaid, &fb)}))
+                    .status());
+}
+
+TEST_F(NodeUtilTest, OverlayBitsLeafTypeTreeComposite) {
+  auto p = CreatePackage();
+  Type* ty =
+      p->GetTupleType({p->GetBitsType(4), p->GetArrayType(2, p->GetBitsType(3)),
+                       p->GetTupleType({})});
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", ty);
+  BValue bit = fb.Param("bit", p->GetBitsType(1));
+  const Bits m0 = UBits(0b1001, 4);
+  LeafTypeTree<Bits> mask(ty, {m0, UBits(0b000, 3), UBits(0b111, 3)});
+  XLS_ASSERT_OK_AND_ASSIGN(Node * overlaid,
+                           OverlayBits(mask.AsView(), x.node(), bit.node()));
+  EXPECT_EQ(overlaid->GetType(), ty);
+
+  BValue ov(overlaid, &fb);
+  BValue x0 = fb.TupleIndex(x, 0);
+  BValue x1 = fb.TupleIndex(x, 1);
+  BValue x1_0 = fb.ArrayIndex(x1, {fb.Literal(UBits(0, 1))});
+  BValue ov0 = fb.TupleIndex(ov, 0);
+  BValue ov1 = fb.TupleIndex(ov, 1);
+  BValue ov1_0 = fb.ArrayIndex(ov1, {fb.Literal(UBits(0, 1))});
+  BValue ov1_1 = fb.ArrayIndex(ov1, {fb.Literal(UBits(1, 1))});
+
+  BValue eq0 = fb.Eq(
+      ov0, fb.Or(fb.And(x0, fb.Literal(bits_ops::Not(m0))),
+                 fb.Select(bit, {fb.Literal(UBits(0, 4)), fb.Literal(m0)})));
+  BValue eq1_0 = fb.Eq(ov1_0, x1_0);
+  BValue eq1_1 = fb.Eq(ov1_1, fb.Select(bit, {fb.Literal(UBits(0, 3)),
+                                              fb.Literal(UBits(0b111, 3))}));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Function * f, fb.BuildWithReturnValue(fb.And({eq0, eq1_0, eq1_1})));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      auto solver_result,
+      solvers::TryProve(f, f->return_value(),
+                        solvers::Predicate::NotEqualToZero(),
+                        solvers::SolverLimit{}));
+  EXPECT_THAT(solver_result, solvers::IsProvenTrue());
+}
+
+TEST_F(NodeUtilTest, OverlayBitsValidationErrors) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(4));
+  BValue wide_bit = fb.Param("wide_bit", p->GetBitsType(2));
+  FunctionBuilder other_fb("other", p.get());
+  BValue other_bit = other_fb.Param("other_bit", p->GetBitsType(1));
+  EXPECT_THAT(OverlayBits(UBits(0b11, 2), x.node()),
+              StatusIs(absl::StatusCode::kInternal));
+  EXPECT_THAT(OverlayBits(UBits(0b1010, 4), x.node(), wide_bit.node()),
+              StatusIs(absl::StatusCode::kInternal));
+  EXPECT_THAT(OverlayBits(UBits(0b1010, 4), x.node(), other_bit.node()),
+              StatusIs(absl::StatusCode::kInternal));
+  EXPECT_THAT(OverlayBits(UBits(0b1010, 4), nullptr),
+              StatusIs(absl::StatusCode::kInternal));
+  EXPECT_THAT(
+      OverlayBits(UBits(0b1010, 4), x.node(), std::optional<Node*>(nullptr)),
+      StatusIs(absl::StatusCode::kInternal));
+  LeafTypeTree<Bits> wrong_type_mask(p->GetBitsType(2), {UBits(0b11, 2)});
+  EXPECT_THAT(OverlayBits(wrong_type_mask.AsView(), x.node()),
+              StatusIs(absl::StatusCode::kInternal));
+}
+
 TEST_F(NodeUtilTest, GenericSelectSelect) {
   auto p = CreatePackage();
   FunctionBuilder fb(TestName(), p.get());

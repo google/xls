@@ -540,6 +540,106 @@ absl::StatusOr<Node*> GatherBits(Node* node, LeafTypeTreeView<Bits> mask) {
   return node->function_base()->MakeNode<Concat>(node->loc(), gathered_bits);
 }
 
+absl::StatusOr<Node*> OverlayBits(const Bits& mask, Node* on,
+                                  std::optional<Node*> overlay_bit) {
+  XLS_RET_CHECK(on != nullptr);
+  XLS_RET_CHECK(on->GetType()->IsBits())
+      << "OverlayBits requires a bits-typed node, got " << on->GetType();
+  XLS_RET_CHECK_EQ(on->BitCountOrDie(), mask.bit_count())
+      << "Mask width does not match node width.";
+  if (overlay_bit.has_value()) {
+    XLS_RET_CHECK(*overlay_bit != nullptr);
+    XLS_RET_CHECK((*overlay_bit)->GetType()->IsBits() &&
+                  (*overlay_bit)->BitCountOrDie() == 1)
+        << "Expected 1-bit overlay_bit, got " << *overlay_bit;
+    XLS_RET_CHECK_EQ((*overlay_bit)->function_base(), on->function_base())
+        << "overlay_bit must belong to the same FunctionBase as `on`.";
+  }
+  if (mask.IsZero()) {
+    return on;
+  }
+  FunctionBase* fb = on->function_base();
+  if (mask.IsAllOnes()) {
+    if (!overlay_bit.has_value()) {
+      return fb->MakeNode<Literal>(on->loc(),
+                                   Value(Bits::AllOnes(mask.bit_count())));
+    }
+    if (mask.bit_count() == 1) {
+      return *overlay_bit;
+    }
+    return fb->MakeNode<Concat>(
+        on->loc(), std::vector<Node*>(mask.bit_count(), *overlay_bit));
+  }
+
+  std::vector<Node*> slices;
+  int64_t pos = 0;
+  while (pos < mask.bit_count()) {
+    bool is_overlaid = mask.Get(pos);
+    int64_t width = 1;
+    while (pos + width < mask.bit_count() &&
+           mask.Get(pos + width) == is_overlaid) {
+      ++width;
+    }
+    if (!is_overlaid) {
+      XLS_ASSIGN_OR_RETURN(
+          Node * slice,
+          fb->MakeNode<BitSlice>(on->loc(), on, /*start=*/pos, width));
+      slices.push_back(slice);
+    } else if (!overlay_bit.has_value()) {
+      XLS_ASSIGN_OR_RETURN(
+          Node * ones,
+          fb->MakeNode<Literal>(on->loc(), Value(Bits::AllOnes(width))));
+      slices.push_back(ones);
+    } else {
+      slices.insert(slices.end(), width, *overlay_bit);
+    }
+    pos += width;
+  }
+  if (slices.size() == 1) {
+    return slices[0];
+  }
+  absl::c_reverse(slices);
+  return fb->MakeNode<Concat>(on->loc(), slices);
+}
+
+absl::StatusOr<Node*> OverlayBits(LeafTypeTreeView<Bits> mask, Node* on,
+                                  std::optional<Node*> overlay_bit) {
+  XLS_RET_CHECK(on != nullptr);
+  XLS_RET_CHECK_EQ(mask.type(), on->GetType())
+      << "Mask type does not match node type.";
+  if (overlay_bit.has_value()) {
+    XLS_RET_CHECK(*overlay_bit != nullptr);
+    XLS_RET_CHECK((*overlay_bit)->GetType()->IsBits() &&
+                  (*overlay_bit)->BitCountOrDie() == 1)
+        << "Expected 1-bit overlay_bit, got " << *overlay_bit;
+    XLS_RET_CHECK_EQ((*overlay_bit)->function_base(), on->function_base())
+        << "overlay_bit must belong to the same FunctionBase as `on`.";
+  }
+  if (absl::c_all_of(mask.elements(),
+                     [](const Bits& b) { return b.IsZero(); })) {
+    return on;
+  }
+  if (on->GetType()->IsBits()) {
+    return OverlayBits(mask.Get({}), on, overlay_bit);
+  }
+  XLS_ASSIGN_OR_RETURN(LeafTypeTree<Node*> tree_nodes, ToTreeOfNodes(on));
+  XLS_ASSIGN_OR_RETURN(
+      LeafTypeTree<Node*> overlaid,
+      (leaf_type_tree::ZipIndex<Node*, Node*, Bits>(
+          tree_nodes.AsView(), mask,
+          [&](Type*, Node* leaf, const Bits& leaf_mask,
+              absl::Span<int64_t const>) -> absl::StatusOr<Node*> {
+            if (leaf_mask.IsZero()) {
+              return leaf;
+            }
+            return OverlayBits(leaf_mask, leaf, overlay_bit);
+          })));
+  return FromTreeOfNodes(
+      on->function_base(), overlaid.AsView(),
+      on->HasAssignedName() ? absl::StrCat(on->GetNameView(), "_overlaid") : "",
+      on->loc());
+}
+
 absl::StatusOr<Node*> AndReduceTrailing(
     Node* node, int64_t bit_count,
     const std::optional<SourceInfo>& source_info) {

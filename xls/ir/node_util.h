@@ -240,6 +240,21 @@ absl::StatusOr<Node*> RestoreKnownBits(Node* split,
 // the number of unknown bits in 'pattern'.
 absl::StatusOr<Node*> FillPattern(TernarySpan pattern, Node* node);
 
+// Returns an IR expression equal to `on` except that every bit position where
+// `mask` is 1 is replaced with `overlay_bit` (a 1-bit node), or literal 1 if
+// `overlay_bit` is std::nullopt. `on` must be bits-typed with the same bit
+// count as `mask`.
+absl::StatusOr<Node*> OverlayBits(
+    const Bits& mask, Node* on,
+    std::optional<Node*> overlay_bit = std::nullopt);
+
+// LeafTypeTree overload of OverlayBits: `mask` must have the same type as `on`.
+// Replaces every bit position where `mask` is 1 across all bits leaves with
+// `overlay_bit` (or literal 1 if `overlay_bit` is std::nullopt).
+absl::StatusOr<Node*> OverlayBits(
+    LeafTypeTreeView<Bits> mask, Node* on,
+    std::optional<Node*> overlay_bit = std::nullopt);
+
 // And-reduces the trailing (least significant) "bit_count" bits of node.
 // If `source_info` is provided, will set all generated nodes to have the given
 // `source_info`; otherwise, will use `node->loc()`.
