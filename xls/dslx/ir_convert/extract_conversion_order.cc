@@ -300,8 +300,10 @@ class InvocationVisitor : public ExprVisitor {
   }
 
   absl::Status HandleLet(const Let* expr) {
-    XLS_RETURN_IF_ERROR(expr->rhs()->AcceptExpr(this));
-    return absl::OkStatus();
+    if (CanEmitConstLiteral(expr, *type_info_)) {
+      return absl::OkStatus();
+    }
+    return expr->rhs()->AcceptExpr(this);
   }
 
   absl::Status HandleMatch(const Match* expr) override {

@@ -26,10 +26,13 @@
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
+#include "absl/types/optional_ref.h"
 #include "absl/types/span.h"
 #include "xls/common/status/status_macros.h"
 #include "xls/dslx/frontend/ast.h"
 #include "xls/dslx/frontend/ast_node.h"
+#include "xls/dslx/frontend/ast_utils.h"
+#include "xls/dslx/frontend/builtin_stubs_utils.h"
 #include "xls/dslx/frontend/module.h"
 #include "xls/dslx/frontend/proc_id.h"
 #include "xls/dslx/interp_value.h"
@@ -37,6 +40,47 @@
 #include "xls/dslx/type_system/type_info.h"
 
 namespace xls::dslx {
+
+namespace {
+
+// Checks whether eliding a call could discard a trace or assertion even if
+// constexpr evaluation succeeded. Outside procs, DSLX code cannot supply the
+// token for these effects. IR conversion threads the token and an activation
+// predicate through calls. We rely on typechecking to propagate the implicit
+// token requirement to callers. If the requirement is unknown, keep the call.
+bool CalleeMayHaveSideEffects(const Invocation* invocation,
+                              const TypeInfo& type_info) {
+  // For map, the resolved callee is the function being mapped.
+  absl::optional_ref<const InvocationData> data =
+      type_info.GetInvocationData(invocation);
+  if (data.has_value() && data->callee() != nullptr &&
+      !IsBuiltin(data->callee())) {
+    return type_info.GetRequiresImplicitToken(*data->callee()).value_or(true);
+  }
+  return !IsBuiltinFn(invocation->callee()) ||
+         IsBuiltinFn(invocation->callee(), "map") ||
+         GetBuiltinFnRequiresImplicitToken(invocation->callee());
+}
+
+}  // namespace
+
+bool CanEmitConstLiteral(const Let* node, const TypeInfo& type_info) {
+  if (!node->is_const() || !type_info.IsKnownConstExpr(node->rhs())) {
+    return false;
+  }
+  // Proc operations can have effects without requiring an implicit token.
+  std::optional<const Function*> function = GetContainingFunction(node);
+  if (!function.has_value() || (*function)->IsInProc()) {
+    return false;
+  }
+  std::optional<const StructDefBase*> target = (*function)->GetTargetStruct();
+  if (target.has_value() && (*target)->kind() == AstNodeKind::kProcDef) {
+    return false;
+  }
+  return !MayHaveSideEffects(node->rhs(), [&](const Invocation* invocation) {
+    return CalleeMayHaveSideEffects(invocation, type_info);
+  });
+}
 
 std::string ConversionRecordsToString(
     absl::Span<const ConversionRecord> records) {
