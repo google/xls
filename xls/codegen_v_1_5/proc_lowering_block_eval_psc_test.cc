@@ -105,6 +105,7 @@ using ::testing::ElementsAreArray;
 using ::testing::Eq;
 using ::testing::HasSubstr;
 using ::testing::IsSupersetOf;
+using ::testing::Not;
 using ::testing::Pair;
 using ::testing::UnorderedElementsAre;
 
@@ -222,14 +223,14 @@ absl::StatusOr<bool> RunPasses(
   XLS_RETURN_IF_ERROR(
       FlowControlInsertionPass().Run(p, options, &results, context).status());
 
-  XLS_RETURN_IF_ERROR(
-      IdleInsertionPass().Run(p, options, &results, context).status());
-
   absl::StatusOr<bool> changed =
       ProcInstantiationLoweringPass().Run(p, options, &results, context);
   if (!changed.ok()) {
     return changed;
   }
+
+  XLS_RETURN_IF_ERROR(
+      IdleInsertionPass().Run(p, options, &results, context).status());
 
   XLS_RETURN_IF_ERROR(
       SignatureGenerationPass().Run(p, options, &results, context).status());
@@ -827,8 +828,9 @@ absl::StatusOr<BlockEvaluationResults> EvalBlock(
   }
 
   for (const auto& [key, metadata] : block->GetChannelPortMetadata()) {
-    if (metadata.channel_kind != ChannelKind::kSingleValue) {
-      // Only process single value channels in this block
+    if (key.second != ChannelDirection::kReceive ||
+        metadata.channel_kind != ChannelKind::kSingleValue) {
+      // Only process single value input channels in this block.
       continue;
     }
     for (absl::flat_hash_map<std::string, Value>& cycle_values : fixed_values) {
@@ -888,22 +890,12 @@ absl::StatusOr<BlockEvaluationResults> EvalBlock(
   }
   for (const auto& [key, metadata] : block->GetChannelPortMetadata()) {
     const auto [channel_name, direction] = key;
-    if (direction != ChannelDirection::kSend) {
+    if (direction != ChannelDirection::kSend ||
+        metadata.channel_kind != ChannelKind::kSingleValue) {
+      // Only process single value output channels in this block.
       continue;
     }
-    if (metadata.channel_kind != ChannelKind::kStreaming) {
-      // Only process streaming channels in this block
-      continue;
-    }
-    if (!metadata.data_port.has_value() || !metadata.valid_port.has_value() ||
-        !metadata.ready_port.has_value()) {
-      return absl::UnimplementedError(
-          "Channels with flow control other than ready_valid are not yet "
-          "supported.");
-    }
-    if (!actual_outputs.contains(*metadata.data_port)) {
-      continue;
-    }
+    XLS_RET_CHECK(metadata.data_port.has_value());
     std::vector<uint64_t>& channel_int_outputs =
         actual_outputs[*metadata.data_port];
     channel_int_outputs.reserve(results.outputs.size());
@@ -1468,7 +1460,7 @@ TEST_F(ProcLoweringBlockEvalTest, NestedProcsWithNonzeroFifoDepth) {
               IsOkAndHolds(BlockOutputsEq({{"out", {2, 4, 6}}})));
 }
 
-TEST_F(ProcLoweringBlockEvalTest, DISABLED_NestedProcsWithSingleValue) {
+TEST_F(ProcLoweringBlockEvalTest, NestedProcsWithSingleValue) {
   // Nested procs where the inner proc does a trivial arithmetic operation.
   auto p = CreatePackage();
   Type* u32 = p->GetBitsType(32);
@@ -1504,14 +1496,7 @@ TEST_F(ProcLoweringBlockEvalTest, DISABLED_NestedProcsWithSingleValue) {
       IsOkAndHolds(BlockOutputsMatch(ElementsAre(Pair("out", Each(Eq(2)))))));
 }
 
-/**
- * Fails with PSC with: Check failed: config.Validate() is OK
- * (FAILED_PRECONDITION: register_pop_outputs adds an extra FIFO entry for the
- * output and still requires a depth>=1 FIFO in front of the output stage, so we
- * require depth>=2
- */
-TEST_F(ProcLoweringBlockEvalTest,
-       DISABLED_NestedProcsWithConditionalSingleValueSend) {
+TEST_F(ProcLoweringBlockEvalTest, NestedProcsWithConditionalSingleValueSend) {
   // Nested procs where the outer proc conditionally sends on a single value
   // channel to the inner proc.
   std::unique_ptr<Package> p = std::make_unique<Package>(TestName());
@@ -2604,14 +2589,7 @@ TEST_F(ProcLoweringBlockEvalTest, NonTopProcsWithExternalSingleValueIO) {
                                            {"x_minus_y_out", {113, 12, 32}}})));
 }
 
-/**
- * With PSC this fails with
- * block_interpreter.cc:196] Check failed: config.Validate() is OK
- * (FAILED_PRECONDITION: register_pop_outputs adds an extra FIFO entry for the
- * output and still requires a depth>=1 FIFO in front of the output stage, so we
- * require depth>=2
- */
-TEST_F(ProcLoweringBlockEvalTest, DISABLED_SingleValueAndStreamingChannels) {
+TEST_F(ProcLoweringBlockEvalTest, SingleValueAndStreamingChannels) {
   auto p = CreatePackage();
   Type* u32 = p->GetBitsType(32);
   XLS_ASSERT_OK_AND_ASSIGN(
@@ -5481,6 +5459,238 @@ top proc foo<data_in: bits[32] in, data_out: bits[32] out>(__state: (), init={()
   XLS_ASSERT_OK_AND_ASSIGN(Block * top_block, p->GetBlock("foo"));
   EXPECT_THAT(EvalBlock(top_block, {{"data_in", {6, 10}}}),
               IsOkAndHolds(BlockOutputsEq({{"data_out", {6, 10}}})));
+}
+
+TEST_F(ProcLoweringBlockEvalTest, ForwardedExternalPortsWithIoFlops) {
+  for (verilog::CodegenOptions::IOKind io_kind :
+       {verilog::CodegenOptions::IOKind::kFlop,
+        verilog::CodegenOptions::IOKind::kZeroLatencyBuffer,
+        verilog::CodegenOptions::IOKind::kSkidBuffer}) {
+    auto p = CreatePackage();
+    Type* u32 = p->GetBitsType(32);
+
+    TokenlessProcBuilder pb_child(NewStyleProc(), "child", "tkn", p.get());
+    BReceiveChannel c_in = pb_child.AddInputChannel("c_in", u32);
+    BSendChannel c_out = pb_child.AddOutputChannel("c_out", u32);
+    pb_child.Send(c_out, pb_child.Add(pb_child.Receive(c_in),
+                                      pb_child.Literal(UBits(1, 32))));
+    XLS_ASSERT_OK_AND_ASSIGN(Proc * child, pb_child.Build());
+
+    TokenlessProcBuilder pb_top(NewStyleProc(), "top_proc", "tkn", p.get());
+    BReceiveChannel in = pb_top.AddInputChannel("in", u32);
+    BSendChannel out = pb_top.AddOutputChannel("out", u32);
+    pb_top.InstantiateProc("child_inst", child, {in, out});
+    XLS_ASSERT_OK_AND_ASSIGN(Proc * top, pb_top.Build());
+    XLS_ASSERT_OK(p->SetTop(top));
+
+    verilog::CodegenOptions options = DefaultCodegenOptions()
+                                          .flop_inputs(true)
+                                          .flop_inputs_kind(io_kind)
+                                          .flop_outputs(true)
+                                          .flop_outputs_kind(io_kind);
+    ASSERT_THAT(
+        RunPasses(p.get(), /*top_name=*/"top_proc",
+                  /*scheduling_options=*/DefaultSchedulingOptions(), options),
+        IsOkAndHolds(true));
+
+    XLS_ASSERT_OK_AND_ASSIGN(Block * top_block, p->GetBlock("top_proc"));
+    XLS_ASSERT_OK_AND_ASSIGN(Block * child_block, p->GetBlock("child"));
+    EXPECT_FALSE(top_block->GetRegisters().empty());
+    // Child proc should not have received top-level I/O flops.
+    EXPECT_THAT(child_block->nodes(),
+                Not(Contains(m::RegisterRead(HasSubstr("__c_in")))));
+    EXPECT_THAT(child_block->nodes(),
+                Not(Contains(m::RegisterRead(HasSubstr("__c_out")))));
+
+    EXPECT_THAT(EvalBlock(top_block, {{"in", {1, 5, 41}}}),
+                IsOkAndHolds(BlockOutputsEq({{"out", {2, 6, 42}}})));
+  }
+}
+
+TEST_F(ProcLoweringBlockEvalTest, ForwardedPortIdleTermsUseFinalDrivers) {
+  for (bool flop_io : {false, true}) {
+    auto p = CreatePackage();
+    Type* u32 = p->GetBitsType(32);
+
+    TokenlessProcBuilder pb_child(NewStyleProc(), "child", "tkn", p.get());
+    BReceiveChannel c_in = pb_child.AddInputChannel("c_in", u32);
+    BSendChannel c_out = pb_child.AddOutputChannel("c_out", u32);
+    pb_child.Send(c_out, pb_child.Receive(c_in));
+    XLS_ASSERT_OK_AND_ASSIGN(Proc * child, pb_child.Build());
+
+    TokenlessProcBuilder pb_top(NewStyleProc(), "top_proc", "tkn", p.get());
+    BReceiveChannel in = pb_top.AddInputChannel("in", u32);
+    BSendChannel out = pb_top.AddOutputChannel("out", u32);
+    pb_top.InstantiateProc("child_inst", child, {in, out});
+    XLS_ASSERT_OK_AND_ASSIGN(Proc * top, pb_top.Build());
+    XLS_ASSERT_OK(p->SetTop(top));
+
+    verilog::CodegenOptions options = DefaultCodegenOptions()
+                                          .add_idle_output(true)
+                                          .flop_inputs(flop_io)
+                                          .flop_outputs(flop_io);
+    ASSERT_THAT(
+        RunPasses(p.get(), /*top_name=*/"top_proc",
+                  /*scheduling_options=*/DefaultSchedulingOptions(), options),
+        IsOkAndHolds(true));
+
+    // The idle terms of the forwarded ports must observe the signals that
+    // finally drive the ports (the child instantiation or the I/O flop), not
+    // the placeholders that exist before proc instantiations are lowered.
+    XLS_ASSERT_OK_AND_ASSIGN(Block * top_block, p->GetBlock("top_proc"));
+    XLS_ASSERT_OK_AND_ASSIGN(Node * in_inactive,
+                             top_block->GetNode("__in_inactive"));
+    XLS_ASSERT_OK_AND_ASSIGN(Node * out_inactive,
+                             top_block->GetNode("__out_inactive"));
+    if (flop_io) {
+      EXPECT_THAT(in_inactive,
+                  m::Nand(m::InputPort("in_valid"),
+                          m::Or(m::InstantiationOutput("c_in_ready"),
+                                m::Not(m::RegisterRead("__in_valid_reg")))));
+      EXPECT_THAT(out_inactive, m::Nand(m::RegisterRead("__out_valid_reg"),
+                                        m::InputPort("out_ready")));
+    } else {
+      EXPECT_THAT(in_inactive, m::Nand(m::InputPort("in_valid"),
+                                       m::InstantiationOutput("c_in_ready")));
+      EXPECT_THAT(out_inactive, m::Nand(m::InstantiationOutput("c_out_valid"),
+                                        m::InputPort("out_ready")));
+    }
+  }
+}
+
+TEST_F(ProcLoweringBlockEvalTest, InternalSingleValueFanOutAndChildToChild) {
+  // Parent sends a computed value over an internal single-value channel that
+  // fans out to two sibling children, and one child also sends an internal
+  // single-value channel to the other child.
+  auto p = CreatePackage();
+  Type* u32 = p->GetBitsType(32);
+
+  // Child A: receives streaming `x` and single-value `cfg`, emits streaming
+  // `x + cfg` and single-value `cfg * 2` (so child B reads child A's output).
+  TokenlessProcBuilder pb_a(NewStyleProc(), "child_a", "tkn", p.get());
+  BReceiveChannel a_x = pb_a.AddInputChannel("x", u32);
+  BReceiveChannel a_cfg =
+      pb_a.AddInputChannel("cfg", u32, ChannelKind::kSingleValue);
+  BSendChannel a_out = pb_a.AddOutputChannel("out", u32);
+  BSendChannel a_sv_out =
+      pb_a.AddOutputChannel("sv_out", u32, ChannelKind::kSingleValue);
+  BValue a_cfg_val = pb_a.Receive(a_cfg);
+  pb_a.Send(a_out, pb_a.Add(pb_a.Receive(a_x), a_cfg_val));
+  pb_a.Send(a_sv_out, pb_a.Add(a_cfg_val, a_cfg_val));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * child_a, pb_a.Build());
+
+  // Child B: receives streaming `y`, parent single-value `cfg`, and child A's
+  // single-value `from_a`, emits streaming `y + cfg + from_a`.
+  TokenlessProcBuilder pb_b(NewStyleProc(), "child_b", "tkn", p.get());
+  BReceiveChannel b_y = pb_b.AddInputChannel("y", u32);
+  BReceiveChannel b_cfg =
+      pb_b.AddInputChannel("cfg", u32, ChannelKind::kSingleValue);
+  BReceiveChannel b_from_a =
+      pb_b.AddInputChannel("from_a", u32, ChannelKind::kSingleValue);
+  BSendChannel b_out = pb_b.AddOutputChannel("out", u32);
+  pb_b.Send(b_out, pb_b.Add(pb_b.Add(pb_b.Receive(b_y), pb_b.Receive(b_cfg)),
+                            pb_b.Receive(b_from_a)));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * child_b, pb_b.Build());
+
+  // Top proc computes `cfg_plus_1 = ext_cfg + 1` and fans it out over internal
+  // single-value channel `shared_cfg` to both `child_a` and `child_b`.
+  // Instantiate `child_b` BEFORE `child_a` to also verify order independence
+  // for child-to-child internal single-value channels.
+  TokenlessProcBuilder pb_top(NewStyleProc(), "top_proc", "tkn", p.get());
+  BReceiveChannel ext_cfg =
+      pb_top.AddInputChannel("ext_cfg", u32, ChannelKind::kSingleValue);
+  BReceiveChannel x_in = pb_top.AddInputChannel("x", u32);
+  BReceiveChannel y_in = pb_top.AddInputChannel("y", u32);
+  BSendChannel out_a = pb_top.AddOutputChannel("out_a", u32);
+  BSendChannel out_b = pb_top.AddOutputChannel("out_b", u32);
+  BChannelWithInterfaces shared_cfg =
+      pb_top.AddChannel("shared_cfg", u32, ChannelKind::kSingleValue);
+  BChannelWithInterfaces a_to_b =
+      pb_top.AddChannel("a_to_b", u32, ChannelKind::kSingleValue);
+
+  pb_top.Send(
+      shared_cfg.send_interface,
+      pb_top.Add(pb_top.Receive(ext_cfg), pb_top.Literal(UBits(1, 32))));
+  pb_top.InstantiateProc(
+      "inst_b", child_b,
+      {y_in, shared_cfg.receive_interface, a_to_b.receive_interface, out_b});
+  pb_top.InstantiateProc(
+      "inst_a", child_a,
+      {x_in, shared_cfg.receive_interface, out_a, a_to_b.send_interface});
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * top, pb_top.Build());
+  XLS_ASSERT_OK(p->SetTop(top));
+
+  ASSERT_THAT(RunPasses(p.get(), /*top_name=*/"top_proc"), IsOkAndHolds(true));
+
+  // Each internal single-value channel is a zero-latency delay line (a wire),
+  // never a FIFO.
+  XLS_ASSERT_OK_AND_ASSIGN(Block * top_block, p->GetBlock("top_proc"));
+  EXPECT_THAT(top_block->GetInstantiations(),
+              UnorderedElementsAre(
+                  m::Instantiation("inst_a", InstantiationKind::kBlock),
+                  m::Instantiation("inst_b", InstantiationKind::kBlock),
+                  m::Instantiation("delay_line_shared_cfg",
+                                   InstantiationKind::kDelayLine),
+                  m::Instantiation("delay_line_a_to_b",
+                                   InstantiationKind::kDelayLine)));
+
+  // With ext_cfg=10: shared_cfg=11, a_to_b=22.
+  // out_a = x + 11 -> {12, 13, 14}
+  // out_b = y + 11 + 22 = y + 33 -> {43, 53, 63}
+  EXPECT_THAT(
+      EvalBlock(top_block,
+                {{"ext_cfg", {10}}, {"x", {1, 2, 3}}, {"y", {10, 20, 30}}}),
+      IsOkAndHolds(
+          BlockOutputsEq({{"out_a", {12, 13, 14}}, {"out_b", {43, 53, 63}}})));
+}
+
+TEST_F(ProcLoweringBlockEvalTest, InternalSingleValueChannelIsNotFlopped) {
+  // Single-value I/O flops apply to block ports only; the internal
+  // single-value channel between the parent and its child stays a wire.
+  auto p = CreatePackage();
+  Type* u32 = p->GetBitsType(32);
+
+  TokenlessProcBuilder pb_child(NewStyleProc(), "child", "tkn", p.get());
+  BReceiveChannel c_y = pb_child.AddInputChannel("y", u32);
+  BReceiveChannel c_cfg =
+      pb_child.AddInputChannel("cfg", u32, ChannelKind::kSingleValue);
+  BSendChannel c_out = pb_child.AddOutputChannel("out", u32);
+  pb_child.Send(c_out,
+                pb_child.Add(pb_child.Receive(c_y), pb_child.Receive(c_cfg)));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * child, pb_child.Build());
+
+  TokenlessProcBuilder pb_top(NewStyleProc(), "top_proc", "tkn", p.get());
+  BReceiveChannel ext_cfg =
+      pb_top.AddInputChannel("ext_cfg", u32, ChannelKind::kSingleValue);
+  BReceiveChannel y_in = pb_top.AddInputChannel("y", u32);
+  BSendChannel out = pb_top.AddOutputChannel("out", u32);
+  BChannelWithInterfaces cfg =
+      pb_top.AddChannel("cfg", u32, ChannelKind::kSingleValue);
+  pb_top.Send(cfg.send_interface, pb_top.Add(pb_top.Receive(ext_cfg),
+                                             pb_top.Literal(UBits(1, 32))));
+  pb_top.InstantiateProc("inst", child, {y_in, cfg.receive_interface, out});
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * top, pb_top.Build());
+  XLS_ASSERT_OK(p->SetTop(top));
+
+  ASSERT_THAT(
+      RunPasses(p.get(), /*top_name=*/"top_proc", DefaultSchedulingOptions(),
+                DefaultCodegenOptions()
+                    .flop_inputs(true)
+                    .flop_outputs(true)
+                    .flop_single_value_channels(true)),
+      IsOkAndHolds(true));
+
+  XLS_ASSERT_OK_AND_ASSIGN(Block * top_block, p->GetBlock("top_proc"));
+  XLS_ASSERT_OK_AND_ASSIGN(Instantiation * delay_line,
+                           top_block->GetInstantiation("delay_line_cfg"));
+  XLS_ASSERT_OK_AND_ASSIGN(Instantiation * inst,
+                           top_block->GetInstantiation("inst"));
+  EXPECT_THAT(
+      top_block->GetInstantiationInputs(delay_line),
+      Contains(m::InstantiationInput(Not(m::RegisterRead()), "push_data")));
+  EXPECT_THAT(top_block->GetInstantiationInputs(inst),
+              Contains(m::InstantiationInput(m::InstantiationOutput("pop_data"),
+                                             "cfg")));
 }
 
 }  // namespace
