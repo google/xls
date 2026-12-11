@@ -9,8 +9,8 @@ fn __test_module__helper__32(x: bits[32] id=1) -> bits[32] {
 }
 
 top proc __test_module__Counter_next<_c_in: bits[32] in, _c_out: bits[32] out>() {
-  chan_interface _c_in(direction=receive, kind=streaming, strictness=proven_mutually_exclusive, flow_control=ready_valid, flop_kind=none)
-  chan_interface _c_out(direction=send, kind=streaming, strictness=proven_mutually_exclusive, flow_control=ready_valid, flop_kind=none)
+  chan_interface _c_in(direction=receive, kind=streaming, strictness=proven_mutually_exclusive, flow_control=ready_valid)
+  chan_interface _c_out(direction=send, kind=streaming, strictness=proven_mutually_exclusive, flow_control=ready_valid)
   after_all.7: token = after_all(id=7)
   literal.6: bits[1] = literal(value=1, id=6)
   receive.8: (token, bits[32]) = receive(after_all.7, predicate=literal.6, channel=_c_in, id=8)
