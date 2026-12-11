@@ -18,6 +18,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
@@ -31,6 +32,7 @@
 #include "xls/dslx/frontend/module.h"
 #include "xls/dslx/frontend/pos.h"
 #include "xls/dslx/import_data.h"
+#include "xls/dslx/type_system/type_info.h"
 #include "xls/dslx/type_system/typecheck_test_utils.h"
 #include "xls/dslx/type_system_v2/matchers.h"
 #include "xls/dslx/type_system_v2/type_annotation_utils.h"
@@ -1266,9 +1268,25 @@ fn main() -> u3 {
   auto vfs = std::make_unique<FakeFilesystem>(
       files, /*cwd=*/std::filesystem::path("/"));
   ImportData import_data = CreateImportDataForTest(std::move(vfs));
-  EXPECT_THAT(
-      TypecheckV2(kProgram, "fake_main_path", &import_data),
-      IsOkAndHolds(HasTypeInfo(HasNodeWithType("main", "() -> uN[3]"))));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      TypecheckResult result,
+      TypecheckV2(kProgram, "fake_main_path", &import_data));
+  EXPECT_THAT(result, HasTypeInfo(HasNodeWithType("main", "() -> uN[3]")));
+
+  // IR conversion looks up each imported constant by its own use-tree leaf.
+  XLS_ASSERT_OK_AND_ASSIGN(ModuleInfo * imported,
+                           import_data.Get(ImportTokens({"imported"})));
+  std::optional<Use*> use = result.tm.module->GetMember<Use>("FOUR");
+  ASSERT_TRUE(use.has_value());
+  std::vector<UseSubject> subjects = (*use)->LinearizeToSubjects();
+  ASSERT_EQ(subjects.size(), 2);
+  for (const UseSubject& subject : subjects) {
+    XLS_ASSERT_OK_AND_ASSIGN(
+        const ImportedInfo* info,
+        result.tm.type_info->GetImportedOrError(&subject.use_tree_entry()));
+    EXPECT_EQ(info->module, &imported->module());
+    EXPECT_EQ(info->type_info, imported->type_info());
+  }
 }
 
 TEST(TypecheckV2Test, LetValAsType) {
