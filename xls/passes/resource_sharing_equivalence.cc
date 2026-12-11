@@ -51,6 +51,7 @@
 #include "xls/ir/source_location.h"
 #include "xls/ir/topo_sort.h"
 #include "xls/ir/type.h"
+#include "xls/ir/value_utils.h"
 
 namespace xls {
 
@@ -1494,21 +1495,148 @@ BValue BuildDecomposedMulAdderTree(FunctionBuilder& fb, BValue a, BValue b,
   return fb.Add(add_ends, add_middle);
 }
 
-// Decomposes umul(X, Y), output width 4*Q, into four half width umul:
-//   Assuming X = 2^Q * a + b and Y = 2^Q * c + d
-//   Result: 2^(2Q) * ac + 2^Q * (ad + bc) + bd
-absl::StatusOr<PackageAndNode> CreateDecomposedUMulPackage(int64_t width) {
-  int64_t quarter_width = width / 4;
+// Returns a quarter width Q for a W bit node, where the following holds:
+//   4Q >= W; 2Q >= max(op0_width, op1_width); 2Q < W
+// The last condition 2Q < W ensures that the 4 smaller multiplies are actually
+// smaller altogether than the original multiply.
+std::optional<int64_t> DecomposedMulQuarterWidth(const Node* node) {
+  if (node->operand_count() != 2 || !node->GetType()->IsBits()) {
+    return std::nullopt;
+  }
+  if (!BothBitsTyped(node->operand(0), node->operand(1)) ||
+      node->operand(0)->BitCountOrDie() <= 0 ||
+      node->operand(1)->BitCountOrDie() <= 0) {
+    return std::nullopt;
+  }
+  int64_t width = node->BitCountOrDie();
+  int64_t max_operand_width = std::max(node->operand(0)->BitCountOrDie(),
+                                       node->operand(1)->BitCountOrDie());
+  int64_t min_half_width = std::max(max_operand_width, (width + 1) / 2);
+  int64_t quarter_width = (min_half_width + 1) / 2;
+  // Only split when each sub-multiply is strictly narrower than the result.
+  if (quarter_width < 1 || 2 * quarter_width >= width) {
+    return std::nullopt;
+  }
+  return quarter_width;
+}
+
+template <typename BuilderFn>
+absl::StatusOr<PackageAndNode> CreateDecomposedMulPackage(int64_t quarter_width,
+                                                          BuilderFn builder) {
   return CreateModifiedDstAndPackage(
-      [width, quarter_width](Package* p, FunctionBuilder& fb) -> BValue {
+      [quarter_width, builder = std::move(builder)](
+          Package* p, FunctionBuilder& fb) -> BValue {
         Type* quarter_ty = p->GetBitsType(quarter_width);
         BValue a = fb.Param("a", quarter_ty);
         BValue b = fb.Param("b", quarter_ty);
         BValue c = fb.Param("c", quarter_ty);
         BValue d = fb.Param("d", quarter_ty);
-        return BuildDecomposedMulAdderTree(fb, a, b, c, d, width,
-                                           /*is_signed=*/false);
+        return builder(fb, a, b, c, d);
       });
+}
+
+BValue TruncateIfWider(FunctionBuilder& fb, BValue value,
+                       int64_t target_width) {
+  CHECK(value.GetType()->IsBits());
+  return target_width < value.BitCountOrDie()
+             ? fb.BitSlice(value, 0, target_width)
+             : value;
+}
+
+BValue ExtendIfWider(FunctionBuilder& fb, BValue value, int64_t target_width,
+                     bool is_signed) {
+  CHECK(value.GetType()->IsBits());
+  if (target_width <= value.BitCountOrDie()) {
+    return value;
+  }
+  return is_signed ? fb.SignExtend(value, target_width)
+                   : fb.ZeroExtend(value, target_width);
+}
+
+// Returns `(cond ? val : 0)`.
+BValue GateValue(FunctionBuilder& fb, BValue val, BValue cond) {
+  return fb.Select(cond,
+                   /*cases=*/{fb.Literal(ZeroOfType(val.GetType())), val});
+}
+
+// Decomposes umul(X, Y) into four quarter_width x quarter_width ->
+// (2 * quarter_width) unsigned multiplies:
+//   Assuming X = 2^Q * a + b and Y = 2^Q * c + d
+//   Result: (2^(2Q) * ac + 2^Q * (ad + bc) + bd)[0 : output_width]
+absl::StatusOr<PackageAndNode> CreateDecomposedUMulPackage(
+    int64_t quarter_width, int64_t output_width) {
+  int64_t padded_width = 4 * quarter_width;
+  return CreateDecomposedMulPackage(
+      quarter_width,
+      [&](FunctionBuilder& fb, BValue a, BValue b, BValue c, BValue d) {
+        return TruncateIfWider(
+            fb,
+            BuildDecomposedMulAdderTree(fb, a, b, c, d, padded_width,
+                                        /*is_signed=*/false),
+            output_width);
+      });
+}
+
+// Decomposes smul(X, Y) (output width W, with 2*Q < W <= 4*Q) into four QxQ
+// unsigned multiplies with an upper-bits sign correction.
+//
+// Where Sx is a signed value and Ux is the same bits interpreted as unsigned,
+// X = (a ++ b) and Y = (c ++ d) satisfy Ua = Sa + 2^Q * msb(a) (since the
+// signed interpretation subtracted 2^(Q-1) * msb(a) instead of adding it):
+//   X = 2^Q * Sa + Ub = 2^Q * (Ua - 2^Q * msb(a)) + Ub = UX - 2^(2Q) * msb(a)
+//   Y = 2^Q * Sc + Ud = 2^Q * (Uc - 2^Q * msb(c)) + Ud = UY - 2^(2Q) * msb(c)
+//
+// Expanding X * Y with four unsigned multiplies (Uac, Uad, Ubc, Ubd):
+//   X * Y = (UX - 2^(2Q) * msb(a)) * (UY - 2^(2Q) * msb(c))
+//   = UX * UY - 2^(2Q) * (UY * msb(a) + UX * msb(c))
+//     + 2^(4Q) * msb(a) * msb(c)
+//   = 2^(2Q) * (Uac - (UY * msb(a) + UX * msb(c)))
+//     + 2^Q * (Uad + Ubc) + Ubd + 2^(4Q) * msb(a) * msb(c)
+//
+// Truncation to W bits (mod 2^W) narrows each term to bits surviving [0 : W):
+//   - 2^(4Q) * msb(a) * msb(c) drops out since W <= 4*Q.
+//   - 2^(2Q) terms only need hi_width = W - 2*Q bits (carries/borrows drop at
+//     bit W); unsigned Ubd has 0s in [2Q : W), so ac_hi and bd_hi concatenate
+//     without an adder, and bd_lo = Ubd[0 : Q] passes straight to the output.
+//   - 2^Q * (Uad + Ubc) only needs upper_width = W - Q bits, with sub-products
+//     at min(2*Q, upper_width) and sum at min(2*Q + 1, upper_width).
+absl::StatusOr<PackageAndNode> CreateDecomposedSMulToUMulPackage(
+    int64_t quarter_width, int64_t output_width) {
+  int64_t half_width = 2 * quarter_width;
+  int64_t upper_width = output_width - quarter_width;
+  int64_t hi_width = output_width - half_width;
+  int64_t mid_mul_width = std::min(half_width, upper_width);
+  return CreateDecomposedMulPackage(quarter_width, [&](FunctionBuilder& fb,
+                                                       BValue a, BValue b,
+                                                       BValue c, BValue d) {
+    BValue x_lo = TruncateIfWider(fb, fb.Concat({a, b}), hi_width);
+    BValue y_lo = TruncateIfWider(fb, fb.Concat({c, d}), hi_width);
+    BValue msb_a = fb.Msb(a);
+    BValue msb_c = fb.Msb(c);
+    BValue corr_sum =
+        fb.Add(GateValue(fb, x_lo, msb_c), GateValue(fb, y_lo, msb_a));
+
+    BValue mul_bd = fb.UMul(b, d, half_width);
+    BValue mul_ad = fb.UMul(a, d, mid_mul_width);
+    BValue mul_bc = fb.UMul(b, c, mid_mul_width);
+    BValue mul_ac = fb.UMul(a, c, hi_width);
+
+    BValue ac_hi = fb.Subtract(mul_ac, corr_sum);
+    BValue bd_hi = fb.BitSlice(mul_bd, quarter_width, quarter_width);
+    BValue bd_lo = fb.BitSlice(mul_bd, 0, quarter_width);
+    BValue ends_hi = fb.Concat({ac_hi, bd_hi});
+
+    // Sums two middle products at the narrowest, carry preserving width.
+    int64_t mid_add_width = std::min(mul_ad.BitCountOrDie() + 1, upper_width);
+    BValue ext_ad =
+        ExtendIfWider(fb, mul_ad, mid_add_width, /*is_signed=*/false);
+    BValue ext_bc =
+        ExtendIfWider(fb, mul_bc, mid_add_width, /*is_signed=*/false);
+    BValue sum = fb.Add(ext_ad, ext_bc);
+    BValue middle_shifted =
+        ExtendIfWider(fb, sum, upper_width, /*is_signed=*/false);
+    return fb.Concat({fb.Add(ends_hi, middle_shifted), bd_lo});
+  });
 }
 
 // Decomposes smul(X, Y), output width 4*Q, into four half width smul:
@@ -1526,75 +1654,71 @@ absl::StatusOr<PackageAndNode> CreateDecomposedUMulPackage(int64_t width) {
 //       + Sb * msb(d) + Sd * msb(b) + 2^Q * msb(b) * msb(d))
 //   = 2^(2Q) * Sac + 2^Q * (Sad + Sbc) + Sbd + 2^Q * (
 //       X * msb(d) + Y * msb(b) - 2^Q * msb(b) * msb(d))
-absl::StatusOr<PackageAndNode> CreateDecomposedSMulPackage(int64_t width) {
-  int64_t half_width = width / 2;
-  int64_t quarter_width = width / 4;
-  return CreateModifiedDstAndPackage([width, half_width, quarter_width](
-                                         Package* p,
-                                         FunctionBuilder& fb) -> BValue {
-    Type* quarter_ty = p->GetBitsType(quarter_width);
-    BValue a = fb.Param("a", quarter_ty);
-    BValue b = fb.Param("b", quarter_ty);
-    BValue c = fb.Param("c", quarter_ty);
-    BValue d = fb.Param("d", quarter_ty);
+absl::StatusOr<PackageAndNode> CreateDecomposedSMulPackage(
+    int64_t quarter_width, int64_t output_width) {
+  int64_t half_width = 2 * quarter_width;
+  int64_t padded_width = 4 * quarter_width;
+  return CreateDecomposedMulPackage(quarter_width, [&](FunctionBuilder& fb,
+                                                       BValue a, BValue b,
+                                                       BValue c, BValue d) {
     BValue x = fb.Concat({a, b});
     BValue y = fb.Concat({c, d});
-
-    // Four half width multiplies and adder tree on ac, ad, bc, and bd
-    // terms.
-    BValue main_part = BuildDecomposedMulAdderTree(fb, a, b, c, d, width,
+    BValue main_part = BuildDecomposedMulAdderTree(fb, a, b, c, d, padded_width,
                                                    /*is_signed=*/true);
 
-    // Correction terms because of using Sb and Sd instead of Ub and Ud.
-    BValue msb_b = fb.BitSlice(b, quarter_width - 1, 1);
-    BValue msb_d = fb.BitSlice(d, quarter_width - 1, 1);
-    BValue zero_q = fb.Literal(UBits(0, quarter_width));
-    BValue sh_x = fb.Concat({fb.SignExtend(x, width - quarter_width), zero_q});
-    BValue sh_y = fb.Concat({fb.SignExtend(y, width - quarter_width), zero_q});
-    BValue zero = fb.Literal(UBits(0, width));
-    BValue corr_x_msb_d = fb.Select(msb_d, /*cases=*/{zero, sh_x});
-    BValue corr_y_msb_b = fb.Select(msb_b, /*cases=*/{zero, sh_y});
-    BValue corr_msb_b_and_d = fb.ZeroExtend(
-        fb.Concat({fb.And(msb_b, msb_d), fb.Literal(UBits(0, half_width))}),
-        width);
-    BValue sum_corrs =
-        fb.Subtract(fb.Add(corr_x_msb_d, corr_y_msb_b), corr_msb_b_and_d);
-    return fb.Add(main_part, sum_corrs);
+    // Correction for using Sb and Sd instead of Ub and Ud.
+    BValue sh_x = fb.Concat({ExtendIfWider(fb, x, padded_width - quarter_width,
+                                           /*is_signed=*/true),
+                             fb.Literal(UBits(0, quarter_width))});
+    BValue sh_y = fb.Concat({ExtendIfWider(fb, y, padded_width - quarter_width,
+                                           /*is_signed=*/true),
+                             fb.Literal(UBits(0, quarter_width))});
+    BValue msb_b = fb.Msb(b);
+    BValue msb_d = fb.Msb(d);
+    BValue corr_xy =
+        fb.Add(GateValue(fb, sh_x, msb_d), GateValue(fb, sh_y, msb_b));
+    BValue corr_msb_b_and_d = fb.Concat(
+        {ExtendIfWider(fb, fb.And(msb_b, msb_d), padded_width - half_width,
+                       /*is_signed=*/false),
+         fb.Literal(UBits(0, half_width))});
+    BValue sum_corrs = fb.Subtract(corr_xy, corr_msb_b_and_d);
+    return TruncateIfWider(fb, fb.Add(main_part, sum_corrs), output_width);
   });
 }
 
 // `MultiplySplitterEquivalenceMapping` decomposes a W-bit unsigned or signed
-// multiply of two (W/2)-bit operands into four (W/4)x(W/4)->(W/2) unsigned or
-// signed multiplies combined with shifts and additions.
+// multiply into four QxQ -> 2Q unsigned or signed multiplies (extending
+// operands to 2Q and truncating the 4Q-bit result back to W when needed).
 class MultiplySplitterEquivalenceMapping : public EquivalenceMapping {
  public:
-  static absl::StatusOr<std::shared_ptr<EquivalenceMapping>>
+  static absl::StatusOr<std::vector<std::shared_ptr<EquivalenceMapping>>>
   TryCreateDecomposition(Node* node) {
-    if (!node->OpIn({Op::kUMul, Op::kSMul}) || node->operand_count() != 2 ||
-        !node->GetType()->IsBits()) {
-      return nullptr;
+    if (!node->OpIn({Op::kUMul, Op::kSMul})) {
+      return std::vector<std::shared_ptr<EquivalenceMapping>>{};
     }
-    // Require bit width to be a multiple of 4.
+    std::optional<int64_t> quarter_width = DecomposedMulQuarterWidth(node);
+    if (!quarter_width.has_value()) {
+      return std::vector<std::shared_ptr<EquivalenceMapping>>{};
+    }
+    auto make_mapping = [node](PackageAndNode p_and_dst) {
+      return std::make_shared<MultiplySplitterEquivalenceMapping>(
+          node, p_and_dst.node, std::move(p_and_dst.package));
+    };
     int64_t width = node->BitCountOrDie();
-    if (width < 4 || width % 4 != 0) {
-      return nullptr;
+    if (node->op() == Op::kUMul) {
+      XLS_ASSIGN_OR_RETURN(PackageAndNode umul_parts,
+                           CreateDecomposedUMulPackage(*quarter_width, width));
+      return std::vector<std::shared_ptr<EquivalenceMapping>>{
+          make_mapping(std::move(umul_parts))};
     }
-    Node* lhs = node->operand(0);
-    Node* rhs = node->operand(1);
-    if (!BothBitsTyped(lhs, rhs)) {
-      return nullptr;
-    }
-    int64_t half_width = width / 2;
-    if (lhs->BitCountOrDie() > half_width ||
-        rhs->BitCountOrDie() > half_width) {
-      return nullptr;
-    }
-    XLS_ASSIGN_OR_RETURN(PackageAndNode p_and_dst,
-                         node->op() == Op::kSMul
-                             ? CreateDecomposedSMulPackage(width)
-                             : CreateDecomposedUMulPackage(width));
-    return std::make_shared<MultiplySplitterEquivalenceMapping>(
-        node, p_and_dst.node, std::move(p_and_dst.package));
+    XLS_ASSIGN_OR_RETURN(PackageAndNode smul_parts,
+                         CreateDecomposedSMulPackage(*quarter_width, width));
+    XLS_ASSIGN_OR_RETURN(
+        PackageAndNode umul_parts,
+        CreateDecomposedSMulToUMulPackage(*quarter_width, width));
+    return std::vector<std::shared_ptr<EquivalenceMapping>>{
+        make_mapping(std::move(smul_parts)),
+        make_mapping(std::move(umul_parts))};
   }
 
   using EquivalenceMapping::EquivalenceMapping;
@@ -1619,9 +1743,9 @@ class MultiplySplitterEquivalenceMapping : public EquivalenceMapping {
     Node* lhs = src_operands[0];
     Node* rhs = src_operands[1];
     XLS_RET_CHECK(BothBitsTyped(lhs, rhs));
-    int64_t width = src_->BitCountOrDie();
-    int64_t half_width = width / 2;
-    int64_t quarter_width = half_width / 2;
+    std::optional<int64_t> quarter_width = DecomposedMulQuarterWidth(src_);
+    XLS_RET_CHECK(quarter_width.has_value());
+    int64_t half_width = 2 * *quarter_width;
 
     Op ext_op = src_->op() == Op::kSMul ? Op::kSignExt : Op::kZeroExt;
     XLS_ASSIGN_OR_RETURN(lhs, ExtendIf(f, lhs, half_width, ext_op));
@@ -1629,15 +1753,17 @@ class MultiplySplitterEquivalenceMapping : public EquivalenceMapping {
 
     // Splits LHS=(a ++ b) and RHS=(c ++ d) into a, b, c, and d.
     XLS_ASSIGN_OR_RETURN(Node * a,
-                         FindOrMakeBitSlice(lhs, /*start=*/quarter_width,
-                                            /*width=*/quarter_width));
-    XLS_ASSIGN_OR_RETURN(Node * b, FindOrMakeBitSlice(lhs, /*start=*/0,
-                                                      /*width=*/quarter_width));
+                         FindOrMakeBitSlice(lhs, /*start=*/*quarter_width,
+                                            /*width=*/*quarter_width));
+    XLS_ASSIGN_OR_RETURN(Node * b,
+                         FindOrMakeBitSlice(lhs, /*start=*/0,
+                                            /*width=*/*quarter_width));
     XLS_ASSIGN_OR_RETURN(Node * c,
-                         FindOrMakeBitSlice(rhs, /*start=*/quarter_width,
-                                            /*width=*/quarter_width));
-    XLS_ASSIGN_OR_RETURN(Node * d, FindOrMakeBitSlice(rhs, /*start=*/0,
-                                                      /*width=*/quarter_width));
+                         FindOrMakeBitSlice(rhs, /*start=*/*quarter_width,
+                                            /*width=*/*quarter_width));
+    XLS_ASSIGN_OR_RETURN(Node * d,
+                         FindOrMakeBitSlice(rhs, /*start=*/0,
+                                            /*width=*/*quarter_width));
     return std::vector<Node*>{a, b, c, d};
   }
 
@@ -1707,10 +1833,13 @@ NodeEquivalenceMapper::ComputeDecompositions(Node* node) const {
   absl::MutexLock lock(mutex_);
   std::vector<std::shared_ptr<EquivalenceMapping>> decompositions;
   for (DecompositionFactory factory : decomposition_factories_) {
-    XLS_ASSIGN_OR_RETURN(std::shared_ptr<EquivalenceMapping> decomp,
-                         factory(node));
-    if (decomp != nullptr) {
-      decompositions.push_back(std::move(decomp));
+    XLS_ASSIGN_OR_RETURN(
+        std::vector<std::shared_ptr<EquivalenceMapping>> factory_decomps,
+        factory(node));
+    for (std::shared_ptr<EquivalenceMapping>& decomp : factory_decomps) {
+      if (decomp != nullptr) {
+        decompositions.push_back(std::move(decomp));
+      }
     }
   }
   return decompositions;

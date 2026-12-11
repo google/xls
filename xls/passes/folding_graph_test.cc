@@ -29,10 +29,9 @@
 #include "absl/status/statusor.h"
 #include "absl/types/span.h"
 #include "xls/common/status/matchers.h"
-#include "xls/common/status/ret_check.h"
-#include "xls/common/status/status_macros.h"
 #include "xls/ir/bits.h"
 #include "xls/ir/function.h"
+#include "xls/ir/function_base.h"
 #include "xls/ir/function_builder.h"
 #include "xls/ir/ir_test_base.h"
 #include "xls/ir/nodes.h"
@@ -279,29 +278,6 @@ auto CompositionIs(Node* src, Node* dst, Node* part, int64_t composition_id) {
                Field(&CompositionPart::composition_id, composition_id));
 }
 
-absl::StatusOr<std::vector<CompositionPart>> DecomposeParts(
-    Node* node, Op op, int64_t composition_id = 0) {
-  XLS_ASSIGN_OR_RETURN(std::vector<std::shared_ptr<EquivalenceMapping>> decomps,
-                       GetNodeEquivalenceMapper().ComputeDecompositions(node));
-  XLS_RET_CHECK(!decomps.empty());
-  std::vector<CompositionPart> parts;
-  for (Node* part : decomps[0]->dst()->function_base()->nodes()) {
-    if (part->op() == op) {
-      parts.push_back(CompositionPart{
-          .mapping = decomps[0],
-          .part = part,
-          .composition_id = composition_id,
-      });
-    }
-  }
-  std::sort(parts.begin(), parts.end(),
-            [](const CompositionPart& a, const CompositionPart& b) {
-              return a.part->id() < b.part->id();
-            });
-  XLS_RET_CHECK(!parts.empty());
-  return parts;
-}
-
 TEST_F(FoldingGraphTest, FoldingGraphWithDecomposedParts) {
   auto p = CreatePackage();
   FunctionBuilder fb(TestName(), p.get());
@@ -315,8 +291,15 @@ TEST_F(FoldingGraphTest, FoldingGraphWithDecomposedParts) {
                            DecomposeParts(from_mul.node(), Op::kUMul));
   XLS_ASSERT_OK_AND_ASSIGN(std::vector<CompositionPart> to_smuls,
                            DecomposeParts(to_mul.node(), Op::kSMul, 0));
-  XLS_ASSERT_OK_AND_ASSIGN(std::vector<CompositionPart> to_adds,
-                           DecomposeParts(to_mul.node(), Op::kAdd, 1));
+  // Get the adder tree from a decomposition of a signed multiply into smaller
+  // signed multiplies.
+  XLS_ASSERT_OK_AND_ASSIGN(
+      std::vector<CompositionPart> to_adds,
+      DecomposeParts(to_mul.node(), Op::kAdd, 1, [](FunctionBase* decomp_fn) {
+        return std::any_of(decomp_fn->nodes().begin(), decomp_fn->nodes().end(),
+                           [](Node* n) { return n->op() == Op::kSMul; });
+      }));
+  ASSERT_FALSE(to_adds.empty());
   XLS_ASSERT_OK_AND_ASSIGN(std::vector<CompositionPart> alt_to_smuls,
                            DecomposeParts(to_mul.node(), Op::kSMul, 2));
   ASSERT_GE(from_umuls.size(), 2);

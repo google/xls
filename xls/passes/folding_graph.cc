@@ -26,10 +26,12 @@
 
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
+#include "absl/functional/function_ref.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/log/vlog_is_on.h"
 #include "absl/status/status.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/str_format.h"
 #include "absl/types/span.h"
 #include "ortools/graph/cliques.h"
@@ -534,6 +536,37 @@ class CompositionIdChecker {
 };
 
 }  // namespace
+
+absl::StatusOr<std::vector<CompositionPart>> DecomposeParts(
+    Node* node, Op part_op, int64_t composition_id,
+    std::optional<absl::FunctionRef<bool(FunctionBase*)>> decomp_filter) {
+  XLS_ASSIGN_OR_RETURN(std::vector<std::shared_ptr<EquivalenceMapping>> decomps,
+                       GetNodeEquivalenceMapper().ComputeDecompositions(node));
+  for (const std::shared_ptr<EquivalenceMapping>& decomp : decomps) {
+    FunctionBase* decomp_fn = decomp->dst()->function_base();
+    if (decomp_filter.has_value() && !(*decomp_filter)(decomp_fn)) {
+      continue;
+    }
+    std::vector<CompositionPart> parts;
+    for (Node* part : decomp_fn->nodes()) {
+      if (part->op() == part_op) {
+        parts.push_back(CompositionPart{
+            .mapping = decomp,
+            .part = part,
+            .composition_id = composition_id,
+        });
+      }
+    }
+    if (!parts.empty()) {
+      std::sort(parts.begin(), parts.end(),
+                [](const CompositionPart& a, const CompositionPart& b) {
+                  return a.part->id() < b.part->id();
+                });
+      return parts;
+    }
+  }
+  return std::vector<CompositionPart>();
+}
 
 absl::Status VerifyUniqueCompositionIds(
     absl::Span<BinaryFoldingAction* const> actions) {

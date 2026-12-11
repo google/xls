@@ -14,10 +14,12 @@
 
 #include "xls/passes/resource_sharing_equivalence.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -95,6 +97,13 @@ class FakeAreaEstimator : public AreaEstimator {
     return 1.0;
   }
 };
+
+// Counts nodes with opcode `op` in `mapping`'s destination function.
+int64_t CountOp(const EquivalenceMapping& mapping, Op op) {
+  const auto& nodes = mapping.dst()->function_base()->nodes();
+  return std::count_if(nodes.begin(), nodes.end(),
+                       [op](Node* n) { return n->op() == op; });
+}
 
 // Applies `mapping` to `src` and uses ScopedVerifyEquivalence to confirm the
 // mapped node is equivalent to `src`.
@@ -1582,6 +1591,9 @@ TEST_F(ResourceSharingEquivalenceTest, MultiplySplitterEquivalenceMapping) {
   BValue smul8 = fb.SMul(a4, b4, /*result_width=*/8);
   BValue umul4 = fb.UMul(a4, b4, /*result_width=*/4);
   BValue smul4 = fb.SMul(a3, b2, /*result_width=*/4);
+  BValue a0 = fb.Param("a0", p->GetBitsType(0));
+  BValue umul_zero_lhs = fb.UMul(a0, b4, /*result_width=*/8);
+  BValue smul_zero_rhs = fb.SMul(a4, a0, /*result_width=*/8);
   XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(umul8));
 
   // Too small width to decompose:
@@ -1589,6 +1601,12 @@ TEST_F(ResourceSharingEquivalenceTest, MultiplySplitterEquivalenceMapping) {
               IsOkAndHolds(testing::IsEmpty()));
   EXPECT_THAT(GetNodeEquivalenceMapper().ComputeDecompositions(smul4.node()),
               IsOkAndHolds(testing::IsEmpty()));
+  EXPECT_THAT(
+      GetNodeEquivalenceMapper().ComputeDecompositions(umul_zero_lhs.node()),
+      IsOkAndHolds(testing::IsEmpty()));
+  EXPECT_THAT(
+      GetNodeEquivalenceMapper().ComputeDecompositions(smul_zero_rhs.node()),
+      IsOkAndHolds(testing::IsEmpty()));
 
   // 8 bit umul decomposes into four 4 bit umul parts.
   XLS_ASSERT_OK_AND_ASSIGN(AreaEstimator * area_estimator,
@@ -1612,18 +1630,135 @@ TEST_F(ResourceSharingEquivalenceTest, MultiplySplitterEquivalenceMapping) {
               IsOkAndHolds(12.0));
   XLS_ASSERT_OK(VerifyEquivalence(f, umul8.node(), *umul_decompositions[0]));
 
-  // 8 bit smul decomposes into four 4 bit smul parts.
+  // 8 bit smul has two decomposition alternatives: into four 4 bit smul parts
+  // or into four 4 bit umul parts.
   XLS_ASSERT_OK_AND_ASSIGN(
       std::vector<std::shared_ptr<EquivalenceMapping>> smul_decompositions,
       GetNodeEquivalenceMapper().ComputeDecompositions(smul8.node()));
-  ASSERT_EQ(smul_decompositions.size(), 1);
-  // 4 smuls + 5 sign_exts + 8 concats + 2 bit_slices + 2 selects +
-  // 1 and + 1 zero_ext + 5 adds + 1 sub (29) - 1 orig = 28.0.
-  EXPECT_THAT(smul_decompositions[0]->EstimateAreaOverhead(
-                  *area_estimator, smul8.node()->operands(), smul8.node()),
-              IsOkAndHolds(28.0));
-  XLS_ASSERT_OK(VerifyEquivalence(f, smul8.node(), *smul_decompositions[0]));
+  ASSERT_EQ(smul_decompositions.size(), 2);
+  using DecompSummary = std::tuple<int64_t, int64_t, double>;
+  std::vector<DecompSummary> smul_summaries;
+  for (const std::shared_ptr<EquivalenceMapping>& decomp :
+       smul_decompositions) {
+    XLS_ASSERT_OK(VerifyEquivalence(f, smul8.node(), *decomp));
+    XLS_ASSERT_OK_AND_ASSIGN(
+        double overhead,
+        decomp->EstimateAreaOverhead(*area_estimator, smul8.node()->operands(),
+                                     smul8.node()));
+    smul_summaries.emplace_back(CountOp(*decomp, Op::kSMul),
+                                CountOp(*decomp, Op::kUMul), overhead);
+  }
+  // Signed-parts: 4 smuls + 5 sign_exts + 8 concats + 2 bit_slices +
+  //   2 selects + 1 and + 1 zero_ext + 5 adds + 1 sub (29) - 1 orig = 28.0.
+  // Unsigned-parts: 4 umuls + 4 concats + 4 bit_slices + 2 selects +
+  //   3 zero_exts + 3 adds + 1 sub (21) - 1 orig = 20.0.
+  EXPECT_THAT(smul_summaries, UnorderedElementsAre(DecompSummary{4, 0, 28.0},
+                                                   DecompSummary{0, 4, 20.0}));
 }
+
+TEST_F(ResourceSharingEquivalenceTest, MultiplySplitterPaddedWidths) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue a4 = fb.Param("a", p->GetBitsType(4));
+  BValue b5 = fb.Param("b", p->GetBitsType(5));
+  BValue c6 = fb.Param("c", p->GetBitsType(6));
+  // operand width > result width / 2
+  BValue umul5 =
+      fb.UMul(fb.BitSlice(a4, 0, 3), fb.BitSlice(b5, 0, 3), /*result_width=*/5);
+  BValue smul5 =
+      fb.SMul(fb.BitSlice(b5, 0, 3), fb.BitSlice(a4, 0, 3), /*result_width=*/5);
+  // Non-multiple-of-4 result width, asymmetric operand widths.
+  BValue umul10 = fb.UMul(b5, c6, /*result_width=*/10);
+  BValue smul10 = fb.SMul(b5, c6, /*result_width=*/10);
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Function * f,
+      fb.BuildWithReturnValue(fb.Tuple({umul5, smul5, umul10, smul10})));
+
+  for (Node* node : {umul5.node(), umul10.node()}) {
+    XLS_ASSERT_OK_AND_ASSIGN(
+        std::vector<std::shared_ptr<EquivalenceMapping>> decomps,
+        GetNodeEquivalenceMapper().ComputeDecompositions(node));
+    ASSERT_EQ(decomps.size(), 1);
+    XLS_ASSERT_OK(VerifyEquivalence(f, node, *decomps[0]));
+  }
+  for (Node* node : {smul5.node(), smul10.node()}) {
+    XLS_ASSERT_OK_AND_ASSIGN(
+        std::vector<std::shared_ptr<EquivalenceMapping>> decomps,
+        GetNodeEquivalenceMapper().ComputeDecompositions(node));
+    ASSERT_EQ(decomps.size(), 2);
+    for (const std::shared_ptr<EquivalenceMapping>& decomp : decomps) {
+      XLS_ASSERT_OK(VerifyEquivalence(f, node, *decomp));
+    }
+  }
+}
+
+struct DecomposeMulCase {
+  int64_t lhs_w;
+  int64_t rhs_w;
+  int64_t out_w;
+  bool decomposable;
+};
+
+class MulDecompositionEquivalenceTest
+    : public ResourceSharingEquivalenceTest,
+      public ::testing::WithParamInterface<DecomposeMulCase> {};
+
+TEST_P(MulDecompositionEquivalenceTest, MultiplySplitterTinyWidths) {
+  const DecomposeMulCase& tc = GetParam();
+  for (Op op : {Op::kUMul, Op::kSMul}) {
+    SCOPED_TRACE(absl::StrCat(OpToString(op), "(", tc.lhs_w, "x", tc.rhs_w,
+                              "->", tc.out_w, ")"));
+    auto p = CreatePackage();
+    FunctionBuilder fb("tiny_mul", p.get());
+    BValue lhs = fb.Param("lhs", p->GetBitsType(tc.lhs_w));
+    BValue rhs = fb.Param("rhs", p->GetBitsType(tc.rhs_w));
+    BValue mul = fb.AddArithOp(op, lhs, rhs, tc.out_w);
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(mul));
+
+    XLS_ASSERT_OK_AND_ASSIGN(
+        std::vector<std::shared_ptr<EquivalenceMapping>> decomps,
+        GetNodeEquivalenceMapper().ComputeDecompositions(mul.node()));
+    if (!tc.decomposable) {
+      EXPECT_THAT(decomps, testing::IsEmpty());
+      continue;
+    }
+    ASSERT_EQ(decomps.size(), op == Op::kUMul ? 1 : 2);
+    for (const std::shared_ptr<EquivalenceMapping>& decomp : decomps) {
+      XLS_ASSERT_OK(VerifyEquivalence(f, mul.node(), *decomp));
+    }
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    MultiplySplitterTinyWidthsSuite, MulDecompositionEquivalenceTest,
+    ::testing::ValuesIn<DecomposeMulCase>({
+        // Below minimum decomposable result width (2 * Q >= out_w).
+        {.lhs_w = 1, .rhs_w = 1, .out_w = 0, .decomposable = false},
+        {.lhs_w = 1, .rhs_w = 1, .out_w = 2, .decomposable = false},
+        {.lhs_w = 1, .rhs_w = 2, .out_w = 2, .decomposable = false},
+        {.lhs_w = 2, .rhs_w = 2, .out_w = 2, .decomposable = false},
+        // Minimum decomposable result width (out_w = 3, Q = 1).
+        {.lhs_w = 1, .rhs_w = 1, .out_w = 3, .decomposable = true},
+        {.lhs_w = 1, .rhs_w = 2, .out_w = 3, .decomposable = true},
+        {.lhs_w = 2, .rhs_w = 1, .out_w = 3, .decomposable = true},
+        {.lhs_w = 2, .rhs_w = 2, .out_w = 3, .decomposable = true},
+        // Exact 4 * Q = 4 result width (Q = 1).
+        {.lhs_w = 1, .rhs_w = 2, .out_w = 4, .decomposable = true},
+        {.lhs_w = 2, .rhs_w = 2, .out_w = 4, .decomposable = true},
+        // Operand width 3 forces Q = 2, so 2 * Q >= out_w for <= 4 bits.
+        {.lhs_w = 2, .rhs_w = 3, .out_w = 3, .decomposable = false},
+        {.lhs_w = 2, .rhs_w = 3, .out_w = 4, .decomposable = false},
+        // Decomposable widths with Q = 2 (2 * Q = 4 < out_w).
+        {.lhs_w = 2, .rhs_w = 2, .out_w = 5, .decomposable = true},
+        {.lhs_w = 2, .rhs_w = 3, .out_w = 5, .decomposable = true},
+        {.lhs_w = 3, .rhs_w = 2, .out_w = 5, .decomposable = true},
+        {.lhs_w = 4, .rhs_w = 4, .out_w = 5, .decomposable = true},
+    }),
+    [](const testing::TestParamInfo<DecomposeMulCase>& info) {
+      return absl::StrCat("lhs_", info.param.lhs_w, "_rhs_", info.param.rhs_w,
+                          "_out_", info.param.out_w, "_decomposable_",
+                          info.param.decomposable);
+    });
 
 TEST_F(ResourceSharingEquivalenceTest, CloneEquivalenceMapping) {
   auto p = CreatePackage();
@@ -1764,12 +1899,15 @@ TEST_F(ResourceSharingEquivalenceTest, CloneMultiplySplitter) {
     XLS_ASSERT_OK_AND_ASSIGN(
         std::vector<std::shared_ptr<EquivalenceMapping>> decomp_mappings,
         GetNodeEquivalenceMapper().ComputeDecompositions(node));
-    ASSERT_EQ(decomp_mappings.size(), 1);
-    EXPECT_THAT(
-        decomp_mappings[0]->Clone(std::nullopt),
-        IsOkAndHolds(Pointee(AllOf(
-            Property(&EquivalenceMapping::src, node),
-            Property(&EquivalenceMapping::dst, decomp_mappings[0]->dst())))));
+    ASSERT_FALSE(decomp_mappings.empty());
+    for (const std::shared_ptr<EquivalenceMapping>& decomp_mapping :
+         decomp_mappings) {
+      EXPECT_THAT(
+          decomp_mapping->Clone(std::nullopt),
+          IsOkAndHolds(Pointee(AllOf(
+              Property(&EquivalenceMapping::src, node),
+              Property(&EquivalenceMapping::dst, decomp_mapping->dst())))));
+    }
   }
 }
 

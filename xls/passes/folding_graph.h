@@ -24,6 +24,7 @@
 
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
+#include "absl/functional/function_ref.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
@@ -394,6 +395,14 @@ class FoldingGraph {
       std::vector<std::unique_ptr<BinaryFoldingAction>> foldable_actions);
   void IdentifyCliques();
 };
+
+// Returns all nodes of `part_op` from the first decomposition of `node`
+// matching `decomp_filter` (if provided) and containing at least one `part_op`
+// node. The returned part nodes are sorted by node ID.
+absl::StatusOr<std::vector<CompositionPart>> DecomposeParts(
+    Node* node, Op part_op, int64_t composition_id = 0,
+    std::optional<absl::FunctionRef<bool(FunctionBase*)>> decomp_filter =
+        std::nullopt);
 
 // Returns an error if any action's CompositionPart has an unassigned id, if
 // distinct decompositions of the same node share an id, or if parts of the same

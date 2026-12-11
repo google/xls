@@ -916,35 +916,11 @@ TEST_F(ResourceSharingPassTest,
       IsOkAndHolds(IsEmpty()));
 }
 
-// Returns all nodes of the given `op` from the first matching decomposition of
-// `node`, sorted by node ID for deterministic indexing.
-absl::StatusOr<std::vector<CompositionPart>> DecomposeParts(
-    Node* node, Op op, int64_t composition_id = 0) {
-  XLS_ASSIGN_OR_RETURN(std::vector<std::shared_ptr<EquivalenceMapping>> decomps,
-                       GetNodeEquivalenceMapper().ComputeDecompositions(node));
-  std::vector<CompositionPart> parts;
-  for (const std::shared_ptr<EquivalenceMapping>& decomp : decomps) {
-    for (Node* part : decomp->dst()->function_base()->nodes()) {
-      if (part->op() == op) {
-        parts.push_back(CompositionPart{
-            .mapping = decomp, .part = part, .composition_id = composition_id});
-      }
-    }
-    if (!parts.empty()) {
-      absl::c_sort(parts,
-                   [](const CompositionPart& a, const CompositionPart& b) {
-                     return a.part->id() < b.part->id();
-                   });
-      return parts;
-    }
-  }
-  return absl::NotFoundError("Decomposition part not found");
-}
-
 absl::StatusOr<CompositionPart> DecomposeFirstPart(Node* node, Op op,
                                                    int64_t composition_id = 0) {
   XLS_ASSIGN_OR_RETURN(std::vector<CompositionPart> parts,
                        DecomposeParts(node, op, composition_id));
+  XLS_RET_CHECK(!parts.empty());
   return std::move(parts.front());
 }
 
@@ -1045,20 +1021,20 @@ LegalizeFolds(absl::Span<const NaryFoldSpec> specs,
       ResourceSharingPass::kDefaultConfig);
 }
 
-// Scales `UMul` area quadratically so a 4-way decomposition has identical
-// multiplier area to its parent while exposing the adder-tree overhead.
-class UMulWeightedMockAreaEstimator : public AreaEstimator {
+// Scales `UMul`/`SMul` area quadratically so a 4-way decomposition has
+// identical multiplier area to its parent while exposing adder-tree overhead.
+class MulWeightedMockAreaEstimator : public AreaEstimator {
  public:
-  UMulWeightedMockAreaEstimator() : AreaEstimator("umul_weighted_mock") {}
+  MulWeightedMockAreaEstimator() : AreaEstimator("mul_weighted_mock") {}
 
   absl::StatusOr<double> GetOperationAreaInSquareMicrons(
       Node* node) const override {
     if (node->OpIn({Op::kParam, Op::kLiteral, Op::kBitSlice, Op::kConcat,
-                    Op::kZeroExt})) {
+                    Op::kZeroExt, Op::kSignExt})) {
       return 0.0;
     }
     int64_t width = node->GetType()->GetFlatBitCount();
-    if (node->op() == Op::kUMul) {
+    if (node->OpIn({Op::kUMul, Op::kSMul})) {
       return static_cast<double>(width * width);
     }
     return static_cast<double>(width);
@@ -1145,9 +1121,9 @@ TEST_F(ResourceSharingPassTest,
       ResourceSharingPass::ProfitabilityGuard::kAlways);
 
   // Positive savings: batch 1 (`{s1, s2}`) beats greedy batch 0 (`{s0}`).
-  UMulWeightedMockAreaEstimator umul_weighted_area;
+  MulWeightedMockAreaEstimator mul_weighted_area;
   EXPECT_THAT(SelectGraphFolds(f, edges, mutual_exclusivity, visibility,
-                               umul_weighted_area, always_pass),
+                               mul_weighted_area, always_pass),
               IsOkAndHolds(FoldsMatch({{{s1_vis, s2_vis}, dst_vis}})));
 
   // Negative savings: still folds despite negative area estimates, preferring
@@ -1220,7 +1196,7 @@ struct DecomposedMulSetup {
       const ResourceSharingPass& pass = ResourceSharingPass(
           ResourceSharingPass::ProfitabilityGuard::kInDegree,
           kMinAreaSavings)) const {
-    UMulWeightedMockAreaEstimator area_estimator;
+    MulWeightedMockAreaEstimator area_estimator;
     return SelectGraphFolds(f, edges, mutual_exclusivity, visibility,
                             area_estimator, pass);
   }
@@ -2313,6 +2289,106 @@ TEST_F(ResourceSharingPassTest, MergeSmallUMulWithFourSmallerUMul) {
 
   EXPECT_EQ(NumberOfMultiplications(f), 4);
   EXPECT_EQ(CountNodesWithWidth(f, Op::kUMul, 4), 4);
+}
+
+TEST_F(ResourceSharingPassTest, MergePaddedSMulWithFourSmallerUMul) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue sel = fb.Param("sel", p->GetBitsType(1));
+  BValue a = fb.Param("a", p->GetBitsType(14));
+  BValue b = fb.Param("b", p->GetBitsType(14));
+  // Non-multiple-of-4 width smul decomposes into unsigned 7x7 parts to share
+  // with the four smaller unsigned multiplies.
+  BValue smul26 = fb.SMul(a, b, /*result_width=*/26);
+  BValue x = fb.Param("x", p->GetBitsType(6));
+  BValue y = fb.Param("y", p->GetBitsType(6));
+  BValue z = fb.Param("z", p->GetBitsType(6));
+  BValue w = fb.Param("w", p->GetBitsType(6));
+  BValue small0 = fb.UMul(x, y, /*result_width=*/12);
+  BValue small1 = fb.UMul(x, z, /*result_width=*/12);
+  BValue small2 = fb.UMul(x, w, /*result_width=*/12);
+  BValue small3 = fb.UMul(y, z, /*result_width=*/12);
+  BValue dots_sum =
+      fb.ZeroExtend(fb.Add(fb.Add(small0, small1), fb.Add(small2, small3)),
+                    /*new_bit_count=*/26);
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Function * f,
+      fb.BuildWithReturnValue(fb.Select(sel, /*cases=*/{smul26, dots_sum})));
+
+  PassResults results;
+  OptimizationContext context;
+  OptimizationPassOptions opts;
+  opts.enable_resource_sharing = true;
+  XLS_ASSERT_OK_AND_ASSIGN(opts.area_estimator, GetAreaEstimator("asap7"));
+  XLS_ASSERT_OK_AND_ASSIGN(opts.delay_estimator, GetDelayEstimator("unit"));
+  EXPECT_THAT(
+      ResourceSharingPass().RunOnFunctionBase(f, opts, &results, context),
+      IsOkAndHolds(true));
+
+  EXPECT_EQ(NumberOfMultiplications(f), 4);
+  EXPECT_EQ(NumberOfNodes(f, {Op::kUMul}), 4);
+  EXPECT_EQ(NumberOfNodes(f, {Op::kSMul}), 0);
+
+  auto eval = [&](uint64_t sel_val, int64_t a_val,
+                  int64_t b_val) -> absl::StatusOr<Value> {
+    XLS_ASSIGN_OR_RETURN(
+        InterpreterResult<Value> res,
+        InterpretFunction(
+            f, {Value(UBits(sel_val, 1)), Value(SBits(a_val, 14)),
+                Value(SBits(b_val, 14)), Value(UBits(2, 6)), Value(UBits(3, 6)),
+                Value(UBits(4, 6)), Value(UBits(5, 6))}));
+    return res.value;
+  };
+  EXPECT_THAT(eval(0, -100, 500), IsOkAndHolds(Value(SBits(-50000, 26))));
+  EXPECT_THAT(eval(0, -300, -400), IsOkAndHolds(Value(SBits(120000, 26))));
+  EXPECT_THAT(eval(1, -100, 500), IsOkAndHolds(Value(UBits(36, 26))));
+}
+
+// Smaller variant of MergePaddedSMulWithFourSmallerUMul to allow for logical
+// equivalence checking.
+TEST_F(ResourceSharingPassTest, MergeSmallPaddedSMulWithFourSmallerUMul) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue sel = fb.Param("sel", p->GetBitsType(1));
+  BValue a = fb.Param("a", p->GetBitsType(5));
+  BValue b = fb.Param("b", p->GetBitsType(5));
+  BValue smul9 = fb.SMul(a, b, /*result_width=*/9);
+  BValue x = fb.Param("x", p->GetBitsType(3));
+  BValue y = fb.Param("y", p->GetBitsType(3));
+  BValue z = fb.Param("z", p->GetBitsType(3));
+  BValue w = fb.Param("w", p->GetBitsType(3));
+  BValue small0 = fb.UMul(x, y, /*result_width=*/6);
+  BValue small1 = fb.UMul(x, z, /*result_width=*/6);
+  BValue small2 = fb.UMul(x, w, /*result_width=*/6);
+  BValue small3 = fb.UMul(y, z, /*result_width=*/3);
+  BValue dots_sum = fb.ZeroExtend(
+      fb.Add(fb.Add(small0, small1), fb.Add(small2, fb.ZeroExtend(small3, 6))),
+      /*new_bit_count=*/9);
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Function * f,
+      fb.BuildWithReturnValue(fb.Select(sel, /*cases=*/{smul9, dots_sum})));
+
+  // Uses kInDegree so decomposition overhead prefers the unsigned-part split.
+  MulWeightedMockAreaEstimator area_estimator;
+  PassResults results;
+  OptimizationContext context;
+  OptimizationPassOptions opts;
+  opts.enable_resource_sharing = true;
+  opts.area_estimator = &area_estimator;
+  XLS_ASSERT_OK_AND_ASSIGN(opts.delay_estimator, GetDelayEstimator("unit"));
+
+  ScopedVerifyEquivalence sve(f);
+  EXPECT_THAT(
+      ResourceSharingPass(ResourceSharingPass::ProfitabilityGuard::kInDegree,
+                          /*min_area_savings=*/1.0)
+          .RunOnFunctionBase(f, opts, &results, context),
+      IsOkAndHolds(true));
+
+  EXPECT_EQ(NumberOfMultiplications(f), 4);
+  EXPECT_EQ(CountNodesWithWidth(f, Op::kUMul, 6), 3);
+  EXPECT_EQ(CountNodesWithWidth(f, Op::kUMul, 3), 1);
 }
 
 TEST_F(ResourceSharingPassTest, MergeSMulWithSmallerUMulSMulAndAdds) {

@@ -745,6 +745,23 @@ BValue BuilderBase::DynamicBitSlice(BValue arg, BValue start, int64_t width,
                                        name);
 }
 
+BValue BuilderBase::Msb(BValue value, const SourceInfo& loc,
+                        std::string_view name) {
+  if (ErrorPending()) {
+    return BValue();
+  }
+  if (!value.GetType()->IsBits()) {
+    return SetError(absl::StrFormat("Msb argument must be of Bits type; is: %s",
+                                    value.GetType()->ToString()),
+                    loc);
+  }
+  const int64_t bit_count = value.BitCountOrDie();
+  if (bit_count == 0) {
+    return SetError("Msb argument must have bit width > 0; is: bits[0]", loc);
+  }
+  return BitSlice(value, bit_count - 1, /*width=*/1, loc, name);
+}
+
 BValue BuilderBase::Encode(BValue arg, const SourceInfo& loc,
                            std::string_view name) {
   if (ErrorPending()) {

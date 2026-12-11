@@ -785,6 +785,10 @@ class BuilderBase {
                          const SourceInfo& loc = SourceInfo(),
                          std::string_view name = "");
 
+  // Returns the most significant bit of the given value.
+  BValue Msb(BValue value, const SourceInfo& loc = SourceInfo(),
+             std::string_view name = "");
+
   // Binary encodes the n-bit input to a log_2(n) bit output.
   BValue Encode(BValue arg, const SourceInfo& loc = SourceInfo(),
                 std::string_view name = "");

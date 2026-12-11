@@ -137,7 +137,8 @@ class NodeEquivalenceMapper {
       absl::flat_hash_map<Node*, std::unique_ptr<EquivalenceMapping>>>> (*)(
       absl::Span<Node* const> sources, Node* dst);
   using DecompositionFactory =
-      absl::StatusOr<std::shared_ptr<EquivalenceMapping>> (*)(Node* node);
+      absl::StatusOr<std::vector<std::shared_ptr<EquivalenceMapping>>> (*)(
+          Node* node);
 
   NodeEquivalenceMapper() = default;
   ~NodeEquivalenceMapper() = default;
