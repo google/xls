@@ -2301,7 +2301,39 @@ TEST(GenIrNodesPassTest, OneHotSelectWithLargeSelectorWidth) {
           }
         }
       )");
-  auto expected_ir_node = m::OneHotSelect(m::Literal(0, 1), {m::Param("p1")});
+  auto expected_ir_node =
+      m::OneHotSelect(m::BitSlice(m::Param("p0"), 0, 1), {m::Param("p1")});
+  XLS_ASSERT_OK(EquateProtoToIrTest(proto_string, expected_ir_node));
+}
+
+TEST(GenIrNodesPassTest, OneHotSelectWithNoCases) {
+  std::string proto_string = absl::StrFormat(
+      R"(
+        combine_list_method: LAST_ELEMENT_METHOD
+        fuzz_ops {
+          param {
+            type {
+              bits {
+                bit_width: 4
+              }
+            }
+          }
+        }
+        fuzz_ops {
+          one_hot_select {
+            selector_idx {
+              list_idx: 0
+            }
+            cases_type {
+              bits {
+                bit_width: 8
+              }
+            }
+          }
+        }
+      )");
+  auto expected_ir_node =
+      m::OneHotSelect(m::BitSlice(m::Param("p0"), 0, 1), {m::Literal(0, 8)});
   XLS_ASSERT_OK(EquateProtoToIrTest(proto_string, expected_ir_node));
 }
 
@@ -2473,8 +2505,8 @@ TEST(GenIrNodesPassTest, PrioritySelectWithLargeSelectorWidth) {
           }
         }
       )");
-  auto expected_ir_node =
-      m::PrioritySelect(m::Literal(0, 1), {m::Param("p1")}, m::Param("p1"));
+  auto expected_ir_node = m::PrioritySelect(m::BitSlice(m::Param("p0"), 0, 1),
+                                            {m::Param("p1")}, m::Param("p1"));
   XLS_ASSERT_OK(EquateProtoToIrTest(proto_string, expected_ir_node));
 }
 

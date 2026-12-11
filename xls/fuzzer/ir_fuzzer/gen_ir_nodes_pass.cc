@@ -435,15 +435,12 @@ void GenIrNodesPass::HandleOneHot(const FuzzOneHotProto& one_hot) {
 void GenIrNodesPass::HandleOneHotSelect(
     const FuzzOneHotSelectProto& one_hot_select) {
   BValue selector = GetBitsOperand(one_hot_select.selector_idx());
-  // Use a default value for the selector if there are no cases or if there are
-  // less cases than the selector bit width.
-  if (one_hot_select.case_idxs_size() == 0) {
-    if (selector.BitCountOrDie() != 1) {
-      selector = state().fb()->Literal(UBits(0, 1));
-    }
-  } else if (selector.BitCountOrDie() > one_hot_select.case_idxs_size()) {
-    selector = state().fb()->Literal(UBits(0, one_hot_select.case_idxs_size()));
-  }
+  // Narrow the selector to the number of cases. With no cases, use a 1-bit
+  // selector and a single default case.
+  int64_t case_count = one_hot_select.case_idxs_size();
+  int64_t selector_width =
+      case_count == 0 ? 1 : std::min(selector.BitCountOrDie(), case_count);
+  selector = helpers_.ChangeBitWidth(state().fb(), selector, selector_width);
   // Use of GetCoercedOperands's min_operand_count and max_operand_count
   // arguments to ensure that the number of cases is equal to the selector
   // bit width.
@@ -458,14 +455,10 @@ void GenIrNodesPass::HandleOneHotSelect(
 void GenIrNodesPass::HandlePrioritySelect(
     const FuzzPrioritySelectProto& priority_select) {
   BValue selector = GetBitsOperand(priority_select.selector_idx());
-  if (priority_select.case_idxs_size() == 0) {
-    if (selector.BitCountOrDie() != 1) {
-      selector = state().fb()->Literal(UBits(0, 1));
-    }
-  } else if (selector.BitCountOrDie() > priority_select.case_idxs_size()) {
-    selector =
-        state().fb()->Literal(UBits(0, priority_select.case_idxs_size()));
-  }
+  int64_t case_count = priority_select.case_idxs_size();
+  int64_t selector_width =
+      case_count == 0 ? 1 : std::min(selector.BitCountOrDie(), case_count);
+  selector = helpers_.ChangeBitWidth(state().fb(), selector, selector_width);
   std::vector<BValue> cases = GetCoercedOperands(
       priority_select.case_idxs(), priority_select.cases_and_default_type(),
       selector.BitCountOrDie(), selector.BitCountOrDie());
