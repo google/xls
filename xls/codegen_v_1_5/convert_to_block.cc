@@ -27,6 +27,7 @@
 #include "xls/common/status/status_macros.h"
 #include "xls/estimators/delay_model/delay_estimator.h"
 #include "xls/ir/package.h"
+#include "xls/ir/verifier.h"
 #include "xls/passes/pass_base.h"
 #include "xls/scheduling/scheduling_options.h"
 #include "xls/scheduling/scheduling_result.h"
@@ -70,6 +71,7 @@ absl::Status ConvertToBlock(
     LOG(WARNING)
         << "Block conversion changed nothing; did you run codegen twice?";
   }
+  XLS_RETURN_IF_ERROR(VerifyPackage(p, /*codegen=*/true));
   return absl::OkStatus();
 }
 

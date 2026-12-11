@@ -16,7 +16,9 @@
 
 #include <memory>
 
+#include "gmock/gmock.h"
 #include "gtest/gtest.h"
+#include "absl/status/status.h"
 #include "xls/codegen/codegen_options.h"
 #include "xls/codegen_v_1_5/block_conversion_pass.h"
 #include "xls/codegen_v_1_5/codegen.h"
@@ -24,6 +26,7 @@
 #include "xls/common/file/temp_directory.h"
 #include "xls/common/status/matchers.h"
 #include "xls/ir/bits.h"
+#include "xls/ir/channel.h"
 #include "xls/ir/function_builder.h"
 #include "xls/ir/ir_test_base.h"
 #include "xls/ir/value.h"
@@ -33,6 +36,8 @@
 namespace xls::codegen {
 namespace {
 
+using ::absl_testing::StatusIs;
+using ::testing::HasSubstr;
 using verilog::CodegenOptions;
 
 class ConvertToBlockTest : public IrTestBase {
@@ -163,6 +168,46 @@ TEST_F(ConvertToBlockTest, ProcWithExplicitStateAccessNextValueStateElement) {
       codegen_options().clock_name("clk").reset("rst", false, false, false),
       scheduling_options().opt_level(3), &delay_estimator_, context,
       &pass_results));
+}
+
+TEST_F(ConvertToBlockTest, MultiProcCombinationalCycleFailsVerification) {
+  auto p = CreatePackage();
+  p->AcceptInvalid();
+
+  TokenlessProcBuilder child_pb(NewStyleProc(), "child_b", "tkn", p.get());
+  BReceiveChannel child_in =
+      child_pb.AddInputChannel("a_to_b", p->GetBitsType(8));
+  BSendChannel child_out =
+      child_pb.AddOutputChannel("b_to_a", p->GetBitsType(8));
+  child_pb.Send(child_out, child_pb.Receive(child_in));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * child_proc, child_pb.Build());
+
+  TokenlessProcBuilder top_pb(NewStyleProc(), "top_a", "tkn", p.get());
+  ChannelConfig bypass_fifo = ChannelConfig().WithFifoConfig(FifoConfig(
+      /*depth=*/1, /*bypass=*/true, /*register_push_outputs=*/true,
+      /*register_pop_outputs=*/false));
+  BChannelWithInterfaces a_to_b =
+      top_pb.AddChannel("a_to_b", p->GetBitsType(8), ChannelKind::kStreaming,
+                        /*initial_values=*/{}, bypass_fifo);
+  BChannelWithInterfaces b_to_a =
+      top_pb.AddChannel("b_to_a", p->GetBitsType(8), ChannelKind::kStreaming,
+                        /*initial_values=*/{}, bypass_fifo);
+  top_pb.InstantiateProc("child_inst", child_proc,
+                         {a_to_b.receive_interface, b_to_a.send_interface});
+  top_pb.Send(a_to_b.send_interface, top_pb.Receive(b_to_a.receive_interface));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * top_proc, top_pb.Build());
+  XLS_ASSERT_OK(p->SetTop(top_proc));
+
+  EXPECT_THAT(
+      Codegen(p.get(),
+              codegen_options()
+                  .clock_name("clk")
+                  .reset("rst", false, false, false)
+                  .set_fifo_module(""),
+              SchedulingOptions{}.pipeline_stages(1).schedule_all_procs(true),
+              &delay_estimator_),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Cycle detected")));
 }
 
 }  // namespace
