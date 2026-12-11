@@ -24,6 +24,7 @@ load(
     "check_sha256sum_test",
     "get_mangled_ir_symbol",
     "xls_benchmark_ir",
+    "xls_benchmark_verilog",
     "xls_dslx_cpp_type_library",
     "xls_dslx_ir",
     "xls_dslx_library",
@@ -50,6 +51,7 @@ load(
     xls_ir_verilog_native_rule = "xls_ir_verilog",
     xls_ir_wrapper_native_rule = "xls_ir_wrapper",
 )
+load("//xls/build_rules/tests:benchmark_rules_test.bzl", "benchmark_rules_test_suite")
 load("//xls/build_rules/tests:dslx_path_test.bzl", "dslx_path_test_suite")
 load(
     "//xls/build_rules/tests:test_build_defs.bzl",
@@ -1132,3 +1134,112 @@ bzl_library(
 )
 
 dslx_path_test_suite(name = "dslx_path_test")
+
+################################################################################
+# Tests for xls_benchmark_ir and xls_benchmark_verilog build rules.
+################################################################################
+xls_dslx_verilog(
+    name = "add_one_named_pipeline_rtl",
+    srcs = ["add_one.x"],
+    codegen_args = {
+        "delay_model": "unit",
+        "module_name": "add_one_named_module",
+        "pipeline_stages": "2",
+        "reset_data_path": "false",
+    },
+    dslx_top = "main",
+    verilog_file = "add_one_named_pipeline_rtl.sv",
+)
+
+xls_benchmark_verilog(
+    name = "add_one_pipeline_rtl_benchmark_verilog",
+    verilog_target = ":add_one_pipeline_rtl",
+)
+
+xls_benchmark_verilog(
+    name = "add_one_named_pipeline_rtl_benchmark_verilog",
+    verilog_target = ":add_one_named_pipeline_rtl",
+)
+
+xls_benchmark_verilog(
+    name = "add_one_pipeline_rtl_proto_benchmark_verilog",
+    verilog_target = ":add_one_pipeline_rtl_proto",
+)
+
+xls_benchmark_verilog(
+    name = "add_one_combinational_rtl_benchmark_verilog",
+    verilog_target = ":add_one_combinational_rtl",
+)
+
+benchmark_rules_test_suite(
+    name = "benchmark_rules_test",
+    benchmark_ir_target = ":chaining_example_partitioned_args_benchmark_ir",
+    benchmark_verilog_named_target = ":add_one_named_pipeline_rtl_benchmark_verilog",
+    benchmark_verilog_no_top_target = ":add_one_pipeline_rtl_benchmark_verilog",
+    benchmark_verilog_proto_target = ":add_one_pipeline_rtl_proto_benchmark_verilog",
+)
+
+sh_test(
+    name = "add_one_pipeline_rtl_benchmark_verilog_run_test",
+    srcs = ["run_benchmark.sh"],
+    args = [
+        "--expect=Codegen[[:space:]]+time:",
+        "$(rootpath :add_one_pipeline_rtl_benchmark_verilog)",
+    ],
+    data = [":add_one_pipeline_rtl_benchmark_verilog"],
+)
+
+sh_test(
+    name = "add_one_pipeline_rtl_benchmark_verilog_no_timing_run_test",
+    srcs = ["run_benchmark.sh"],
+    args = [
+        "--expect=Flop[[:space:]]+count:",
+        "--forbid=Codegen[[:space:]]+time:",
+        "$(rootpath :add_one_pipeline_rtl_benchmark_verilog)",
+        "--measure_codegen_timing=false",
+    ],
+    data = [":add_one_pipeline_rtl_benchmark_verilog"],
+)
+
+sh_test(
+    name = "add_one_named_pipeline_rtl_benchmark_verilog_run_test",
+    srcs = ["run_benchmark.sh"],
+    args = [
+        "--expect=Codegen[[:space:]]+time:",
+        "$(rootpath :add_one_named_pipeline_rtl_benchmark_verilog)",
+    ],
+    data = [":add_one_named_pipeline_rtl_benchmark_verilog"],
+)
+
+sh_test(
+    name = "add_one_pipeline_rtl_proto_benchmark_verilog_run_test",
+    srcs = ["run_benchmark.sh"],
+    args = [
+        "--expect=Codegen[[:space:]]+time:",
+        "$(rootpath :add_one_pipeline_rtl_proto_benchmark_verilog)",
+    ],
+    data = [":add_one_pipeline_rtl_proto_benchmark_verilog"],
+)
+
+sh_test(
+    name = "add_one_combinational_rtl_benchmark_verilog_run_test",
+    srcs = ["run_benchmark.sh"],
+    args = [
+        "--expect=Has[[:space:]]+feedthrough[[:space:]]+path:[[:space:]]+true",
+        "--forbid=Scheduling[[:space:]]+time:",
+        "$(rootpath :add_one_combinational_rtl_benchmark_verilog)",
+    ],
+    data = [":add_one_combinational_rtl_benchmark_verilog"],
+)
+
+sh_test(
+    name = "chaining_example_benchmark_ir_run_test",
+    srcs = ["run_benchmark.sh"],
+    args = [
+        "--expect=Critical[[:space:]]+path[[:space:]]+delay:",
+        "--expect=<=[[:space:]]+[[]",
+        "$(rootpath :chaining_example_partitioned_args_benchmark_ir)",
+        "--show_known_bits=true",
+    ],
+    data = [":chaining_example_partitioned_args_benchmark_ir"],
+)
