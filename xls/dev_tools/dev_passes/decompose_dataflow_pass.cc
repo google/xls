@@ -48,18 +48,14 @@
 namespace xls {
 namespace {
 
-bool IsSingleLeaf(Node* node) {
-  return node->GetType()->IsBits() || node->GetType()->IsToken() ||
-         (node->GetType()->IsTuple() &&
-          node->GetType()->AsTupleOrDie()->element_types().empty());
-}
 class DecomposeDataflowVisitor final : public DataflowVisitor<Node*> {
  public:
   explicit DecomposeDataflowVisitor(const QueryEngine& qe) : qe_(qe) {}
   bool changed() const { return changed_; }
 
   absl::Status DefaultHandler(Node* node) override {
-    XLS_RET_CHECK(absl::c_all_of(node->operands(), IsSingleLeaf))
+    XLS_RET_CHECK(absl::c_all_of(
+        node->operands(), [](Node* n) { return IsLeafType(n->GetType()); }))
         << node << " has non-leaf operands";
     std::vector<Node*> new_operands;
     new_operands.reserve(node->operands().size());
@@ -73,20 +69,23 @@ class DecomposeDataflowVisitor final : public DataflowVisitor<Node*> {
         XLS_RETURN_IF_ERROR(node->ReplaceOperandNumber(idx, arg));
       }
     }
-    if (!IsSingleLeaf(node)) {
-      changed_ = true;
-      // Only literal, param, state_read, receive, umulp and, smulp should be
-      // returning a tuple/array and aren't already handled.
-      XLS_RET_CHECK(node->OpIn({Op::kLiteral, Op::kUMulp, Op::kSMulp,
-                                Op::kParam, Op::kStateRead, Op::kReceive}))
+    if (!IsLeafType(node->GetType())) {
+      // Only literal, param, state_read, receive, cover, umulp, and smulp
+      // should be returning a tuple/array and aren't already handled.
+      XLS_RET_CHECK(
+          node->OpIn({Op::kLiteral, Op::kUMulp, Op::kSMulp, Op::kParam,
+                      Op::kStateRead, Op::kReceive, Op::kCover}))
           << node;
+      if (node->GetType()->leaf_count() > 0) {
+        changed_ = true;
+      }
     }
     XLS_ASSIGN_OR_RETURN(LeafTypeTree<Node*> tree, ToTreeOfNodes(node));
     return SetValue(node, std::move(tree));
   }
 
   absl::Status HandleEq(CompareOp* eq) override {
-    if (IsSingleLeaf(eq->operand(0))) {
+    if (IsLeafType(eq->operand(0)->GetType())) {
       return DefaultHandler(eq);
     }
     auto lhs = GetValue(eq->operand(0));
@@ -109,7 +108,7 @@ class DecomposeDataflowVisitor final : public DataflowVisitor<Node*> {
   }
 
   absl::Status HandleNe(CompareOp* ne) override {
-    if (IsSingleLeaf(ne->operand(0))) {
+    if (IsLeafType(ne->operand(0)->GetType())) {
       return DefaultHandler(ne);
     }
     auto lhs = GetValue(ne->operand(0));
@@ -148,12 +147,14 @@ class DecomposeDataflowVisitor final : public DataflowVisitor<Node*> {
   absl::Status HandleGate(Gate* gate) override {
     auto data = GetValue(gate->data());
     Node* ctrl = GetValue(gate->condition()).Get({});
-    if (IsSingleLeaf(gate) && ctrl == gate->condition() &&
+    if (IsLeafType(gate->GetType()) && ctrl == gate->condition() &&
         data.Get({}) == gate->data()) {
-      // no need to do anything, not a compound node.
+      // No need to do anything, not a compound node.
       return SetValue(gate, LeafTypeTree<Node*>(gate->GetType(), {gate}));
     }
-    changed_ = true;
+    if (data.size() > 0) {
+      changed_ = true;
+    }
     XLS_ASSIGN_OR_RETURN(
         LeafTypeTree<Node*> tree,
         (leaf_type_tree::MapIndex<Node*, Node*>(
@@ -376,13 +377,7 @@ class DecomposeDataflowVisitor final : public DataflowVisitor<Node*> {
     // NB: Array ops are handled specially since we can do better than the
     // dataflow visitor default implementation.
     XLS_RET_CHECK(node->OpIn({Op::kSel, Op::kPrioritySel, Op::kOneHotSel}));
-    XLS_RET_CHECK(!element_type->IsToken());
-    if (element_type->IsTuple()) {
-      // Special case that empty-tuple is a leaf.
-      XLS_RET_CHECK_EQ(element_type->AsTupleOrDie()->size(), 0) << element_type;
-      XLS_RET_CHECK_GT(data_sources.size(), 0);
-      return *(data_sources[0]);
-    }
+    XLS_RET_CHECK(element_type->IsBits()) << element_type;
     XLS_RET_CHECK_EQ(control_sources.size(), 1);
     XLS_ASSIGN_OR_RETURN(auto sel, GenericSelect::From(node));
     // TODO(allight): We could try to use the computed data-sources as our
@@ -428,12 +423,14 @@ class DecomposeDataflowVisitor final : public DataflowVisitor<Node*> {
                            FromTreeOfNodes(node->function_base(), tree,
                                            arg->GetNameView(), arg->loc()));
     }
-    if (IsSingleLeaf(node) && new_args == node->operands()) {
-      return SetValue(node, LeafTypeTree<Node*>(node->GetType(), {node}));
+    if (new_args != node->operands()) {
+      changed_ = true;
+      for (const auto& [idx, arg] : iter::enumerate(new_args)) {
+        XLS_RETURN_IF_ERROR(node->ReplaceOperandNumber(idx, arg));
+      }
     }
-    changed_ = true;
-    for (const auto& [idx, arg] : iter::enumerate(new_args)) {
-      XLS_RETURN_IF_ERROR(node->ReplaceOperandNumber(idx, arg));
+    if (!IsLeafType(node->GetType()) && node->GetType()->leaf_count() > 0) {
+      changed_ = true;
     }
     XLS_ASSIGN_OR_RETURN(LeafTypeTree<Node*> tree, ToTreeOfNodes(node));
     return SetValue(node, std::move(tree));

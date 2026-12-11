@@ -35,6 +35,7 @@
 #include "xls/ir/nodes.h"
 #include "xls/ir/package.h"
 #include "xls/ir/proc.h"
+#include "xls/ir/type.h"
 #include "xls/ir/value.h"
 #include "xls/passes/dce_pass.h"
 #include "xls/passes/optimization_pass.h"
@@ -343,6 +344,100 @@ TEST_F(DecomposeDataflowPassTest, Ne) {
   EXPECT_THAT(f->return_value(),
               m::Or(m::Ne(m::ArrayIndex(), m::ArrayIndex()),
                     m::Ne(m::ArrayIndex(), m::ArrayIndex())));
+}
+
+TEST_F(DecomposeDataflowPassTest, EqEmptyTuple) {
+  auto p = CreatePackage();
+  FunctionBuilder fb("f", p.get());
+  BValue x = fb.Param("x", p->GetTupleType({}));
+  BValue y = fb.Param("y", p->GetTupleType({}));
+  fb.Eq(x, y);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  ScopedVerifyEquivalence sve(f);
+  EXPECT_THAT(Run(p.get()), IsOkAndHolds(true));
+
+  EXPECT_THAT(f->return_value(), m::Literal(UBits(1, 1)));
+}
+
+TEST_F(DecomposeDataflowPassTest, NeEmptyTuple) {
+  auto p = CreatePackage();
+  FunctionBuilder fb("f", p.get());
+  BValue x = fb.Param("x", p->GetTupleType({}));
+  BValue y = fb.Param("y", p->GetTupleType({}));
+  fb.Ne(x, y);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  ScopedVerifyEquivalence sve(f);
+  EXPECT_THAT(Run(p.get()), IsOkAndHolds(true));
+
+  EXPECT_THAT(f->return_value(), m::Literal(UBits(0, 1)));
+}
+
+TEST_F(DecomposeDataflowPassTest, GateEmptyTuple) {
+  auto p = CreatePackage();
+  FunctionBuilder fb("f", p.get());
+  BValue cond = fb.Param("cond", p->GetBitsType(1));
+  BValue x = fb.Param("x", p->GetTupleType({}));
+  fb.Gate(cond, x);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  ScopedVerifyEquivalence sve(f);
+  EXPECT_THAT(Run(p.get()), IsOkAndHolds(true));
+
+  EXPECT_THAT(f->return_value(), m::Tuple());
+}
+
+TEST_F(DecomposeDataflowPassTest, EqNestedEmptyTuple) {
+  auto p = CreatePackage();
+  FunctionBuilder fb("f", p.get());
+  Type* nested_type = p->GetTupleType({p->GetTupleType({}), p->GetBitsType(4)});
+  BValue x = fb.Param("x", nested_type);
+  BValue y = fb.Param("y", nested_type);
+  fb.Eq(x, y);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  ScopedVerifyEquivalence sve(f);
+  EXPECT_THAT(Run(p.get()), IsOkAndHolds(true));
+
+  EXPECT_THAT(f->return_value(), m::Eq(m::TupleIndex(m::Param("x"), 1),
+                                       m::TupleIndex(m::Param("y"), 1)));
+}
+
+TEST_F(DecomposeDataflowPassTest, NeNestedEmptyTuple) {
+  auto p = CreatePackage();
+  FunctionBuilder fb("f", p.get());
+  Type* nested_type = p->GetTupleType({p->GetTupleType({}), p->GetBitsType(4)});
+  BValue x = fb.Param("x", nested_type);
+  BValue y = fb.Param("y", nested_type);
+  fb.Ne(x, y);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  ScopedVerifyEquivalence sve(f);
+  EXPECT_THAT(Run(p.get()), IsOkAndHolds(true));
+
+  EXPECT_THAT(f->return_value(), m::Ne(m::TupleIndex(m::Param("x"), 1),
+                                       m::TupleIndex(m::Param("y"), 1)));
+}
+
+TEST_F(DecomposeDataflowPassTest, GateNestedEmptyTuple) {
+  auto p = CreatePackage();
+  FunctionBuilder fb("f", p.get());
+  Type* nested_type = p->GetTupleType({p->GetTupleType({}), p->GetBitsType(4)});
+  BValue cond = fb.Param("cond", p->GetBitsType(1));
+  BValue x = fb.Param("x", nested_type);
+  fb.Gate(cond, x);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  ScopedVerifyEquivalence sve(f);
+  EXPECT_THAT(Run(p.get()), IsOkAndHolds(true));
+
+  EXPECT_THAT(f->return_value(),
+              m::Tuple(m::Tuple(), m::Gate(m::Param("cond"),
+                                           m::TupleIndex(m::Param("x"), 1))));
+}
+
+TEST_F(DecomposeDataflowPassTest, CoverEmptyTupleResult) {
+  auto p = CreatePackage();
+  FunctionBuilder fb("f", p.get());
+  BValue cond = fb.Param("cond", p->GetBitsType(1));
+  fb.Cover(cond, "cov");
+  XLS_ASSERT_OK(fb.BuildWithReturnValue(cond).status());
+  EXPECT_THAT(Run(p.get()), IsOkAndHolds(false));
 }
 
 TEST_F(DecomposeDataflowPassTest, ArrayIndexNarrowSelectorRegression) {
