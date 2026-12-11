@@ -435,6 +435,115 @@ TEST_F(VisibilityAnalysisTest, VisibilityThroughSelect) {
       bdd.one());
 }
 
+TEST_F(VisibilityAnalysisTest,
+       VisibilityThroughSelectWithEmptyCases64BitSelector) {
+  std::unique_ptr<Package> p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(4));
+  BValue selector = fb.Param("selector", p->GetBitsType(64));
+  BValue add = fb.Add(x, fb.Literal(UBits(1, 4)));
+  BValue select = fb.Select(selector, absl::Span<const BValue>{}, add);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(select));
+
+  XLS_ASSERT_OK_AND_ASSIGN(VisibilityAnalyses analyses,
+                           CreateVisibilityAnalyses(f));
+  BinaryDecisionDiagram& bdd = analyses.bdd_engine->bdd();
+  EXPECT_EQ(analyses.operand_visibility->OperandVisibilityThroughNode(
+                add.node(), select.node()),
+            bdd.one());
+  EXPECT_EQ(analyses.visibility->GetInfo(add.node())->visibility, bdd.one());
+  EXPECT_EQ(analyses.operand_visibility->OperandVisibilityThroughNode(
+                selector.node(), select.node()),
+            bdd.one());
+}
+
+TEST_F(VisibilityAnalysisTest,
+       VisibilityThroughSelectWithEmptyCases65BitSelector) {
+  std::unique_ptr<Package> p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(4));
+  BValue selector = fb.Param("selector", p->GetBitsType(65));
+  BValue add = fb.Add(x, fb.Literal(UBits(1, 4)));
+  BValue select = fb.Select(selector, absl::Span<const BValue>{}, add);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(select));
+
+  XLS_ASSERT_OK_AND_ASSIGN(VisibilityAnalyses analyses,
+                           CreateVisibilityAnalyses(f));
+  BinaryDecisionDiagram& bdd = analyses.bdd_engine->bdd();
+  EXPECT_EQ(analyses.operand_visibility->OperandVisibilityThroughNode(
+                add.node(), select.node()),
+            bdd.one());
+  EXPECT_EQ(analyses.visibility->GetInfo(add.node())->visibility, bdd.one());
+  EXPECT_EQ(analyses.operand_visibility->OperandVisibilityThroughNode(
+                selector.node(), select.node()),
+            bdd.one());
+}
+
+TEST_F(VisibilityAnalysisTest,
+       VisibilityThroughSelectWithEmptyCasesZeroBitSelector) {
+  std::unique_ptr<Package> p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(4));
+  BValue selector = fb.Param("selector", p->GetBitsType(0));
+  BValue add = fb.Add(x, fb.Literal(UBits(1, 4)));
+  BValue select = fb.Select(selector, absl::Span<const BValue>{}, add);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(select));
+
+  XLS_ASSERT_OK_AND_ASSIGN(VisibilityAnalyses analyses,
+                           CreateVisibilityAnalyses(f));
+  BinaryDecisionDiagram& bdd = analyses.bdd_engine->bdd();
+  EXPECT_EQ(analyses.operand_visibility->OperandVisibilityThroughNode(
+                add.node(), select.node()),
+            bdd.one());
+  EXPECT_EQ(analyses.visibility->GetInfo(add.node())->visibility, bdd.one());
+  EXPECT_EQ(analyses.operand_visibility->OperandVisibilityThroughNode(
+                selector.node(), select.node()),
+            bdd.one());
+}
+
+TEST_F(VisibilityAnalysisTest,
+       VisibilityThroughSelectWithEmptyCasesTwoBitSelector) {
+  std::unique_ptr<Package> p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(4));
+  BValue selector = fb.Param("selector", p->GetBitsType(2));
+  BValue add = fb.Add(x, fb.Literal(UBits(1, 4)));
+  BValue select = fb.Select(selector, absl::Span<const BValue>{}, add);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(select));
+
+  XLS_ASSERT_OK_AND_ASSIGN(VisibilityAnalyses analyses,
+                           CreateVisibilityAnalyses(f));
+  BinaryDecisionDiagram& bdd = analyses.bdd_engine->bdd();
+  EXPECT_EQ(analyses.operand_visibility->OperandVisibilityThroughNode(
+                add.node(), select.node()),
+            bdd.one());
+  EXPECT_EQ(analyses.visibility->GetInfo(add.node())->visibility, bdd.one());
+  EXPECT_EQ(analyses.operand_visibility->OperandVisibilityThroughNode(
+                selector.node(), select.node()),
+            bdd.one());
+}
+
+TEST_F(VisibilityAnalysisTest, VisibilityThroughPrioritySelectWithEmptyCases) {
+  std::unique_ptr<Package> p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(4));
+  BValue selector = fb.Param("selector", p->GetBitsType(0));
+  BValue add = fb.Add(x, fb.Literal(UBits(1, 4)));
+  BValue select = fb.PrioritySelect(selector, /*cases=*/{}, add);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(select));
+
+  XLS_ASSERT_OK_AND_ASSIGN(VisibilityAnalyses analyses,
+                           CreateVisibilityAnalyses(f));
+  BinaryDecisionDiagram& bdd = analyses.bdd_engine->bdd();
+  EXPECT_EQ(analyses.operand_visibility->OperandVisibilityThroughNode(
+                add.node(), select.node()),
+            bdd.one());
+  EXPECT_EQ(analyses.visibility->GetInfo(add.node())->visibility, bdd.one());
+  EXPECT_EQ(analyses.operand_visibility->OperandVisibilityThroughNode(
+                selector.node(), select.node()),
+            bdd.one());
+}
+
 TEST_F(VisibilityAnalysisTest, VisibilityThroughAnd) {
   auto p = CreatePackage();
   FunctionBuilder fb(TestName(), p.get());
