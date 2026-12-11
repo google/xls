@@ -1178,11 +1178,21 @@ class PopulateInferenceTableVisitor : public PopulateTableVisitor,
   absl::Status HandleAttr(const Attr* node) override {
     VLOG(5) << "HandleAttr " << node->ToString();
 
-    // Establish a context for the unification of the struct type.
-    XLS_ASSIGN_OR_RETURN(const NameRef* struct_type_variable,
-                         DefineTypeVariable(node->lhs(), "struct_type"));
-    XLS_RETURN_IF_ERROR(
-        table_.SetTypeVariable(node->lhs(), struct_type_variable));
+    // Establish a context for the unification of the struct type. If the
+    // enclosing `HandleInvocation` already assigned a type variable for
+    // `node->lhs()` (for a method call receiver), reuse it instead of
+    // overwriting it with a fresh unrelated variable.
+    const NameRef* struct_type_variable = nullptr;
+    if (std::optional<const NameRef*> existing =
+            table_.GetTypeVariable(node->lhs());
+        existing.has_value()) {
+      struct_type_variable = *existing;
+    } else {
+      XLS_ASSIGN_OR_RETURN(struct_type_variable,
+                           DefineTypeVariable(node->lhs(), "struct_type"));
+      XLS_RETURN_IF_ERROR(
+          table_.SetTypeVariable(node->lhs(), struct_type_variable));
+    }
 
     // The type of the node itself is basically
     // decltype(struct_type_variable.member).
@@ -1788,12 +1798,12 @@ class PopulateInferenceTableVisitor : public PopulateTableVisitor,
     if (attr != nullptr) {
       // An invocation like foo.bar(args), which is targeting an instance
       // function of a struct, needs the actual object type added to the
-      // signature in place of the formal `Self`.
+      // signature in place of the formal `Self`. `attr->lhs()` is traversed
+      // once below when `node->callee()->Accept(this)` visits `attr`.
       XLS_ASSIGN_OR_RETURN(const NameRef* obj_type_variable,
                            DefineTypeVariable(attr->lhs(), "target_obj"));
       XLS_RETURN_IF_ERROR(
           table_.SetTypeVariable(attr->lhs(), obj_type_variable));
-      XLS_RETURN_IF_ERROR(attr->lhs()->Accept(this));
       arg_types.push_back(
           module_.Make<TypeVariableTypeAnnotation>(obj_type_variable));
       self_arg_offset = 1;
