@@ -20,8 +20,8 @@
 
 #include "absl/base/casts.h"
 #include "absl/base/no_destructor.h"
+#include "absl/container/btree_set.h"
 #include "absl/container/flat_hash_map.h"
-#include "absl/container/flat_hash_set.h"
 #include "xls/dslx/frontend/ast.h"
 
 namespace xls::dslx {
@@ -150,9 +150,10 @@ const absl::flat_hash_map<std::string, BuiltinsData>& GetParametricBuiltins() {
   return *map;
 }
 
-const absl::flat_hash_set<std::string>& GetIoObjectBuiltins() {
-  static const absl::NoDestructor<absl::flat_hash_set<std::string>> set(
-      {"Source", "Sink", "IOResult", "ChannelConfig"});
+const absl::btree_set<std::string>& GetIoObjectBuiltins() {
+  static const absl::NoDestructor<absl::btree_set<std::string>> set(
+      {"Source", "Sink", "IOResult", "ChannelConfig", "ChannelStrictness",
+       "FlowControl"});
   return *set;
 }
 

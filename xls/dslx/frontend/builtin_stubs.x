@@ -157,10 +157,22 @@ enum FlowControl : u2 {
 
 // Configuration options for channels, read with `config()` and set with `set_config()` on a
 // `Source` or `Sink`.
+// LINT.IfChange(channel_config_fields)
 struct ChannelConfig {
   fifo_depth: u32,
+  bypass: bool,
+  register_push_outputs: bool,
+  register_pop_outputs: bool,
   strictness: ChannelStrictness,
   flow_control: FlowControl,
+}
+// LINT.ThenChange(
+//   ../bytecode/bytecode_emitter.cc:channel_config_fields,
+//   ../ir_convert/function_converter.cc:channel_config_fields,
+// )
+
+impl ChannelConfig {
+  fn new(depth: u32) -> ChannelConfig;
 }
 
 // Encapsulates the token and the result, if any, of a Source or Sink I/O operation (e.g. send or

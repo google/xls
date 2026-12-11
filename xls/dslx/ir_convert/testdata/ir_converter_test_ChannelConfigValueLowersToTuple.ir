@@ -1,0 +1,13 @@
+package test_module
+
+file_number 0 "test_module.x"
+
+top fn __test_module__f() -> (bits[32], bits[1], bits[1], bits[1], bits[3], bits[2]) {
+  literal.1: bits[32] = literal(value=4, id=1)
+  literal.2: bits[1] = literal(value=1, id=2)
+  literal.3: bits[1] = literal(value=1, id=3)
+  literal.4: bits[1] = literal(value=0, id=4)
+  literal.5: bits[3] = literal(value=2, id=5)
+  literal.6: bits[2] = literal(value=1, id=6)
+  ret tuple.7: (bits[32], bits[1], bits[1], bits[1], bits[3], bits[2]) = tuple(literal.1, literal.2, literal.3, literal.4, literal.5, literal.6, id=7)
+}

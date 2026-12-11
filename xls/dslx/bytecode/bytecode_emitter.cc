@@ -63,6 +63,7 @@
 #include "xls/dslx/type_system_v2/import_utils.h"
 #include "xls/dslx/value_format_descriptor.h"
 #include "xls/ir/bits.h"
+#include "xls/ir/channel.h"
 #include "xls/ir/format_preference.h"
 #include "xls/ir/format_strings.h"
 
@@ -228,6 +229,11 @@ BytecodeEmitter::EmitInternal(
     emitter.namedef_to_slot_[name_def] = emitter.next_slotno_++;
   }
   XLS_RETURN_IF_ERROR(emitter.Init(f));
+  if (IsChannelConfigNew(&f)) {
+    return absl::UnimplementedError(
+        "Passing `ChannelConfig::new` directly as a function value is not "
+        "supported; wrap it in a lambda or helper function.");
+  }
   XLS_RETURN_IF_ERROR(f.body()->AcceptExpr(&emitter));
 
   LogEmittedFunction(f, type_info, emitter.bytecode_);
@@ -823,6 +829,55 @@ absl::Status BytecodeEmitter::HandleBuiltinBindOrForward(
   return absl::OkStatus();
 }
 
+absl::Status BytecodeEmitter::HandleBuiltinChannelConfigNew(
+    const Invocation* node, const Function* callee) {
+  VLOG(5) << "BytecodeEmitter::HandleInvocation - ChannelConfig::new @ "
+          << node->span().ToString(file_table());
+  XLS_RET_CHECK_EQ(node->args().size(), 1);
+
+  const Module& builtin_stubs = *callee->owner();
+  XLS_ASSIGN_OR_RETURN(
+      const EnumDef* strictness_enum,
+      builtin_stubs.GetMemberOrError<EnumDef>("ChannelStrictness"));
+  XLS_ASSIGN_OR_RETURN(const EnumDef* flow_control_enum,
+                       builtin_stubs.GetMemberOrError<EnumDef>("FlowControl"));
+
+  const Span& span = node->span();
+  size_t depth_slot = next_slotno_++;
+  XLS_RETURN_IF_ERROR(node->args()[0]->AcceptExpr(this));
+  Add(Bytecode(span, Bytecode::Op::kStore, Bytecode::SlotIndex(depth_slot)));
+
+  // LINT.IfChange(channel_config_fields)
+  // Field order must match `struct ChannelConfig` in `builtin_stubs.x`.
+  // 0: fifo_depth = depth
+  Add(Bytecode(span, Bytecode::Op::kLoad, Bytecode::SlotIndex(depth_slot)));
+  // 1: bypass = true
+  Add(Bytecode::MakeLiteral(span, InterpValue::MakeBool(true)));
+  // 2: register_push_outputs = (depth != u32:0)
+  Add(Bytecode(span, Bytecode::Op::kLoad, Bytecode::SlotIndex(depth_slot)));
+  Add(Bytecode::MakeLiteral(span, InterpValue::MakeU32(0)));
+  Add(Bytecode(span, Bytecode::Op::kNe));
+  // 3: register_pop_outputs = false
+  Add(Bytecode::MakeLiteral(span, InterpValue::MakeBool(false)));
+  // 4: strictness = ChannelStrictness::PROVEN_MUTUALLY_EXCLUSIVE
+  Add(Bytecode::MakeLiteral(
+      span, InterpValue::MakeEnum(
+                UBits(static_cast<uint64_t>(kDefaultChannelStrictness), 3),
+                /*is_signed=*/false, strictness_enum)));
+  // 5: flow_control = FlowControl::READY_VALID
+  Add(Bytecode::MakeLiteral(
+      span, InterpValue::MakeEnum(
+                UBits(static_cast<uint64_t>(kDefaultChannelFlowControl), 2),
+                /*is_signed=*/false, flow_control_enum)));
+
+  Add(Bytecode(span, Bytecode::Op::kCreateTuple, Bytecode::NumElements(6)));
+  // LINT.ThenChange(
+  //   ../frontend/builtin_stubs.x:channel_config_fields,
+  //   ../ir_convert/function_converter.cc:channel_config_fields,
+  // )
+  return absl::OkStatus();
+}
+
 absl::Status BytecodeEmitter::HandleBuiltinArraySize(const Invocation* node) {
   XLS_ASSIGN_OR_RETURN(InterpValue default_or_override_interp_value,
                        type_info_->GetConstExpr(node));
@@ -1314,6 +1369,12 @@ absl::Status BytecodeEmitter::HandleInvocation(const Invocation* node) {
       if (callee->identifier() == "bind" || callee->identifier() == "forward") {
         return HandleBuiltinBindOrForward(node);
       }
+    }
+  } else if (node->callee()->kind() == AstNodeKind::kColonRef ||
+             node->callee()->kind() == AstNodeKind::kFunctionRef) {
+    XLS_ASSIGN_OR_RETURN(const Function* callee, type_info_->GetCallee(node));
+    if (IsChannelConfigNew(callee)) {
+      return HandleBuiltinChannelConfigNew(node, callee);
     }
   }
 

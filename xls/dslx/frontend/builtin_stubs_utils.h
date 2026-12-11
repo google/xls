@@ -43,6 +43,9 @@ absl::StatusOr<std::unique_ptr<Module>> LoadBuiltinStubs(FileTable& file_table);
 // Returns true if the given function is a builtin.
 bool IsBuiltin(const Function* node);
 
+// Returns true if `node` is the builtin `ChannelConfig::new` constructor stub.
+bool IsChannelConfigNew(const Function* node);
+
 // Returns whether `def` is the builtin `Source` or `Sink` definition.
 bool IsBuiltinIoObjectDef(const StructDefBase* def);
 

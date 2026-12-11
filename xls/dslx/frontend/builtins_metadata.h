@@ -18,8 +18,8 @@
 #include <string>
 #include <string_view>
 
+#include "absl/container/btree_set.h"
 #include "absl/container/flat_hash_map.h"
-#include "absl/container/flat_hash_set.h"
 #include "xls/dslx/frontend/ast.h"
 
 namespace xls::dslx {
@@ -52,8 +52,8 @@ struct BuiltinsData {
 // dedicated type of AST node rather than an `Invocation` node.
 const absl::flat_hash_map<std::string, BuiltinsData>& GetParametricBuiltins();
 
-// Set of builtin struct names (e.g. `Source`, `Sink`).
-const absl::flat_hash_set<std::string>& GetIoObjectBuiltins();
+// Set of builtin io object type names (e.g. `Source`, `Sink`, `ChannelConfig`).
+const absl::btree_set<std::string>& GetIoObjectBuiltins();
 
 // Returns whether the identifier is a builtin parametric function (i.e. a key
 // in the `GetParametricBuiltins` map)

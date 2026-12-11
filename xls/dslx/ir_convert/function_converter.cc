@@ -55,6 +55,7 @@
 #include "xls/dslx/frontend/ast_node.h"
 #include "xls/dslx/frontend/ast_node_visitor_with_default.h"
 #include "xls/dslx/frontend/ast_utils.h"
+#include "xls/dslx/frontend/builtin_stubs_utils.h"
 #include "xls/dslx/frontend/module.h"
 #include "xls/dslx/frontend/pos.h"
 #include "xls/dslx/frontend/proc_id.h"
@@ -1338,6 +1339,34 @@ absl::Status FunctionConverter::HandleBuiltinConfiguredValueOr(
   return absl::OkStatus();
 }
 
+absl::Status FunctionConverter::HandleBuiltinChannelConfigNew(
+    const Invocation* node) {
+  XLS_RET_CHECK_EQ(node->args().size(), 1);
+  XLS_RETURN_IF_ERROR(Visit(node->args()[0]));
+  XLS_ASSIGN_OR_RETURN(BValue depth, Use(node->args()[0]));
+  Def(node, [&](const SourceInfo& loc) {
+    // LINT.IfChange(channel_config_fields)
+    // Field order must match `struct ChannelConfig` in `builtin_stubs.x`.
+    BValue bypass = function_builder_->Literal(UBits(1, 1), loc);
+    BValue zero = function_builder_->Literal(UBits(0, 32), loc);
+    BValue register_push_outputs = function_builder_->Ne(depth, zero, loc);
+    BValue register_pop_outputs = function_builder_->Literal(UBits(0, 1), loc);
+    BValue strictness = function_builder_->Literal(
+        UBits(static_cast<uint64_t>(kDefaultChannelStrictness), 3), loc);
+    BValue flow_control = function_builder_->Literal(
+        UBits(static_cast<uint64_t>(kDefaultChannelFlowControl), 2), loc);
+    return function_builder_->Tuple(
+        {depth, bypass, register_push_outputs, register_pop_outputs, strictness,
+         flow_control},
+        loc);
+    // LINT.ThenChange(
+    //   ../frontend/builtin_stubs.x:channel_config_fields,
+    //   ../bytecode/bytecode_emitter.cc:channel_config_fields,
+    // )
+  });
+  return absl::OkStatus();
+}
+
 absl::Status FunctionConverter::HandleBuiltinWideningCast(
     const Invocation* node) {
   XLS_RET_CHECK_EQ(node->args().size(), 1);
@@ -2267,6 +2296,12 @@ absl::StatusOr<BValue> FunctionConverter::HandleMap(const Invocation* node) {
         absl::StrCat("Unhandled function mapping: ", fn_node->ToString()));
   }
 
+  if (IsChannelConfigNew(mapped_fn)) {
+    return absl::UnimplementedError(
+        "Passing `ChannelConfig::new` directly as a function value is not "
+        "supported; wrap it in a lambda or helper function.");
+  }
+
   std::vector<std::string> free = mapped_fn->GetFreeParametricKeys();
   absl::btree_set<std::string> free_set(free.begin(), free.end());
   CallingConvention convention = GetCallingConvention(mapped_fn);
@@ -2965,6 +3000,14 @@ absl::Status FunctionConverter::HandleBuiltinWrite(const Invocation* node) {
 
 absl::Status FunctionConverter::HandleInvocation(const Invocation* node) {
   VLOG(5) << "FunctionConverter::HandleInvocation: " << node->ToString();
+  if (node->callee()->kind() == AstNodeKind::kColonRef ||
+      node->callee()->kind() == AstNodeKind::kFunctionRef) {
+    absl::optional_ref<const InvocationData> inv_data =
+        current_type_info_->GetInvocationData(node);
+    if (inv_data.has_value() && IsChannelConfigNew(inv_data->callee())) {
+      return HandleBuiltinChannelConfigNew(node);
+    }
+  }
   XLS_ASSIGN_OR_RETURN(std::string called_name, GetCalleeIdentifier(node));
   auto accept_args = [&]() -> absl::StatusOr<std::vector<BValue>> {
     std::vector<BValue> values;

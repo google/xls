@@ -525,6 +525,7 @@ class FunctionConverter {
   absl::Status HandleBuiltinArraySlice(const Invocation* node);
   absl::Status HandleBuiltinBitCount(const Invocation* node);
   absl::Status HandleBuiltinBitSliceUpdate(const Invocation* node);
+  absl::Status HandleBuiltinChannelConfigNew(const Invocation* node);
   absl::Status HandleBuiltinCheckedCast(const Invocation* node);
   absl::Status HandleBuiltinClz(const Invocation* node);
   absl::Status HandleBuiltinConfiguredValueOr(const Invocation* node);

@@ -9708,5 +9708,44 @@ fn f() -> u31[2] {
                            ConvertModuleForTest(kProgram));
   ExpectIr(converted);
 }
+
+TEST_F(IrConverterTest, ChannelConfigValueLowersToTuple) {
+  constexpr std::string_view kProgram = R"(#![feature(io_objects)]
+fn f() -> ChannelConfig {
+  ChannelConfig {
+    fifo_depth: u32:4,
+    bypass: true,
+    register_push_outputs: true,
+    register_pop_outputs: false,
+    strictness: ChannelStrictness::TOTAL_ORDER,
+    flow_control: FlowControl::READY_VALID,
+  }
+}
+)";
+  XLS_ASSERT_OK_AND_ASSIGN(std::string converted,
+                           ConvertOneFunctionForTest(kProgram, "f"));
+  ExpectIr(converted);
+}
+
+TEST_F(IrConverterTest, ChannelConfigNewLowersToTuple) {
+  constexpr std::string_view kProgram = R"(#![feature(io_objects)]
+const C = ChannelConfig::new(4);
+fn f_const_zero() -> ChannelConfig {
+  ChannelConfig::new(u32:0)
+}
+fn f_const_ref() -> ChannelConfig {
+  C
+}
+fn f_runtime(depth: u32) -> ChannelConfig {
+  ChannelConfig::new(depth)
+}
+fn f_splat(depth: u32) -> ChannelConfig {
+  ChannelConfig { bypass: false, ..ChannelConfig::new(depth) }
+}
+)";
+  XLS_ASSERT_OK_AND_ASSIGN(std::string converted,
+                           ConvertModuleForTest(kProgram));
+  ExpectIr(converted);
+}
 }  // namespace
 }  // namespace xls::dslx

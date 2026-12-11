@@ -3204,5 +3204,38 @@ fn main() -> u32[4294967295] {
   EXPECT_EQ(val, 123456789);
 }
 
+TEST_F(BytecodeInterpreterTest, ChannelConfigNew) {
+  constexpr std::string_view kProgram = R"(
+#![feature(io_objects)]
+
+fn make_config(depth: u32) -> ChannelConfig {
+  ChannelConfig::new(depth)
+}
+
+fn main() -> bool {
+  let c0 = make_config(u32:0);
+  let expected_c0 = ChannelConfig {
+    fifo_depth: u32:0,
+    bypass: true,
+    register_push_outputs: false,
+    register_pop_outputs: false,
+    strictness: ChannelStrictness::PROVEN_MUTUALLY_EXCLUSIVE,
+    flow_control: FlowControl::READY_VALID,
+  };
+  let c4 = make_config(u32:4);
+  let expected_c4 = ChannelConfig {
+    fifo_depth: u32:4,
+    register_push_outputs: true,
+    ..expected_c0
+  };
+  let updated = ChannelConfig { bypass: false, ..ChannelConfig::new(u32:4) };
+  let expected_updated = ChannelConfig { bypass: false, ..expected_c4 };
+  c0 == expected_c0 && c4 == expected_c4 && updated == expected_updated
+}
+)";
+  XLS_ASSERT_OK_AND_ASSIGN(InterpValue value, Interpret(kProgram, "main"));
+  EXPECT_EQ(value, InterpValue::MakeBool(true));
+}
+
 }  // namespace
 }  // namespace xls::dslx

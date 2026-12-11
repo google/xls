@@ -401,6 +401,7 @@ class InferenceTableConverterImpl : public InferenceTableConverter,
         callee_ti->GetRequiresImplicitToken(*callee_fn);
     bool callee_requires_implicit_token =
         (IsBuiltin(callee_fn) && !callee_fn->IsMethod() &&
+         !callee_fn->impl().has_value() &&
          GetBuiltinFnRequiresImplicitToken(callee)) ||
         (callee_noted_requires_token.has_value() &&
          *callee_noted_requires_token);

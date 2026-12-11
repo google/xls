@@ -593,6 +593,66 @@ struct Foo {
   EXPECT_TRUE((*sink->impl())->GetFunction("send").has_value());
 }
 
+TEST_F(ParserTest, IOObjectsNoFeatureFlagChannelStrictnessUsed) {
+  constexpr std::string_view kProgram = R"(
+const S = ChannelStrictness::TOTAL_ORDER;
+)";
+  EXPECT_THAT(ParseWithBuiltinStubs(kProgram),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("`ChannelStrictness` requires "
+                                 "#![feature(io_objects)]")));
+}
+
+TEST_F(ParserTest, IOObjectsNoFeatureFlagFlowControlType) {
+  constexpr std::string_view kProgram = R"(
+fn f(x: FlowControl) {}
+)";
+  EXPECT_THAT(ParseWithBuiltinStubs(kProgram),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("`FlowControl` requires "
+                                 "#![feature(io_objects)]")));
+}
+
+TEST_F(ParserTest, IOObjectsNoFeatureFlagChannelConfigNew) {
+  constexpr std::string_view kProgram = R"(
+const C = ChannelConfig::new(u32:4);
+)";
+  EXPECT_THAT(ParseWithBuiltinStubs(kProgram),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("`ChannelConfig` requires "
+                                 "#![feature(io_objects)]")));
+}
+
+TEST_F(ParserTest, IOObjectsNoFeatureFlagUserDefinedSameNames) {
+  constexpr std::string_view kProgram = R"(
+const ChannelStrictness = u32:2;
+
+enum FlowControl : u2 {
+  A = 0,
+  B = 1,
+}
+
+struct ChannelConfig {
+  x: FlowControl,
+}
+
+impl ChannelConfig {
+  fn new() -> ChannelConfig {
+    ChannelConfig { x: FlowControl::A }
+  }
+}
+
+fn f(x: FlowControl, y: u32) -> (ChannelConfig, u32) {
+  let _ = x;
+  let z = match y {
+    Source => Source + ChannelStrictness,
+  };
+  (ChannelConfig::new(), z)
+}
+)";
+  XLS_EXPECT_OK(ParseWithBuiltinStubs(kProgram));
+}
+
 TEST_F(ParserTest, EmptyTrait) {
   RoundTrip(R"(pub trait Foo {
 })",

@@ -167,6 +167,8 @@ class BytecodeEmitter : public ExprVisitor {
   absl::Status HandleBuiltinArraySize(const Invocation* node);
   absl::Status HandleBuiltinBindOrForward(const Invocation* node);
   absl::Status HandleBuiltinBitCount(const Invocation* node);
+  absl::Status HandleBuiltinChannelConfigNew(const Invocation* node,
+                                             const Function* callee);
   absl::Status HandleBuiltinCheckedCast(const Invocation* node);
   absl::Status HandleBuiltinConfiguredValueOr(const Invocation* node);
   absl::Status HandleBuiltinDecode(const Invocation* node);

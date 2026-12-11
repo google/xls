@@ -326,6 +326,11 @@ class Parser : public TokenParser {
   absl::StatusOr<NameRef*> ParseNameRef(Bindings& bindings,
                                         const Token* tok = nullptr);
 
+  // Resolves `tok` in `bindings`, returning a feature-gate error if it names an
+  // io_objects builtin and `#![feature(io_objects)]` is not enabled.
+  absl::StatusOr<BoundNode> ResolveNodeWithIoObjectsCheck(
+      const Bindings& bindings, const Token& tok);
+
   // Precondition: token cursor should be over a double colon '::' token.
   absl::StatusOr<ColonRef*> ParseColonRef(Bindings& bindings,
                                           ColonRef::Subject subject,

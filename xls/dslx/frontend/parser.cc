@@ -490,13 +490,7 @@ absl::StatusOr<std::unique_ptr<Module>> Parser::ParseModule(
     std::string name(it.first);
     bindings->Add(name, module_->GetOrCreateBuiltinNameDef(name));
   }
-  if (builtin_stubs != nullptr) {
-    for (const std::string& name : GetIoObjectBuiltins()) {
-      XLS_ASSIGN_OR_RETURN(StructDef * struct_def,
-                           builtin_stubs->GetMemberOrError<StructDef>(name));
-      bindings->Add(name, struct_def);
-    }
-  }
+  bool io_objects_bound = false;
 
 #define ADD_SIZED_TYPE_KEYWORD(__enum, __caps, __str) \
   bindings->Add(__str, module_->GetOrCreateBuiltinNameDef(__str));
@@ -545,6 +539,28 @@ absl::StatusOr<std::unique_ptr<Module>> Parser::ParseModule(
       XLS_ASSIGN_OR_RETURN(bool dropped_bang, TryDropToken(TokenKind::kBang));
       if (dropped_bang) {
         XLS_RETURN_IF_ERROR(ParseModuleAttribute());
+        if (!io_objects_bound && builtin_stubs != nullptr &&
+            module_->attributes().contains(ModuleAttribute::kIoObjects)) {
+          for (const std::string& name : GetIoObjectBuiltins()) {
+            if (bindings->HasName(name)) {
+              return ParseErrorStatus(
+                  hash->span(),
+                  absl::StrFormat("`#![feature(io_objects)]` conflicts with "
+                                  "existing definition of `%s`",
+                                  name));
+            }
+            if (std::optional<EnumDef*> enum_def =
+                    builtin_stubs->GetMember<EnumDef>(name)) {
+              bindings->Add(name, *enum_def);
+              continue;
+            }
+            XLS_ASSIGN_OR_RETURN(
+                StructDef * struct_def,
+                builtin_stubs->GetMemberOrError<StructDef>(name));
+            bindings->Add(name, struct_def);
+          }
+          io_objects_bound = true;
+        }
         continue;
       }
 
@@ -1597,9 +1613,8 @@ absl::StatusOr<TypeRefOrAnnotation> Parser::ParseTypeRef(Bindings& bindings,
   if (peek_is_double_colon) {
     return ParseModTypeRef(bindings, tok);
   }
-  XLS_ASSIGN_OR_RETURN(
-      BoundNode type_def,
-      bindings.ResolveNodeOrError(*tok.GetValue(), tok.span(), file_table()));
+  XLS_ASSIGN_OR_RETURN(BoundNode type_def,
+                       ResolveNodeWithIoObjectsCheck(bindings, tok));
   if (std::holds_alternative<NameDef*>(type_def)) {
     NameDef* name_def = std::get<NameDef*>(type_def);
     if (dynamic_cast<GenericTypeAnnotation*>(name_def->definer())) {
@@ -1619,14 +1634,6 @@ absl::StatusOr<TypeRefOrAnnotation> Parser::ParseTypeRef(Bindings& bindings,
             "Expected a type, but identifier '%s' doesn't resolve to "
             "a type, it resolved to a %s",
             *tok.GetValue(), BoundNodeGetTypeString(type_def)));
-  }
-
-  if (!parse_fn_stubs_ &&
-      !module_->attributes().contains(ModuleAttribute::kIoObjects) &&
-      GetIoObjectBuiltins().contains(*tok.GetValue())) {
-    return ParseErrorStatus(
-        tok.span(), absl::StrFormat("`%s` requires #![feature(io_objects)]",
-                                    *tok.GetValue()));
   }
 
   XLS_ASSIGN_OR_RETURN(TypeDefinition type_definition,
@@ -1815,11 +1822,26 @@ absl::StatusOr<NameRef*> Parser::ParseNameRef(Bindings& bindings,
         tok->span(), "Wildcard pattern `_` cannot be used as a reference");
   }
 
-  XLS_ASSIGN_OR_RETURN(
-      BoundNode bn,
-      bindings.ResolveNodeOrError(*tok->GetValue(), tok->span(), file_table()));
+  XLS_ASSIGN_OR_RETURN(BoundNode bn,
+                       ResolveNodeWithIoObjectsCheck(bindings, *tok));
   AnyNameDef name_def = BoundNodeToAnyNameDef(bn);
   return module_->Make<NameRef>(tok->span(), *tok->GetValue(), name_def);
+}
+
+absl::StatusOr<BoundNode> Parser::ResolveNodeWithIoObjectsCheck(
+    const Bindings& bindings, const Token& tok) {
+  if (std::optional<BoundNode> bn = bindings.ResolveNode(*tok.GetValue());
+      bn.has_value()) {
+    return *bn;
+  }
+  if (!parse_fn_stubs_ &&
+      !module_->attributes().contains(ModuleAttribute::kIoObjects) &&
+      GetIoObjectBuiltins().contains(*tok.GetValue())) {
+    return ParseErrorStatus(
+        tok.span(), absl::StrFormat("`%s` requires #![feature(io_objects)]",
+                                    *tok.GetValue()));
+  }
+  return bindings.ResolveNodeOrError(*tok.GetValue(), tok.span(), file_table());
 }
 
 absl::StatusOr<ColonRef*> Parser::ParseColonRef(Bindings& bindings,

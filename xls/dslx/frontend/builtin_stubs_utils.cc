@@ -49,6 +49,15 @@ bool IsBuiltin(const Function* node) {
   return node->owner()->name() == kBuiltinStubsModuleName;
 }
 
+bool IsChannelConfigNew(const Function* node) {
+  if (node == nullptr || !IsBuiltin(node) || node->identifier() != "new") {
+    return false;
+  }
+  std::optional<const StructDefBase*> target = node->GetTargetStruct();
+  return target.has_value() &&
+         (*target)->identifier() == kBuiltinChannelConfigStructName;
+}
+
 bool IsBuiltinIoObjectDef(const StructDefBase* def) {
   if (def == nullptr || def->kind() != AstNodeKind::kStructDef ||
       def->owner() == nullptr ||
