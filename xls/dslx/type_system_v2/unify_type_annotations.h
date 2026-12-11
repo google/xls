@@ -64,8 +64,8 @@ const TypeAnnotation* SignednessAndSizeToAnnotation(
 // annotations that have been associated with the given type variable. If the
 // information has unreconcilable conflicts, returns an error. The given
 // `parametric_context` argument is used as a context for the evaluation of any
-// expressions inside the type annotations. If a `filter` is  then annotations
-// not accepted by the filter are ignored.
+// expressions inside the type annotations. Type arguments to be compared must
+// already be resolved.
 absl::StatusOr<const TypeAnnotation*> UnifyTypeAnnotations(
     Module& module, InferenceTable& inference_table,
     const FileTable& file_table, UnificationErrorGenerator& error_generator,
@@ -73,7 +73,7 @@ absl::StatusOr<const TypeAnnotation*> UnifyTypeAnnotations(
     ParametricStructInstantiator& parametric_struct_instantiator,
     std::optional<const ParametricContext*> parametric_context,
     std::vector<const TypeAnnotation*> annotations, const Span& span,
-    const ImportData& import_data);
+    ImportData& import_data);
 
 }  // namespace xls::dslx
 
