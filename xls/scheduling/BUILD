@@ -87,10 +87,40 @@ cc_test(
 )
 
 cc_library(
+    name = "io_constraint",
+    srcs = ["io_constraint.cc"],
+    hdrs = ["io_constraint.h"],
+    deps = [
+        "//xls/common/status:status_macros",
+        "//xls/ir:channel",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:statusor",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/strings:str_format",
+    ],
+)
+
+cc_test(
+    name = "io_constraint_test",
+    srcs = ["io_constraint_test.cc"],
+    deps = [
+        ":io_constraint",
+        "//xls/common:xls_gunit_main",
+        "//xls/common/status:matchers",
+        "@abseil-cpp//absl/hash:hash_testing",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@abseil-cpp//absl/strings:str_format",
+        "@googletest//:gtest",
+    ],
+)
+
+cc_library(
     name = "scheduling_options",
     srcs = ["scheduling_options.cc"],
     hdrs = ["scheduling_options.h"],
     deps = [
+        ":io_constraint",
         "//xls/common:visitor",
         "//xls/common/status:status_macros",
         "//xls/estimators/delay_model:delay_estimator",
@@ -116,6 +146,7 @@ cc_test(
     name = "scheduling_options_test",
     srcs = ["scheduling_options_test.cc"],
     deps = [
+        ":io_constraint",
         ":scheduling_options",
         ":scheduling_pass",
         ":scheduling_pass_pipeline",

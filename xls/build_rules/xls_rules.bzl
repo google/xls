@@ -64,13 +64,14 @@ _xls_dslx_opt_ir_attrs = dicts.add(
     dicts.pick(xls_toolchain_attrs, ["_xls_ir_converter_tool", "_xls_opt_ir_tool"]),
 )
 
-def _xls_dslx_opt_ir_impl(ctx):
+def _xls_dslx_opt_ir_impl(ctx, scheduling_options_proto = None):
     """The implementation of the 'xls_dslx_opt_ir' rule.
 
     Converts a DSLX file to an IR and optimizes the IR.
 
     Args:
       ctx: The current rule's context object.
+      scheduling_options_proto: Optional SchedulingOptionsFlagsProto File to pass to opt_main.
     Returns:
       A tuple with the following elements in the order presented:
         1. The IrFileInfo of the resulting opt ir.
@@ -87,6 +88,7 @@ def _xls_dslx_opt_ir_impl(ctx):
         ctx,
         dslx_conv_result_ir,
         ir_conv_info.original_input_files,
+        scheduling_options_proto = scheduling_options_proto,
     )
     return [
         opt_result_ir,
@@ -303,7 +305,10 @@ def _xls_dslx_verilog_impl(ctx):
         ir_opt_info,
         built_files,
         runfiles,
-    ) = _xls_dslx_opt_ir_impl(ctx)
+    ) = _xls_dslx_opt_ir_impl(
+        ctx,
+        scheduling_options_proto = ctx.file.scheduling_options_proto,
+    )
     codegen_info, verilog_built_files, verilog_runfiles = xls_ir_verilog_impl(
         ctx,
         ir_result,

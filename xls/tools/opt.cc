@@ -41,9 +41,11 @@
 #include "xls/passes/optimization_pass_pipeline.pb.h"
 #include "xls/passes/optimization_pass_registry.h"
 #include "xls/passes/pass_base.h"
+#include "xls/scheduling/io_constraint.h"
 #include "xls/tools/opt_flags.pb.h"
 #include "xls/tools/opt_flags_handler_registry.h"
 #include "xls/tools/pass_pipeline_config.h"
+#include "xls/tools/scheduling_options_flags.pb.h"
 
 namespace xls::tools {
 namespace {
@@ -219,6 +221,36 @@ absl::Status OptimizeIrForTop(Package* package, const OptFlagsProto& options,
   pass_options.decouple_state_access = options.decouple_state_access();
   pass_options.enable_resource_sharing = options.enable_resource_sharing();
   pass_options.force_resource_sharing = options.force_resource_sharing();
+  if (options.has_scheduling_options()) {
+    const SchedulingOptionsFlagsProto& sched = options.scheduling_options();
+    if (sched.has_clock_period_ps()) {
+      if (sched.clock_period_ps() < 0) {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "Invalid negative clock_period_ps in scheduling_options: %d",
+            sched.clock_period_ps()));
+      }
+      if (sched.clock_period_ps() > 0) {
+        pass_options.timing_constraints.clock_period_ps =
+            sched.clock_period_ps();
+      }
+    }
+    if (sched.has_pipeline_stages()) {
+      if (sched.pipeline_stages() < 0) {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "Invalid negative pipeline_stages in scheduling_options: %d",
+            sched.pipeline_stages()));
+      }
+      if (sched.pipeline_stages() > 0) {
+        pass_options.timing_constraints.pipeline_stages =
+            sched.pipeline_stages();
+      }
+    }
+    for (const std::string& raw : sched.io_constraints()) {
+      XLS_ASSIGN_OR_RETURN(IOConstraint constraint, ParseIOConstraint(raw));
+      pass_options.timing_constraints.io_constraints.push_back(
+          std::move(constraint));
+    }
+  }
   XLS_RETURN_IF_ERROR(OptFlagsHandlerRegistry::Process(options, pass_options));
   PassResults results;
   OptimizationContext context;
