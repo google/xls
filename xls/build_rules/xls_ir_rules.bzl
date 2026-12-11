@@ -600,7 +600,7 @@ def get_benchmark_ir_cmd(ctx, src, append_cmd_line_args = True):
 
     # Note: The user, or a higher level script, may pass ad hoc arguments through this script to
     # benchmark_main, such as `--compare_delay_to_synthesis=true`.
-    cmd = "{} {} {} $@".format(
+    cmd = "{} {} {}".format(
         benchmark_ir_tool.short_path,
         src.ir_file.short_path,
         my_args,
