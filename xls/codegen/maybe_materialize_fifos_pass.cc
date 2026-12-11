@@ -325,6 +325,37 @@ absl::StatusOr<Block*> MaterializeFifo(NameUniquer& uniquer, Package* p,
 
   return bb.Build();
 }
+
+// Replaces every zero-latency delay line in `block` with a direct connection
+// from its input to the users of its output, since it is just a wire. Returns
+// true if any delay line was removed.
+absl::StatusOr<bool> InlineZeroLatencyDelayLines(Block* block) {
+  std::vector<xls::Instantiation*> instantiations(
+      block->GetInstantiations().begin(), block->GetInstantiations().end());
+  bool changed = false;
+  for (xls::Instantiation* instantiation : instantiations) {
+    if (instantiation->kind() != InstantiationKind::kDelayLine) {
+      continue;
+    }
+    XLS_ASSIGN_OR_RETURN(DelayLineInstantiation * delay_line,
+                         instantiation->AsDelayLineInstantiation());
+    if (delay_line->latency() != 0) {
+      continue;
+    }
+    XLS_ASSIGN_OR_RETURN(
+        InstantiationInput * push_data,
+        block->GetInstantiationInput(
+            delay_line, DelayLineInstantiation::kPushDataPortName));
+    XLS_ASSIGN_OR_RETURN(
+        InstantiationOutput * pop_data,
+        block->GetInstantiationOutput(
+            delay_line, DelayLineInstantiation::kPopDataPortName));
+    XLS_RETURN_IF_ERROR(pop_data->ReplaceUsesWith(push_data->data()));
+    XLS_RETURN_IF_ERROR(block->RemoveInstantiationAndConnections(delay_line));
+    changed = true;
+  }
+  return changed;
+}
 }  // namespace
 
 absl::StatusOr<bool> MaybeMaterializeFifosPass::RunInternal(
@@ -332,6 +363,11 @@ absl::StatusOr<bool> MaybeMaterializeFifosPass::RunInternal(
     CodegenContext& context) const {
   XLS_ASSIGN_OR_RETURN(BlockElaboration elab,
                        BlockElaboration::Elaborate(context.top_block()));
+  bool changed = false;
+  for (Block* b : elab.blocks()) {
+    XLS_ASSIGN_OR_RETURN(bool inlined, InlineZeroLatencyDelayLines(b));
+    changed |= inlined;
+  }
   struct MaterializedInstantiation {
     Block* instantiating_block;
     Instantiation* instantiation;
@@ -359,7 +395,7 @@ absl::StatusOr<bool> MaybeMaterializeFifosPass::RunInternal(
     }
   }
   if (insts.empty()) {
-    return false;
+    return changed;
   }
   NameUniquer uniquer("___");
   // Intermediate list new blocks created.
