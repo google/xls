@@ -966,18 +966,21 @@ inline std::ostream &operator<<(
 
 // XLS[cc] doesn't support returning a reference
 #undef FX_ASSIGN_OP_WITH_INT_2
-#define FX_ASSIGN_OP_WITH_INT_2(ASSIGN_OP, C_TYPE, W2, S2)                    \
-  template <int W, int I, bool S>                                             \
-  inline XlsFixed<W, I, S> operator ASSIGN_OP(XlsInt<W, S> &op, C_TYPE op2) { \
-    return op.operator ASSIGN_OP(XlsFixed<W2, W2, S2>(op2));                  \
+#define FX_ASSIGN_OP_WITH_INT_2(ASSIGN_OP, C_TYPE, W2, S2)   \
+  template <int W, int I, bool S, ac_datatypes::ac_q_mode Q, \
+            ac_datatypes::ac_o_mode O>                       \
+  inline XlsFixed<W, I, S, Q, O> operator ASSIGN_OP(         \
+      XlsFixed<W, I, S, Q, O>& op, C_TYPE op2) {             \
+    return op.operator ASSIGN_OP(XlsFixed<W2, W2, S2>(op2)); \
   }
 
 #undef FX_ASSIGN_OP_WITH_INT_2I
-#define FX_ASSIGN_OP_WITH_INT_2I(ASSIGN_OP, C_TYPE, W2, S2)          \
-  template <int W, int I, bool S>                                    \
-  inline XlsFixed<W, I, S> operator ASSIGN_OP(XlsFixed<W, I, S> &op, \
-                                              C_TYPE op2) {          \
-    return op.operator ASSIGN_OP(XlsInt<W2, S2>(op2));               \
+#define FX_ASSIGN_OP_WITH_INT_2I(ASSIGN_OP, C_TYPE, W2, S2)  \
+  template <int W, int I, bool S, ac_datatypes::ac_q_mode Q, \
+            ac_datatypes::ac_o_mode O>                       \
+  inline XlsFixed<W, I, S, Q, O> operator ASSIGN_OP(         \
+      XlsFixed<W, I, S, Q, O>& op, C_TYPE op2) {             \
+    return op.operator ASSIGN_OP(XlsInt<W2, S2>(op2));       \
   }
 
 #undef FX_BIN_OP_WITH_INT_2I
