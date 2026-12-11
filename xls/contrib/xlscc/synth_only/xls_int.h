@@ -991,13 +991,54 @@ class [[hls_synthetic_int]] XlsInt : public XlsIntBase<Width, Signed> {
     static_assert(ToW > 0, "Can't slice 0 bits");
     typedef XlsInt<ToW, Signed> Result;
     Result ret;
-    asm("fn (gensym slc)(a: bits[%1], o: bits[%3]) -> bits[%2] { \n"
-        "  ret (gensym slc_result): bits[%2] = "
-        "    dynamic_bit_slice(a, o, width=%2, pos=(loc))\n"
-        "}"
-        : "=r"(ret.storage)
-        : "i"(Width), "i"(ToW), "i"(index_t::width), "a"(this->storage),
-          "o"(offset.storage));
+    if constexpr (Signed) {
+      if constexpr (ToW > Width) {
+        asm("fn (gensym slc)(a: bits[%1], o: bits[%3]) -> bits[%2] { \n"
+            "  (gensym ext): bits[%2] = "
+            "    sign_ext(a, new_bit_count=%2, pos=(loc))\n"
+            "  ret (gensym slc_result): bits[%2] = "
+            "    shra((gensym ext), o, pos=(loc))\n"
+            "}"
+            : "=r"(ret.storage)
+            : "i"(Width), "i"(ToW), "i"(index_t::width), "a"(this->storage),
+              "o"(offset.storage));
+      } else if constexpr (ToW == Width) {
+        asm("fn (gensym slc)(a: bits[%1], o: bits[%3]) -> bits[%2] { \n"
+            "  ret (gensym slc_result): bits[%2] = "
+            "    shra(a, o, pos=(loc))\n"
+            "}"
+            : "=r"(ret.storage)
+            : "i"(Width), "i"(ToW), "i"(index_t::width), "a"(this->storage),
+              "o"(offset.storage));
+      } else {
+        asm("fn (gensym slc)(a: bits[%1], o: bits[%3]) -> bits[%2] { \n"
+            "  (gensym shifted): bits[%1] = shra(a, o, pos=(loc))\n"
+            "  ret (gensym slc_result): bits[%2] = "
+            "    bit_slice((gensym shifted), start=0, width=%2, pos=(loc))\n"
+            "}"
+            : "=r"(ret.storage)
+            : "i"(Width), "i"(ToW), "i"(index_t::width), "a"(this->storage),
+              "o"(offset.storage));
+      }
+    } else if constexpr (ToW > Width) {
+      asm("fn (gensym slc)(a: bits[%1], o: bits[%3]) -> bits[%2] { \n"
+          "  (gensym ext): bits[%2] = "
+          "    zero_ext(a, new_bit_count=%2, pos=(loc))\n"
+          "  ret (gensym slc_result): bits[%2] = "
+          "    dynamic_bit_slice((gensym ext), o, width=%2, pos=(loc))\n"
+          "}"
+          : "=r"(ret.storage)
+          : "i"(Width), "i"(ToW), "i"(index_t::width), "a"(this->storage),
+            "o"(offset.storage));
+    } else {
+      asm("fn (gensym slc)(a: bits[%1], o: bits[%3]) -> bits[%2] { \n"
+          "  ret (gensym slc_result): bits[%2] = "
+          "    dynamic_bit_slice(a, o, width=%2, pos=(loc))\n"
+          "}"
+          : "=r"(ret.storage)
+          : "i"(Width), "i"(ToW), "i"(index_t::width), "a"(this->storage),
+            "o"(offset.storage));
+    }
     return ret;
   }
 
@@ -1012,7 +1053,12 @@ class [[hls_synthetic_int]] XlsInt : public XlsIntBase<Width, Signed> {
 
   // --- Hack: see comments for BitElemRef
   inline BitElemRef operator[](index_t i) {
-    return BitElemRef(static_cast<bool>(slc<1>(i)));
+    bool ret;
+    asm("fn (fid)(a: bits[i], o: bits[c]) -> bits[1] { ret op_(aid): bits[1] = "
+        "dynamic_bit_slice(a, o, width=1, pos=(loc)) }"
+        : "=r"(ret)
+        : "i"(Width), "c"(index_t::width), "a"(this->storage), "o"(i.storage));
+    return BitElemRef(ret);
 
     // NOP to ensure that clang parses the set_element functions
     set_element_bitref(0, BitElemRef(1));

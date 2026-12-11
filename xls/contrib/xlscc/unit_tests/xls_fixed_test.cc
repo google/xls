@@ -1675,6 +1675,70 @@ TEST_F(XlsFixedTest, ConvergentRoundingOverflow) {
   RunAcDatatypeTest({}, 2047, content, xabsl::SourceLocation::current());
 }
 
+TEST_F(XlsFixedTest, SignedSlcSignExtendsAndSupportsWideSlices) {
+  const std::string content = R"(
+    #include "xls_fixed.h"
+    long long my_package(long long x, long long off) {
+      XlsFixed<8, 4, true> f = 0;
+      f.set_slc(0, XlsInt<8, true>(x));
+      return f.slc<4>(6).to_int() * 1000000LL +
+             f.slc<8>(off).to_int() * 1000LL +
+             f.slc<12>(off).to_int();
+    })";
+  RunAcDatatypeTest({{"x", -2}, {"off", 6}}, -1001001, content,
+                    xabsl::SourceLocation::current());
+  RunAcDatatypeTest({{"x", -128}, {"off", 2}}, -2032032, content,
+                    xabsl::SourceLocation::current());
+  RunAcDatatypeTest({{"x", -128}, {"off", 8}}, -2001001, content,
+                    xabsl::SourceLocation::current());
+  RunAcDatatypeTest({{"x", 64}, {"off", 6}}, 1001001, content,
+                    xabsl::SourceLocation::current());
+}
+
+TEST_F(XlsFixedTest, SignedOperatorIndexOutOfBoundsReturnsFalse) {
+  const std::string content = R"(
+    #include "xls_fixed.h"
+    long long my_package(long long x, long long idx) {
+      XlsFixed<4, 2, true> f = 0;
+      f.set_slc(0, XlsInt<4, true>(x));
+      const XlsFixed<4, 2, true> cf = f;
+      bool non_const_bit = static_cast<bool>(f[idx]);
+      bool const_bit = cf[idx];
+      return (static_cast<long long>(non_const_bit) << 1) |
+             static_cast<long long>(const_bit);
+    })";
+  RunAcDatatypeTest({{"x", -1}, {"idx", 3}}, 0b11, content,
+                    xabsl::SourceLocation::current());
+  RunAcDatatypeTest({{"x", -1}, {"idx", 4}}, 0b00, content,
+                    xabsl::SourceLocation::current());
+  RunAcDatatypeTest({{"x", -8}, {"idx", 4}}, 0b00, content,
+                    xabsl::SourceLocation::current());
+  RunAcDatatypeTest({{"x", -8}, {"idx", 3}}, 0b11, content,
+                    xabsl::SourceLocation::current());
+  RunAcDatatypeTest({{"x", -8}, {"idx", 0}}, 0b00, content,
+                    xabsl::SourceLocation::current());
+}
+
+TEST_F(XlsFixedTest, UnsignedWideSlcZeroExtends) {
+  const std::string content = R"(
+    #include "xls_fixed.h"
+    long long my_package(long long x, long long off) {
+      XlsFixed<4, 2, false> f = 0;
+      f.set_slc(0, XlsInt<4, false>(x));
+      return f.slc<8>(2).to_uint() * 10000LL +
+             f.slc<8>(4).to_uint() * 100LL +
+             f.slc<8>(off).to_uint();
+    })";
+  RunAcDatatypeTest({{"x", 0xF}, {"off", 0}}, 30015, content,
+                    xabsl::SourceLocation::current());
+  RunAcDatatypeTest({{"x", 0xF}, {"off", 2}}, 30003, content,
+                    xabsl::SourceLocation::current());
+  RunAcDatatypeTest({{"x", 0xF}, {"off", 4}}, 30000, content,
+                    xabsl::SourceLocation::current());
+  RunAcDatatypeTest({{"x", 0xA}, {"off", 1}}, 20005, content,
+                    xabsl::SourceLocation::current());
+}
+
 }  // namespace
 
 }  // namespace xlscc

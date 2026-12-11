@@ -779,17 +779,7 @@ class [[hls_no_tuple]] XlsFixed {
   template <int ToW>
   inline XlsInt<ToW, Signed> slc(index_t offset) const {
     static_assert(index_t::width > 0, "Bug in Log2Ceil");
-    static_assert(Width >= ToW, "Can't take a slice wider than the source");
-    static_assert(Width > 0, "Can't slice 0 bits");
-    static_assert(ToW > 0, "Can't slice 0 bits");
-    typedef XlsInt<ToW, Signed> Result;
-    Result ret;
-    asm("fn (fid)(a: bits[i], o: bits[c]) -> bits[r] { ret op_(aid): bits[r] = "
-        "dynamic_bit_slice(a, o, width=r, pos=(loc)) }"
-        : "=r"(ret.storage)
-        : "i"(Width), "r"(ToW), "c"(index_t::width), "a"(this->val.storage),
-          "o"(offset.storage));
-    return ret;
+    return XlsInt<Width, Signed>(this->val.storage).template slc<ToW>(offset);
   }
 
   inline bool operator[](index_t i) const {
@@ -804,7 +794,13 @@ class [[hls_no_tuple]] XlsFixed {
 
   // --- Hack: see comments for BitElemRef
   inline BitElemRef operator[](index_t i) {
-    return BitElemRef((bool)slc<1>(i));
+    bool ret;
+    asm("fn (fid)(a: bits[i], o: bits[c]) -> bits[1] { ret op_(aid): bits[1] = "
+        "dynamic_bit_slice(a, o, width=1, pos=(loc)) }"
+        : "=r"(ret)
+        : "i"(Width), "c"(index_t::width), "a"(this->val.storage),
+          "o"(i.storage));
+    return BitElemRef(ret);
 
     // NOP to ensure that clang parses the set_element functions
     set_element_bitref(0, BitElemRef(1));
