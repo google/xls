@@ -15,6 +15,7 @@
 #include "xls/ir/proc_conversion.h"
 
 #include <memory>
+#include <optional>
 
 #include "gtest/gtest.h"
 #include "absl/status/status.h"
@@ -25,6 +26,7 @@
 #include "xls/ir/function_builder.h"
 #include "xls/ir/ir_test_base.h"
 #include "xls/ir/package.h"
+#include "xls/ir/proc.h"
 #include "xls/ir/proc_elaboration.h"
 #include "xls/ir/type.h"
 
@@ -145,6 +147,73 @@ TEST_F(ProcConversionTest, ProcPipeline) {
   B<a_to_b=a_to_b, b_to_a=b_to_a> [B_inst]
     chan b_loopback)");
   }
+}
+
+TEST_F(ProcConversionTest, ExternalChannelFlopKindsCopiedToTopInterface) {
+  auto p = CreatePackage();
+  Type* u32 = p->GetBitsType(32);
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * flopped_in,
+      p->CreateStreamingChannel(
+          "flopped_in", ChannelOps::kReceiveOnly, u32, /*initial_values=*/{},
+          ChannelConfig().WithInputFlopKind(FlopKind::kSkid)));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * flopped_out,
+      p->CreateStreamingChannel(
+          "flopped_out", ChannelOps::kSendOnly, u32, /*initial_values=*/{},
+          ChannelConfig().WithOutputFlopKind(FlopKind::kNone)));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * unconfigured_in,
+      p->CreateStreamingChannel("unconfigured_in", ChannelOps::kReceiveOnly,
+                                u32));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * single_value_in,
+      p->CreateSingleValueChannel("single_value_in", ChannelOps::kReceiveOnly,
+                                  u32));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * a_to_b,
+      p->CreateStreamingChannel("a_to_b", ChannelOps::kSendReceive, u32));
+  {
+    TokenlessProcBuilder b("A", "tkn", p.get());
+    b.Send(a_to_b, b.Add(b.Receive(flopped_in), b.Receive(single_value_in)));
+    XLS_ASSERT_OK(b.Build({}).status());
+  }
+  {
+    TokenlessProcBuilder b("B", "tkn", p.get());
+    b.Send(flopped_out, b.Add(b.Receive(a_to_b), b.Receive(unconfigured_in)));
+    XLS_ASSERT_OK(b.Build({}).status());
+  }
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * a, p->GetProc("A"));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * b, p->GetProc("B"));
+  XLS_ASSERT_OK(p->SetTop(a));
+
+  XLS_ASSERT_OK(ConvertPackageToNewStyleProcs(p.get()));
+
+  // Interfaces on the top proc carry the external channel's configured flop
+  // kind; unconfigured and single-value channels stay unset.
+  XLS_ASSERT_OK_AND_ASSIGN(ChannelInterface * top_flopped_in,
+                           a->GetReceiveChannelInterface("flopped_in"));
+  EXPECT_EQ(top_flopped_in->flop_kind(), FlopKind::kSkid);
+  XLS_ASSERT_OK_AND_ASSIGN(ChannelInterface * top_flopped_out,
+                           a->GetSendChannelInterface("flopped_out"));
+  EXPECT_EQ(top_flopped_out->flop_kind(), FlopKind::kNone);
+  XLS_ASSERT_OK_AND_ASSIGN(ChannelInterface * top_unconfigured_in,
+                           a->GetReceiveChannelInterface("unconfigured_in"));
+  EXPECT_EQ(top_unconfigured_in->flop_kind(), std::nullopt);
+  XLS_ASSERT_OK_AND_ASSIGN(ChannelInterface * top_single_value_in,
+                           a->GetReceiveChannelInterface("single_value_in"));
+  EXPECT_EQ(top_single_value_in->flop_kind(), std::nullopt);
+
+  // Interfaces on non-top procs never carry a flop kind.
+  XLS_ASSERT_OK_AND_ASSIGN(ChannelInterface * b_flopped_out,
+                           b->GetSendChannelInterface("flopped_out"));
+  EXPECT_EQ(b_flopped_out->flop_kind(), std::nullopt);
+  XLS_ASSERT_OK_AND_ASSIGN(ChannelInterface * b_unconfigured_in,
+                           b->GetReceiveChannelInterface("unconfigured_in"));
+  EXPECT_EQ(b_unconfigured_in->flop_kind(), std::nullopt);
+  XLS_ASSERT_OK_AND_ASSIGN(ChannelInterface * b_a_to_b,
+                           b->GetReceiveChannelInterface("a_to_b"));
+  EXPECT_EQ(b_a_to_b->flop_kind(), std::nullopt);
 }
 
 }  // namespace

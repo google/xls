@@ -128,6 +128,56 @@ cc_library(
     ],
 )
 
+cc_library(
+    name = "io_flop_utils",
+    srcs = ["io_flop_utils.cc"],
+    hdrs = ["io_flop_utils.h"],
+    deps = [
+        ":block_conversion_pass",
+        "//xls/codegen:ram_configuration",
+        "//xls/common/status:ret_check",
+        "//xls/common/status:status_macros",
+        "//xls/ir",
+        "//xls/ir:bits",
+        "//xls/ir:channel",
+        "//xls/ir:op",
+        "//xls/ir:register",
+        "//xls/ir:source_location",
+        "//xls/ir:type",
+        "//xls/ir:value",
+        "//xls/ir:value_utils",
+        "@abseil-cpp//absl/base:core_headers",
+        "@abseil-cpp//absl/container:flat_hash_set",
+        "@abseil-cpp//absl/log:check",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:statusor",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/strings:str_format",
+        "@abseil-cpp//absl/types:span",
+    ],
+)
+
+cc_test(
+    name = "io_flop_utils_test",
+    srcs = ["io_flop_utils_test.cc"],
+    deps = [
+        ":block_conversion_pass",
+        ":io_flop_utils",
+        "//xls/codegen:ram_configuration",
+        "//xls/common:xls_gunit_main",
+        "//xls/common/status:matchers",
+        "//xls/common/status:status_macros",
+        "//xls/ir",
+        "//xls/ir:bits",
+        "//xls/ir:channel",
+        "//xls/ir:function_builder",
+        "//xls/ir:ir_matcher",
+        "//xls/ir:ir_test_base",
+        "@abseil-cpp//absl/status:statusor",
+        "@googletest//:gtest",
+    ],
+)
+
 xls_codegen_pass(
     name = "block_finalization_pass",
     srcs = ["block_finalization_pass.cc"],
@@ -343,9 +393,9 @@ xls_codegen_pass(
     pass_class = "ChannelToPortIoLoweringPass",
     deps = [
         ":block_conversion_pass",
+        ":io_flop_utils",
         "//xls/codegen:codegen_options",
         "//xls/codegen:conversion_utils",
-        "//xls/codegen:ram_configuration",
         "//xls/common/status:ret_check",
         "//xls/common/status:status_macros",
         "//xls/ir",
