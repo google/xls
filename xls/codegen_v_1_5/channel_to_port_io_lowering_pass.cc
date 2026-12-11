@@ -1040,8 +1040,8 @@ struct StageStreamingOutputs {
   // backpressure condition before `LowerIoToPorts` wired in streaming channel
   // ready signals (for example, folded in by an earlier RAM or state lowering
   // pass). Because that condition can stall the stage independently of any
-  // streaming `Send` predicate, any streaming `Send` in such a stage needs
-  // one-shot protection.
+  // streaming `Send` predicate, any streaming `Send` or non-blocking `Receive`
+  // in such a stage needs one-shot protection.
   bool has_preexisting_output_backpressure = false;
 
   // Number of distinct streaming output channels in this stage (used for
@@ -1055,6 +1055,10 @@ struct StageStreamingOutputs {
     std::optional<Node*> predicate;
   };
   std::vector<StallableSend> stallable_sends;
+
+  bool CanStall() const {
+    return has_preexisting_output_backpressure || !stallable_sends.empty();
+  }
 };
 
 absl::StatusOr<StageStreamingOutputs> CollectStageStreamingOutputs(
@@ -1092,27 +1096,28 @@ absl::StatusOr<StageStreamingOutputs> CollectStageStreamingOutputs(
   return info;
 }
 
-// Returns true if `send` (on `channel`) is proven never to fire in the same
-// cycle as any other output backpressure source in `stage_info`—neither
-// pre-existing stage output backpressure nor a stallable streaming `Send` on a
-// different channel.
+// Returns true if an op guarded by `predicate` (unconditional if nullopt) is
+// proven never to fire in the same cycle as any other output backpressure
+// source in `stage_info`—neither pre-existing stage output backpressure nor a
+// stallable streaming `Send` (excluding `excluded_send_channel`, if set, since
+// a `Send` waits for its own `ready` signal).
 bool FiresWithoutOtherStallableStageOutputs(
-    Send* send, ChannelRef channel, const StageStreamingOutputs& stage_info,
-    const QueryEngine& query_engine) {
-  const bool has_other_stallable_channel =
-      absl::c_any_of(stage_info.stallable_sends,
-                     [&](const StageStreamingOutputs::StallableSend& other) {
-                       return other.channel != channel;
-                     });
+    std::optional<Node*> predicate,
+    std::optional<ChannelRef> excluded_send_channel,
+    const StageStreamingOutputs& stage_info, const QueryEngine& query_engine) {
+  auto is_other_stallable_send =
+      [&](const StageStreamingOutputs::StallableSend& other) {
+        return !excluded_send_channel.has_value() ||
+               other.channel != *excluded_send_channel;
+      };
   if (!stage_info.has_preexisting_output_backpressure &&
-      !has_other_stallable_channel) {
+      !absl::c_any_of(stage_info.stallable_sends, is_other_stallable_send)) {
     return true;
   }
 
-  // A send whose predicate is always false never activates, so it can never
-  // transfer twice regardless of other stage outputs.
-  if (send->predicate().has_value() &&
-      query_engine.IsAllZeros(*send->predicate())) {
+  // An op whose predicate is always false never activates, so it needs no
+  // one-shot protection against other stage outputs.
+  if (predicate.has_value() && query_engine.IsAllZeros(*predicate)) {
     return true;
   }
   if (stage_info.has_preexisting_output_backpressure) {
@@ -1122,28 +1127,28 @@ bool FiresWithoutOtherStallableStageOutputs(
   absl::linked_hash_set<Node*> other_predicates;
   for (const StageStreamingOutputs::StallableSend& other :
        stage_info.stallable_sends) {
-    if (other.channel == channel) {
+    if (!is_other_stallable_send(other)) {
       continue;
     }
-    // `send` is not proven always-false above, so an unpredicated `other` (or
-    // one sharing `send`'s predicate) cannot be proven inactive when `send`
+    // `predicate` is not proven always-false above, so an unpredicated `other`
+    // (or one sharing `predicate`) cannot be proven inactive when this op
     // fires.
-    if (!other.predicate.has_value() || other.predicate == send->predicate()) {
+    if (!other.predicate.has_value() || other.predicate == predicate) {
       return false;
     }
     other_predicates.insert(*other.predicate);
   }
 
-  if (!send->predicate().has_value()) {
+  if (!predicate.has_value()) {
     return absl::c_all_of(other_predicates, [&](Node* other_pred) {
       return query_engine.IsAllZeros(other_pred);
     });
   }
 
-  TreeBitLocation send_bit(*send->predicate(), 0);
+  TreeBitLocation pred_bit(*predicate, 0);
   return absl::c_all_of(other_predicates, [&](Node* other_pred) {
     return query_engine.AtMostOneTrue(
-        {send_bit, TreeBitLocation(other_pred, 0)});
+        {pred_bit, TreeBitLocation(other_pred, 0)});
   });
 }
 
@@ -1264,6 +1269,112 @@ absl::Status AddOneShotLogic(Connector& connector, ScheduledBlock* block,
   // handle these signals.
   return connector.MakeOneShot(outgoing_valid, visible_ready,
                                incoming_valid_location);
+}
+
+// Adds logic to ensure that a non-blocking receive that observes an empty
+// channel during a stall remains empty for the rest of the activation.
+//
+// Once a stage's inputs are valid, an active non-blocking receive immediately
+// observes whether the channel is valid or empty, even if the stage cannot
+// advance in that cycle. If the channel is empty (`!incoming_valid`) and the
+// stage stalls, data arriving in a later cycle of the stall would otherwise:
+//   1. flip the receive's combinational `(data, valid)` outputs mid-activation,
+//      and
+//   2. be consumed when the stage finally commits (`stage_done`), dropping the
+//      input if downstream logic already acted on the earlier `valid = 0`.
+//
+// As elsewhere in codegen, this relies on standard ready/valid stability (once
+// `valid` is asserted, `valid` and `data` remain fixed until `ready` completes
+// the transaction), so only the empty (`!incoming_valid`) case needs latching.
+//
+// To prevent this, we clear `not_latched_empty` when an active receive sees an
+// empty channel in a non-advancing cycle, restore it when `stage_done` asserts,
+// and gate the receive's predicate with `not_latched_empty`.
+absl::Status AddOneShotLogicForNonBlockingReceive(Receive* receive,
+                                                  int64_t stage_index,
+                                                  const Connector& connector,
+                                                  ScheduledBlock* block) {
+  XLS_RET_CHECK(!receive->is_blocking());
+  XLS_RET_CHECK(connector.valid.has_value());
+
+  // Without a reset, the "not_latched_empty" register below could power up
+  // cleared, which would silently ignore the next receive on this channel.
+  if (!block->GetResetPort().has_value()) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Block `%s` must have a reset signal for non-blocking receive "
+        "one-shot logic, which is needed for `%s`.",
+        block->name(), receive->GetName()));
+  }
+
+  Stage& stage = block->stages()[stage_index];
+  Node* incoming_valid = *connector.valid;
+  std::optional<Node*> predicate = receive->predicate();
+  if (predicate.has_value()) {
+    XLS_ASSIGN_OR_RETURN(
+        predicate,
+        MakeStagedUseIfNeeded(*predicate, stage_index, block, receive->loc()));
+  }
+
+  // Add the "not_latched_empty" register (reset to 1). Storing the inverted bit
+  // lets us gate the predicate directly and drive the register data from
+  // `stage_done` without extra inverters.
+  XLS_ASSIGN_OR_RETURN(
+      Register * not_latched_empty_reg,
+      block->AddRegister(
+          absl::StrCat("__", receive->GetName(), "_not_latched_empty_reg"),
+          block->package()->GetBitsType(1), Value(UBits(1, 1))));
+  XLS_ASSIGN_OR_RETURN(
+      Node * not_latched_empty,
+      block->MakeNodeWithName<RegisterRead>(
+          receive->loc(), not_latched_empty_reg,
+          absl::StrCat("__", receive->GetName(), "_not_latched_empty")));
+
+  // Gate the receive's predicate with `not_latched_empty` so that once it has
+  // observed an empty channel, the receive is suppressed (with `valid = 0`,
+  // `data = 0`, `ready = 0`) until the stage advances.
+  //
+  // This works because a non-blocking receive with its predicate off behaves
+  // exactly like a non-blocking receive with its predicate on and an empty
+  // channel.
+  Node* active_predicate = not_latched_empty;
+  if (predicate.has_value()) {
+    XLS_ASSIGN_OR_RETURN(
+        active_predicate,
+        block->MakeNodeInStage<NaryOp>(
+            stage_index, receive->loc(),
+            absl::MakeConstSpan({*predicate, not_latched_empty}), Op::kAnd));
+  }
+  XLS_RETURN_IF_ERROR(receive->SetPredicate(active_predicate));
+
+  // Add the `RegisterWrite` for "not_latched_empty": clear to 0 when the
+  // receive is active and sees an empty channel in a stalled cycle, and restore
+  // to 1 when `stage_done` is asserted. With `load_enable = empty_read |
+  // stage_done`, driving data directly from `stage_done` writes 1 on
+  // `stage_done` and 0 on `empty_read && !stage_done`.
+  XLS_ASSIGN_OR_RETURN(
+      Node * not_incoming_valid,
+      block->MakeNode<UnOp>(receive->loc(), incoming_valid, Op::kNot));
+  absl::InlinedVector<Node*, 4> empty_read_conditions(
+      {stage.inputs_valid(), stage.active_inputs_valid(), not_incoming_valid});
+  if (predicate.has_value()) {
+    empty_read_conditions.push_back(*predicate);
+  }
+  XLS_ASSIGN_OR_RETURN(
+      Node * empty_read,
+      block->MakeNode<NaryOp>(receive->loc(), empty_read_conditions, Op::kAnd));
+
+  XLS_ASSIGN_OR_RETURN(Node * stage_done,
+                       block->GetOrCreateStageDone(stage_index));
+  XLS_ASSIGN_OR_RETURN(
+      Node * not_latched_empty_load_enable,
+      block->MakeNode<NaryOp>(receive->loc(),
+                              absl::MakeConstSpan({empty_read, stage_done}),
+                              Op::kOr));
+  return block
+      ->MakeNode<RegisterWrite>(receive->loc(), /*data=*/stage_done,
+                                not_latched_empty_load_enable,
+                                block->GetResetPort(), not_latched_empty_reg)
+      .status();
 }
 
 // Returns the set of all names of channels used for RAMs.
@@ -1767,49 +1878,176 @@ absl::Status AddIOFlopsForConnector(Connector& connector, ChannelRef channel,
       absl::StrFormat("Unknown channel direction %d", connector.direction));
 }
 
+// Returns whether `stage` might stall waiting for an active input (e.g., a
+// blocking receive on a channel with a valid signal, or waiting for a previous
+// activation to write a state element).
+absl::StatusOr<bool> StageCanStallOnInput(
+    const Stage& stage,
+    const absl::flat_hash_map<DirectedChannelRef, Connector>& connections) {
+  if (!IsLiteralUnsignedOne(stage.active_inputs_valid())) {
+    return true;
+  }
+  for (Node* node : stage.active_inputs()) {
+    if (!node->Is<Receive>() || !node->As<Receive>()->is_blocking()) {
+      continue;
+    }
+    XLS_ASSIGN_OR_RETURN(ChannelRef channel,
+                         node->As<Receive>()->GetChannelRef());
+    auto it = connections.find({channel, ChannelDirection::kReceive});
+    XLS_RET_CHECK(it != connections.end());
+    const Connector& connector = it->second;
+    // Only channels with a valid signal (e.g., streaming, not single-value) can
+    // stall waiting for input.
+    if (connector.valid.has_value()) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // Returns the index of the last stage that can stall, i.e., that might be
 // unable to complete in a cycle where it holds a valid activation; returns
-// std::nullopt if no stage can stall. A stage can stall if it has a blocking
-// receive on a channel with a valid signal, a send on a channel with a ready
-// signal, or some other condition already folded into its
-// `active_inputs_valid` or `active_outputs_ready` signal (e.g., waiting for a
-// previous activation to write a state element).
+// std::nullopt if no stage can stall.
 absl::StatusOr<std::optional<int64_t>> LastStageThatCanStall(
+    ScheduledBlock* block,
+    absl::Span<const StageStreamingOutputs> stage_outputs,
+    const absl::flat_hash_map<DirectedChannelRef, Connector>& connections) {
+  for (int64_t stage_index = block->stages().size() - 1; stage_index >= 0;
+       --stage_index) {
+    if (stage_outputs[stage_index].CanStall()) {
+      return stage_index;
+    }
+    XLS_ASSIGN_OR_RETURN(
+        bool input_stall,
+        StageCanStallOnInput(block->stages()[stage_index], connections));
+    if (input_stall) {
+      return stage_index;
+    }
+  }
+  return std::nullopt;
+}
+
+// Sends and non-blocking receives act as soon as their stage's inputs are
+// valid, without waiting for their stage to be able to advance. If the stage
+// stalls after they act—either because an output in the same stage isn't ready
+// yet, or because a later stage is stalled—we need "one-shot" logic to keep
+// them from acting again before the stage advances:
+//
+// - A completed send must be suppressed so it doesn't fire a second time.
+//   (Since a send already waits for its own `ready` signal, a same-stage output
+//   stall requires another stallable streaming send or a pre-existing
+//   `active_outputs_ready` condition that can be active in the same cycle.)
+// - A non-blocking receive that observed an empty channel must latch that empty
+//   result so data arriving mid-stall isn't seen mid-activation or consumed
+//   when the stage commits. (It can skip latching when no later stage can stall
+//   and no same-stage output backpressure source can be active in the same
+//   cycle.)
+absl::StatusOr<bool> AddOneShotLogicIfNeeded(
     ScheduledBlock* block,
     const absl::btree_map<DirectedChannelRef, std::vector<Node*>,
                           DirectedNameLessThan>& io_ops,
-    const absl::flat_hash_map<DirectedChannelRef, Connector>& connections) {
-  std::optional<int64_t> last_stage;
-  auto note_stage_can_stall = [&](int64_t stage_index) {
-    if (!last_stage.has_value() || stage_index > *last_stage) {
-      last_stage = stage_index;
-    }
-  };
-
-  for (int64_t stage_index = 0; stage_index < block->stages().size();
-       ++stage_index) {
-    const Stage& stage = block->stages()[stage_index];
-    if (!IsLiteralUnsignedOne(stage.active_inputs_valid()) ||
-        !IsLiteralUnsignedOne(stage.active_outputs_ready())) {
-      note_stage_can_stall(stage_index);
-    }
+    absl::flat_hash_map<DirectedChannelRef, Connector>& connections,
+    const BlockConversionPassOptions& options,
+    BlockConversionContext& context) {
+  // `BddQueryEngine` is a `LazyQueryEngine`, so `Populate(block)` only attaches
+  // a change listener without evaluating node BDDs unless queried; reusing the
+  // shared engine from `context.opt_context` lets downstream passes reuse any
+  // computed BDDs.
+  UnionQueryEngine mutual_exclusion_query_engine = UnionQueryEngine::Of(
+      StatelessQueryEngine(),
+      context.opt_context.SharedQueryEngine<BddQueryEngine>(block));
+  XLS_RETURN_IF_ERROR(mutual_exclusion_query_engine.Populate(block).status());
+  std::vector<StageStreamingOutputs> stage_outputs;
+  stage_outputs.reserve(block->stages().size());
+  for (int64_t s = 0; s < static_cast<int64_t>(block->stages().size()); ++s) {
+    XLS_ASSIGN_OR_RETURN(StageStreamingOutputs stage_info,
+                         CollectStageStreamingOutputs(block, s, connections));
+    stage_outputs.push_back(std::move(stage_info));
   }
+
+  bool changed = false;
+  XLS_ASSIGN_OR_RETURN(
+      std::optional<int64_t> last_stage_that_can_stall,
+      LastStageThatCanStall(block, stage_outputs, connections));
+  auto can_later_stage_stall = [&](int64_t stage_index) {
+    return last_stage_that_can_stall.has_value() &&
+           stage_index < *last_stage_that_can_stall;
+  };
   for (const auto& [directed_channel, io_ops_for_channel] : io_ops) {
+    if (directed_channel.second != ChannelDirection::kSend ||
+        ChannelRefKind(directed_channel.first) != ChannelKind::kStreaming) {
+      continue;
+    }
+    auto it = connections.find(directed_channel);
+    XLS_RET_CHECK(it != connections.end());
+    Connector& connector = it->second;
+    if (!connector.valid.has_value()) {
+      continue;
+    }
+
+    bool channel_needs_one_shot = false;
+    for (Node* send : io_ops_for_channel) {
+      XLS_ASSIGN_OR_RETURN(int64_t stage_index, block->GetStageIndex(send));
+      const StageStreamingOutputs& stage_info = stage_outputs[stage_index];
+      const bool fires_solo = FiresWithoutOtherStallableStageOutputs(
+          send->As<Send>()->predicate(), directed_channel.first, stage_info,
+          mutual_exclusion_query_engine);
+      if (!fires_solo) {
+        if (options.codegen_options.generate_combinational()) {
+          return absl::UnimplementedError(absl::StrFormat(
+              "Proc combinational generator only supports streaming output "
+              "channels which can be determined to be mutually exclusive, got "
+              "%d output channels which were not proven to be mutually "
+              "exclusive",
+              stage_info.streaming_channel_count));
+        }
+        channel_needs_one_shot = true;
+      }
+      channel_needs_one_shot |= can_later_stage_stall(stage_index);
+    }
+    if (!channel_needs_one_shot) {
+      continue;
+    }
+    XLS_RETURN_IF_ERROR(AddOneShotLogic(
+        connector, block, options, ChannelRefName(directed_channel.first)));
+    changed = true;
+  }
+
+  if (options.codegen_options.generate_combinational()) {
+    // Combinational blocks have no clock or registers, so non-blocking receives
+    // don't need (and can't use) one-shot latches.
+    return changed;
+  }
+
+  for (const auto& [directed_channel, io_ops_for_channel] : io_ops) {
+    if (directed_channel.second != ChannelDirection::kReceive ||
+        ChannelRefKind(directed_channel.first) != ChannelKind::kStreaming) {
+      continue;
+    }
     auto it = connections.find(directed_channel);
     XLS_RET_CHECK(it != connections.end());
     const Connector& connector = it->second;
-    for (Node* io_op : io_ops_for_channel) {
-      const bool can_stall = io_op->Is<Send>()
-                                 ? connector.ready.has_value()
-                                 : io_op->As<Receive>()->is_blocking() &&
-                                       connector.valid.has_value();
-      if (can_stall) {
-        XLS_ASSIGN_OR_RETURN(int64_t stage_index, block->GetStageIndex(io_op));
-        note_stage_can_stall(stage_index);
+    if (!connector.valid.has_value()) {
+      continue;
+    }
+
+    for (Node* node : io_ops_for_channel) {
+      Receive* receive = node->As<Receive>();
+      if (receive->is_blocking()) {
+        continue;
+      }
+      XLS_ASSIGN_OR_RETURN(int64_t stage_index, block->GetStageIndex(receive));
+      const bool fires_solo = FiresWithoutOtherStallableStageOutputs(
+          receive->predicate(), /*excluded_send_channel=*/std::nullopt,
+          stage_outputs[stage_index], mutual_exclusion_query_engine);
+      if (!fires_solo || can_later_stage_stall(stage_index)) {
+        XLS_RETURN_IF_ERROR(AddOneShotLogicForNonBlockingReceive(
+            receive, stage_index, connector, block));
+        changed = true;
       }
     }
   }
-  return last_stage;
+  return changed;
 }
 
 absl::StatusOr<bool> LowerIoToPorts(
@@ -1832,76 +2070,9 @@ absl::StatusOr<bool> LowerIoToPorts(
     io_ops[directed_channel].push_back(node);
   }
 
-  bool changed = false;
-
-  // A send's valid signal doesn't depend on whether its stage can advance; if
-  // the send completes in a cycle where its stage doesn't advance, it would
-  // fire again in a later cycle. To prevent this, we add "one-shot" logic that
-  // suppresses the send until its stage advances. A send needs this if:
-  //
-  // 1. another output in the same stage (either a stallable send on a different
-  //    streaming channel or a pre-existing `active_outputs_ready` condition)
-  //    can be active in the same cycle and might not be ready yet.
-  // 2. a later stage can stall, which keeps the send's stage from advancing.
-  // `BddQueryEngine` is a `LazyQueryEngine`, so `Populate(block)` only attaches
-  // a change listener without evaluating node BDDs unless queried; reusing the
-  // shared engine from `context.opt_context` lets downstream passes reuse any
-  // computed BDDs.
-  UnionQueryEngine mutual_exclusion_query_engine = UnionQueryEngine::Of(
-      StatelessQueryEngine(),
-      context.opt_context.SharedQueryEngine<BddQueryEngine>(block));
-  XLS_RETURN_IF_ERROR(mutual_exclusion_query_engine.Populate(block).status());
-  std::vector<StageStreamingOutputs> stage_outputs;
-  stage_outputs.reserve(block->stages().size());
-  for (int64_t s = 0; s < static_cast<int64_t>(block->stages().size()); ++s) {
-    XLS_ASSIGN_OR_RETURN(StageStreamingOutputs stage_info,
-                         CollectStageStreamingOutputs(block, s, connections));
-    stage_outputs.push_back(std::move(stage_info));
-  }
-  XLS_ASSIGN_OR_RETURN(std::optional<int64_t> last_stage_that_can_stall,
-                       LastStageThatCanStall(block, io_ops, connections));
-  for (const auto& [directed_channel, io_ops_for_channel] : io_ops) {
-    if (directed_channel.second != ChannelDirection::kSend ||
-        ChannelRefKind(directed_channel.first) != ChannelKind::kStreaming) {
-      continue;
-    }
-    auto it = connections.find(directed_channel);
-    XLS_RET_CHECK(it != connections.end());
-    Connector& connector = it->second;
-    if (!connector.valid.has_value()) {
-      continue;
-    }
-
-    bool channel_needs_one_shot = false;
-    for (Node* send : io_ops_for_channel) {
-      XLS_ASSIGN_OR_RETURN(int64_t stage_index, block->GetStageIndex(send));
-      const StageStreamingOutputs& stage_info = stage_outputs[stage_index];
-      const bool fires_solo = FiresWithoutOtherStallableStageOutputs(
-          send->As<Send>(), directed_channel.first, stage_info,
-          mutual_exclusion_query_engine);
-      if (!fires_solo) {
-        if (options.codegen_options.generate_combinational()) {
-          return absl::UnimplementedError(absl::StrFormat(
-              "Proc combinational generator only supports streaming output "
-              "channels which can be determined to be mutually exclusive, got "
-              "%d output channels which were not proven to be mutually "
-              "exclusive",
-              stage_info.streaming_channel_count));
-        }
-        channel_needs_one_shot = true;
-      }
-      if (last_stage_that_can_stall.has_value() &&
-          stage_index < *last_stage_that_can_stall) {
-        channel_needs_one_shot = true;
-      }
-    }
-    if (!channel_needs_one_shot) {
-      continue;
-    }
-    XLS_RETURN_IF_ERROR(AddOneShotLogic(
-        connector, block, options, ChannelRefName(directed_channel.first)));
-    changed = true;
-  }
+  XLS_ASSIGN_OR_RETURN(
+      bool changed,
+      AddOneShotLogicIfNeeded(block, io_ops, connections, options, context));
 
   for (const auto& [directed_channel, io_ops_for_channel] : io_ops) {
     auto it = connections.find(directed_channel);

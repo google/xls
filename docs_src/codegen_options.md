@@ -434,6 +434,11 @@ string. These format strings use placeholders to fill in relevant information.
 
 # I/O Behavior
 
+For procs, streaming channels with `ready_valid` flow control follow standard
+ready/valid (AXI-Stream) stability semantics: once `valid` is asserted, both
+`valid` and `data` must remain stable until `ready` is asserted in the same
+cycle to complete the transaction.
+
 -   `--flop_inputs` and `--flop_outputs` control if inputs and outputs should be
     flopped respectively. These flags are only used by the pipeline generator.
 
