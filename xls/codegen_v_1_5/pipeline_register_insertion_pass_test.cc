@@ -1727,5 +1727,60 @@ TEST_F(PipelineRegisterInsertionPassTest,
                            m2::Register("p0_always_true", m::Type("bits[1]"))));
 }
 
+TEST_F(PipelineRegisterInsertionPassTest,
+       LiteralZeroPredicatedWriteIgnoredForMutexAndStateReadLifetime) {
+  auto p = CreatePackage();
+  ScheduledBlockBuilder sbb(TestName(), p.get());
+  Proc* source;
+  {
+    std::unique_ptr<Proc> owned_source = std::make_unique<Proc>(
+        absl::StrCat("__", TestName(), "_source"), p.get());
+    source = owned_source.get();
+    sbb.SetSource(std::move(owned_source));
+  }
+  XLS_ASSERT_OK(sbb.block()->AddClockPort("clk"));
+  BValue x = sbb.InputPort("x", p->GetBitsType(32));
+
+  // Stage 0: unconditional `StateRead` of `acc` and datapath value `v0`.
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  XLS_ASSERT_OK_AND_ASSIGN(Node * source_acc, source->AppendStateElement(
+                                                  "acc", Value(UBits(0, 32))));
+  BValue acc = sbb.SourceNode(source_acc);
+  BValue v0 = sbb.Add(x, acc, SourceInfo(), "v0");
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  // Stage 1: statically disabled write (`pred = 0`) that must not truncate
+  // either the mutex region or `acc`'s `StateRead` lifetime.
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  sbb.Next(acc, v0, /*pred=*/sbb.Literal(UBits(0, 1)));
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  // Stage 2: consumes `acc` and performs the earliest active write.
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  BValue next_acc = sbb.Add(v0, acc, SourceInfo(), "next_acc");
+  sbb.Next(acc, next_acc);
+  sbb.OutputPort("out", next_acc);
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduledBlock * sb, sbb.Build());
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ConcurrentStageGroups concurrent_stages,
+      PipelineRegisterInsertionPass::CalculateConcurrentStages(sb));
+  ExpectMutuallyExclusivePairs(concurrent_stages, {{0, 1}, {0, 2}, {1, 2}});
+
+  BlockConversionPassOptions options;
+  options.codegen_options.register_merge_strategy(
+      verilog::CodegenOptions::RegisterMergeStrategy::kIdentityOnly);
+  EXPECT_THAT(Run(p.get(), options), IsOkAndHolds(true));
+  // Ignoring the literal-0 write keeps stages [0, 1, 2] mutually exclusive
+  // (extending `p0_v0` through Stage 2 without `p1_v0`) and extends `acc`'s
+  // `StateRead` directly through Stage 2 (without `p0_acc` or `p1_acc`).
+  EXPECT_THAT(sb->GetRegisters(),
+              UnorderedElementsAre(m2::Register("p0_v0", m::Type("bits[32]"))));
+}
+
 }  // namespace
 }  // namespace xls::codegen
