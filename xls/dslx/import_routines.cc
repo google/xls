@@ -301,8 +301,10 @@ absl::StatusOr<UseImportResult> DoImportViaUse(
   if (dslx_path.ok()) {
     XLS_ASSIGN_OR_RETURN(ModuleInfo * module_info,
                          to_module_info(attempted.back(), dslx_path.value()));
-    return UseImportResult{.imported_module = module_info,
+    UseImportResult result{.imported_module = module_info,
                            .imported_member = nullptr};
+    import_data->NoteUseImportResult(&subject.use_tree_entry(), result);
+    return result;
   }
 
   // 2. If that is not present, check whether the NameDef refers to an entity
@@ -310,16 +312,19 @@ absl::StatusOr<UseImportResult> DoImportViaUse(
   //
   //    For example in `use foo::bar::baz;` if `baz.x` is not present, we are
   //    requesting an attribute access of the top level entity `baz` within the
-  //    module `foo/bar.x`.
-  attempted.push_back(ImportTokens::FromSpan(
-      subject.identifiers().subspan(0, subject.identifiers().size() - 1)));
-  dslx_path = FindExistingPath(
-      /*subject=*/attempted.back(),
-      /*stdlib_path=*/import_data->stdlib_path(),
-      /*additional_search_paths=*/import_data->additional_search_paths(),
-      /*import_span=*/name_def_span,
-      /*file_table=*/import_data->file_table(),
-      /*vfs=*/vfs);
+  //    module `foo/bar.x`. Skip this for a single name (`use std;`): there is
+  //    no module before it, and `dslx_path` still holds step 1's error.
+  if (subject.identifiers().size() > 1) {
+    attempted.push_back(ImportTokens::FromSpan(
+        subject.identifiers().subspan(0, subject.identifiers().size() - 1)));
+    dslx_path = FindExistingPath(
+        /*subject=*/attempted.back(),
+        /*stdlib_path=*/import_data->stdlib_path(),
+        /*additional_search_paths=*/import_data->additional_search_paths(),
+        /*import_span=*/name_def_span,
+        /*file_table=*/import_data->file_table(),
+        /*vfs=*/vfs);
+  }
   if (dslx_path.ok()) {
     const ImportTokens& import_tokens = attempted.back();
     const std::string& member_name = subject.name_def().identifier();
@@ -341,8 +346,10 @@ absl::StatusOr<UseImportResult> DoImportViaUse(
                           name_def_span.ToString(file_table), member_name,
                           import_tokens.ToString()));
     }
-    return UseImportResult{.imported_module = module_info_ptr,
+    UseImportResult result{.imported_module = module_info_ptr,
                            .imported_member = member.value()};
+    import_data->NoteUseImportResult(&subject.use_tree_entry(), result);
+    return result;
   }
 
   return absl::NotFoundError(absl::StrFormat(

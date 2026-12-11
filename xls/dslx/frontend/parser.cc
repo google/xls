@@ -1950,9 +1950,10 @@ absl::StatusOr<Expr*> Parser::ParseCastOrEnumRefOrStructInstanceOrToken(
     }
   }
   XLS_ASSIGN_OR_RETURN(bool peek_is_oparen, PeekTokenIs(TokenKind::kOParen));
-  if (peek_is_oparen) {
-    // Looks like a built-in function call with name overlapping with a type;
-    // probably `token()`.
+  // Looks like a built-in function call with name overlapping with a type;
+  // probably `token()`. Don't take this path if it would drop parametrics.
+  if (peek_is_oparen &&
+      (type_ref == nullptr || type_ref->parametrics().empty())) {
     return ParseNameRef(bindings, &tok);
   }
   return ParseCast(bindings, type);
@@ -2826,6 +2827,14 @@ absl::StatusOr<Expr*> Parser::ParseTermLhs(Bindings& outer_bindings,
   bool peek_is_kw_out = peek->IsKeyword(Keyword::kOut);
   bool peek_is_kw_self = peek->IsKeyword(Keyword::kSelf);
 
+  // `mod::member` of a `use`-bound module parses like one of an import.
+  bool peek_is_bare_use_bound_name = false;
+  if (peek->kind() == TokenKind::kIdentifier &&
+      outer_bindings.ResolveNodeIsUseBound(*peek->GetValue())) {
+    XLS_ASSIGN_OR_RETURN(const Token* peek_1, PeekToken(1));
+    peek_is_bare_use_bound_name = peek_1->kind() != TokenKind::kDoubleColon;
+  }
+
   Expr* lhs = nullptr;
   if (peek->IsKindIn({TokenKind::kNumber, TokenKind::kCharacter}) ||
       peek->IsKeywordIn({Keyword::kTrue, Keyword::kFalse})) {
@@ -2861,6 +2870,23 @@ absl::StatusOr<Expr*> Parser::ParseTermLhs(Bindings& outer_bindings,
     // my_struct as a type
     XLS_ASSIGN_OR_RETURN(lhs, ParseCastOrEnumRefOrStructInstanceOrToken(
                                   outer_bindings, restrictions));
+  } else if (peek_is_bare_use_bound_name) {
+    // A `use`-bound name may be a type or a value, which is not known until
+    // the import resolves. Try parsing as type and fall back to parsing as
+    // value.
+    VLOG(5) << "ParseTerm, kind is identifier bound by `use`";
+    Transaction use_type_txn(this, &outer_bindings);
+    absl::StatusOr<Expr*> as_type = ParseCastOrEnumRefOrStructInstanceOrToken(
+        *use_type_txn.bindings(), restrictions);
+    if (as_type.ok()) {
+      use_type_txn.Commit();
+      lhs = *as_type;
+    } else {
+      use_type_txn.Rollback();
+      XLS_ASSIGN_OR_RETURN(auto name_or_colon_ref,
+                           ParseNameOrColonRef(outer_bindings));
+      lhs = ToExprNode(name_or_colon_ref);
+    }
   } else if (peek->kind() == TokenKind::kIdentifier || peek_is_kw_in ||
              peek_is_kw_out || peek_is_kw_self) {
     VLOG(5) << "ParseTerm, kind is identifier but not a known type";
