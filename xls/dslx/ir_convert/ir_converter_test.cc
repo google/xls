@@ -9071,6 +9071,254 @@ impl Top {
                                  "forward it.")));
 }
 
+// `Mid` names the channel between its two children, and `Mid` itself is
+// spawned by `Top`.
+TEST_F(IrConverterTest, ProcDefSetNameOnBindBetweenChildren) {
+  XLS_ASSERT_OK_AND_ASSIGN(
+      std::string ir, ConvertModuleForTest(absl::StrCat(kIoLoopbackProc, R"(
+proc Mid {}
+impl Mid {
+  fn new() -> Self {
+    let a = Loopback::new();
+    let b = Loopback::new();
+    b.input.set_name("mid");
+    a.output.bind(b.input);
+    b.output.bind(a.input);
+    a.spawn();
+    b.spawn();
+    Mid {}
+  }
+}
+proc Top {}
+impl Top {
+  fn new() -> Self {
+    Mid::new().spawn();
+    Top {}
+  }
+}
+)")));
+  EXPECT_THAT(ir, HasSubstr("chan _mid("));
+  EXPECT_THAT(ir, HasSubstr("proc_instantiation __test_module__Loopback_next_"
+                            "inst(_output, _mid, "));
+  EXPECT_THAT(ir, HasSubstr("proc_instantiation __test_module__Loopback_next_"
+                            "inst_1(_mid, _output, "));
+  // The channel stays inside `Mid`, so `Top` passes it no channels.
+  EXPECT_THAT(ir, HasSubstr("proc_instantiation __test_module__Mid_next_inst("
+                            "proc=__test_module__Mid_next)"));
+}
+
+// `Child` names the channel between two of its own members.
+TEST_F(IrConverterTest, ProcDefSetNameOnBindBetweenOwnMembers) {
+  XLS_ASSERT_OK_AND_ASSIGN(std::string ir,
+                           ConvertModuleForTest(R"(#![feature(io_objects)]
+proc Child { snk: Sink<u32>, input: Source<u32> }
+impl Child {
+  fn new() -> Self {
+    let c = Child {};
+    c.snk.bind(c.input);
+    c.input.set_name("internal");
+    c
+  }
+}
+proc Top {}
+impl Top {
+  fn new() -> Self {
+    Child::new().spawn();
+    Top {}
+  }
+}
+)"));
+  EXPECT_THAT(ir, HasSubstr("chan _internal("));
+  // The channel stays inside `Child`, so `Top` passes it no channels.
+  EXPECT_THAT(ir, HasSubstr("proc_instantiation __test_module__Child_next_inst("
+                            "proc=__test_module__Child_next)"));
+}
+
+// Verify that naming a bound channel with `set_name` produces the same IR as
+// an explicit `chan` with that name.
+TEST_F(IrConverterTest, ProcDefSetNameMatchesExplicitChannelDecl) {
+  XLS_ASSERT_OK_AND_ASSIGN(
+      std::string io_ir, ConvertModuleForTest(absl::StrCat(kIoLoopbackProc, R"(
+proc Top { to_child: Sink<u32>, from_child: Source<u32> }
+impl Top {
+  fn new() -> Self {
+    let top = Top {};
+    let c = Loopback::new();
+    top.to_child.bind(c.input);
+    top.to_child.set_name("x");
+    c.output.bind(top.from_child);
+    c.spawn();
+    top
+  }
+}
+)")));
+  XLS_ASSERT_OK_AND_ASSIGN(std::string explicit_ir, ConvertModuleForTest(R"(
+proc Loopback { input: chan<u32> in, output: chan<u32> out }
+impl Loopback {
+  fn new(input: chan<u32> in, output: chan<u32> out) -> Self {
+    Loopback { input, output }
+  }
+}
+proc Top { to_child: chan<u32> out, from_child: chan<u32> in }
+impl Top {
+  fn new() -> Self {
+    let (to_child_out, to_child_in) = chan<u32>("x");
+    let (from_child_out, from_child_in) = chan<u32>("from_child");
+    Loopback::new(to_child_in, from_child_out).spawn();
+    Top { to_child: to_child_out, from_child: from_child_in }
+  }
+}
+)"));
+  EXPECT_EQ(io_ir, explicit_ir);
+}
+
+TEST_F(IrConverterTest, ProcDefSetNameAlreadyUsedIsError) {
+  EXPECT_THAT(
+      ConvertModuleForTest(absl::StrCat(kIoLoopbackProc, R"(
+proc Top {}
+impl Top {
+  fn new() -> Self {
+    let a = Loopback::new();
+    let b = Loopback::new();
+    a.output.bind(b.input);
+    a.output.set_name("x");
+    b.output.bind(a.input);
+    b.output.set_name("x");
+    a.spawn();
+    b.spawn();
+    Top {}
+  }
+}
+)")),
+      StatusIs(absl::StatusCode::kInternal,
+               HasSubstr("test_module.x:13:22-13:27 Channel name `x` is "
+                         "already used in proc `Top`.")));
+}
+
+TEST_F(IrConverterTest, ProcDefSetNameNotBlockedByUnnamedBind) {
+  XLS_ASSERT_OK_AND_ASSIGN(
+      std::string ir, ConvertModuleForTest(absl::StrCat(kIoLoopbackProc, R"(
+proc Top {}
+impl Top {
+  fn new() -> Self {
+    let a = Loopback::new();
+    let b = Loopback::new();
+    b.output.bind(a.input);
+    a.output.bind(b.input);
+    a.output.set_name("output");
+    a.spawn();
+    b.spawn();
+    Top {}
+  }
+}
+)")));
+  EXPECT_THAT(ir, HasSubstr("chan _output("));
+  EXPECT_THAT(ir, HasSubstr("chan _output__1("));
+  EXPECT_THAT(ir, HasSubstr("proc_instantiation __test_module__Loopback_next_"
+                            "inst(_output__1, _output, "));
+  EXPECT_THAT(ir, HasSubstr("proc_instantiation __test_module__Loopback_next_"
+                            "inst_1(_output, _output__1, "));
+}
+
+TEST_F(IrConverterTest,
+       ProcDefSetNameCollidesWithLaterExplicitChannelDeclIsError) {
+  EXPECT_THAT(
+      ConvertModuleForTest(absl::StrCat(kIoLoopbackProc, R"(
+proc ExplicitChild { input: chan<u32> in, output: chan<u32> out }
+impl ExplicitChild {
+  fn new(input: chan<u32> in, output: chan<u32> out) -> Self {
+    ExplicitChild { input, output }
+  }
+}
+proc Top {}
+impl Top {
+  fn new() -> Self {
+    let a = Loopback::new();
+    let b = Loopback::new();
+    a.output.bind(b.input);
+    a.output.set_name("mid");
+    b.output.bind(a.input);
+    a.spawn();
+    b.spawn();
+    let (ch_out, ch_in) = chan<u32>("mid");
+    ExplicitChild::new(ch_in, ch_out).spawn();
+    Top {}
+  }
+}
+)")),
+      StatusIs(absl::StatusCode::kInternal,
+               HasSubstr("Channel name `mid` is already used in proc `Top`.")));
+}
+
+TEST_F(IrConverterTest, ProcDefSetNameOnArrayElementIsError) {
+  EXPECT_THAT(ConvertModuleForTest(absl::StrCat(kIoLoopbackProc, R"(
+proc Top { to_child: Sink<u32>[2], from_child: Source<u32>[2] }
+impl Top {
+  fn new() -> Self {
+    let top = Top {};
+    let a = Loopback::new();
+    let b = Loopback::new();
+    top.to_child[0].bind(a.input);
+    top.to_child[1].bind(b.input);
+    a.output.bind(top.from_child[0]);
+    b.output.bind(top.from_child[1]);
+    top.to_child[0].set_name("x");
+    a.spawn();
+    b.spawn();
+    top
+  }
+}
+)")),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("A channel that connects to an element of an "
+                                 "io object array can't be named yet.")));
+}
+
+TEST_F(IrConverterTest, ProcDefSetNameOnOwnPortIsError) {
+  EXPECT_THAT(ConvertModuleForTest(absl::StrCat(kIoLoopbackProc, R"(
+proc Top { input: Source<u32>, output: Sink<u32> }
+impl Top {
+  fn new() -> Self {
+    let top = Top {};
+    let c = Loopback::new();
+    top.input.forward(c.input);
+    c.output.forward(top.output);
+    top.input.set_name("x");
+    c.spawn();
+    top
+  }
+}
+)")),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("Naming a proc's own `Source` or `Sink` port "
+                                 "is not supported yet.")));
+}
+
+TEST_F(IrConverterTest, ProcDefSetNameOfChildInternallyBoundEndpointIsError) {
+  EXPECT_THAT(ConvertModuleForTest(R"(#![feature(io_objects)]
+proc Child { snk: Sink<u32>, input: Source<u32> }
+impl Child {
+  fn new() -> Self {
+    let c = Child {};
+    c.snk.bind(c.input);
+    c
+  }
+}
+proc Top {}
+impl Top {
+  fn new() -> Self {
+    let c = Child::new();
+    c.input.set_name("x");
+    c.spawn();
+    Top {}
+  }
+}
+)"),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("`Child` binds `input` itself, so `Top` "
+                                 "can't name it.")));
+}
+
 // A child proc with a 2-element io object array of each direction.
 constexpr std::string_view kIoLoopbackArrayProc = R"(#![feature(io_objects)]
 proc LoopbackArray { ins: Source<u32>[2], outs: Sink<u32>[2] }
@@ -9078,6 +9326,30 @@ impl LoopbackArray {
   fn new() -> Self { LoopbackArray {} }
 }
 )";
+
+// `Top` names its scalar end of a bind to an element of the child's array.
+TEST_F(IrConverterTest, ProcDefSetNameOnBindToChildArrayElementIsError) {
+  EXPECT_THAT(ConvertModuleForTest(absl::StrCat(kIoLoopbackArrayProc, R"(
+proc Top { x: Sink<u32>, y: Sink<u32>, from_child: Source<u32>[2] }
+impl Top {
+  fn new() -> Self {
+    let top = Top {};
+    let c = LoopbackArray::new();
+    top.x.bind(c.ins[0]);
+    top.y.bind(c.ins[1]);
+    const for (i, _) in u32:0..2 {
+      c.outs[i].bind(top.from_child[i]);
+    }(());
+    top.x.set_name("n");
+    c.spawn();
+    top
+  }
+}
+)")),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("A channel that connects to an element of an "
+                                 "io object array can't be named yet.")));
+}
 
 // `Top` binds each of its array members to an end of one spawned
 // `LoopbackArray`.

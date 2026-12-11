@@ -815,9 +815,9 @@ absl::Status BytecodeEmitter::HandleBuiltinBitCount(const Invocation* node) {
   return absl::OkStatus();
 }
 
-absl::Status BytecodeEmitter::HandleBuiltinBindOrForward(
+absl::Status BytecodeEmitter::HandleBuiltinChannelSetupMethod(
     const Invocation* node) {
-  VLOG(5) << "BytecodeEmitter::HandleInvocation - BindOrForward @ "
+  VLOG(5) << "BytecodeEmitter::HandleInvocation - ChannelSetupMethod @ "
           << node->span().ToString(file_table());
   Add(Bytecode::MakeLiteral(node->span(), InterpValue::MakeTuple({})));
   return absl::OkStatus();
@@ -1310,10 +1310,8 @@ absl::Status BytecodeEmitter::HandleInvocation(const Invocation* node) {
   // are resolved by callee rather than by name.
   if (node->callee()->kind() == AstNodeKind::kAttr) {
     XLS_ASSIGN_OR_RETURN(const Function* callee, type_info_->GetCallee(node));
-    if (IsBuiltin(callee) && callee->IsMethod()) {
-      if (callee->identifier() == "bind" || callee->identifier() == "forward") {
-        return HandleBuiltinBindOrForward(node);
-      }
+    if (IsChannelSetupMethod(callee)) {
+      return HandleBuiltinChannelSetupMethod(node);
     }
   }
 

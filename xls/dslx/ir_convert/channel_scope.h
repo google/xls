@@ -32,7 +32,6 @@
 #include "xls/dslx/import_data.h"
 #include "xls/dslx/ir_convert/conversion_info.h"
 #include "xls/dslx/ir_convert/convert_options.h"
-#include "xls/dslx/type_system/channel_manager.h"
 #include "xls/dslx/type_system/parametric_env.h"
 #include "xls/dslx/type_system/type_info.h"
 #include "xls/ir/channel.h"
@@ -147,12 +146,19 @@ class ChannelScope {
   // given `decl`, and returns it.
   absl::StatusOr<ChannelOrArray> DefineChannelOrArray(const ChannelDecl* decl);
 
-  // Creates the channel for a `bind`. The channel name comes from the bind,
-  // while the payload type is resolved in the endpoint's own proc since the two
-  // ends may belong to different procs.
-  absl::StatusOr<Channel*> DefineImplicitChannel(
-      const ImplicitChannelDecl& decl, const StructMemberNode* member,
-      const TypeInfo* type_info);
+  // Reserves `name` for a `set_name` call so unnamed channels never claim it,
+  // and returns an error if `name` is already reserved in this scope.
+  absl::Status ReserveSetName(std::string_view name, const Invocation* origin,
+                              const ProcDef* proc_def);
+
+  // Creates the channel named `name` for a `bind`. The payload type is
+  // resolved in `member`'s own proc since the two ends may belong to different
+  // procs. When `is_reserved_name` is true, `name` must have been reserved via
+  // `ReserveSetName`.
+  absl::StatusOr<Channel*> DefineImplicitChannel(std::string_view name,
+                                                 const StructMemberNode* member,
+                                                 const TypeInfo* type_info,
+                                                 bool is_reserved_name = false);
 
   // Creates new IR channels and a `ChannelArray` for a bound `Source` or
   // `Sink` array `member` of the proc in the current function context.
@@ -231,7 +237,8 @@ class ChannelScope {
       const std::optional<std::vector<Expr*>>& dims,
       bool interface_channel = false,
       std::optional<ChannelStrictness> strictness = std::nullopt,
-      std::optional<FlowControl> flow_control = std::nullopt);
+      std::optional<FlowControl> flow_control = std::nullopt,
+      bool is_reserved_name = false);
 
   absl::Status DefineProtoChannelOrArray(
       ChannelOrArray array, dslx::ChannelTypeAnnotation* type_annot,
@@ -295,6 +302,8 @@ class ChannelScope {
   absl::flat_hash_map<std::pair<ProcId, const NameDef*>, ChannelOrArray>
       name_def_to_channel_or_array_;
   absl::flat_hash_map<std::string, ChannelArray*> subarrays_;
+  absl::flat_hash_map<std::string, std::pair<const Invocation*, const ProcDef*>>
+      reserved_set_names_;
 };
 
 }  // namespace xls::dslx

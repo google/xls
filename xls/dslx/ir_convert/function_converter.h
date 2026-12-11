@@ -598,6 +598,10 @@ class FunctionConverter {
                                                   const TypeInfo* ti);
   void PopulateChannelOrArrayIdToObject(const InterpValue& value,
                                         const ChannelOrArray& channel_or_array);
+  // Returns an error if `name` is set, since naming a channel that connects to
+  // an element of an io object array is not supported yet.
+  absl::Status CheckArrayElementNotNamed(
+      absl::optional_ref<const IoObjectName> name) const;
   // Returns the channel for a `bind`, creating it on first use so both ends
   // share it. The payload type comes from `member`'s own proc.
   absl::StatusOr<Channel*> GetOrDefineImplicitChannel(

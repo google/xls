@@ -59,6 +59,14 @@ bool IsBuiltinIoObjectDef(const StructDefBase* def) {
   return name == kBuiltinSourceStructName || name == kBuiltinSinkStructName;
 }
 
+bool IsChannelSetupMethod(const Function* f) {
+  if (!IsBuiltin(f) || !f->IsMethod()) {
+    return false;
+  }
+  const std::string_view name = f->identifier();
+  return name == "bind" || name == "forward" || name == "set_name";
+}
+
 std::optional<ChannelDirection> GetBuiltinIoObjectDirection(
     const StructDefBase* def) {
   if (!IsBuiltinIoObjectDef(def)) {
