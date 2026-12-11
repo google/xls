@@ -69,8 +69,8 @@ bool IsTestFn(const Function* fn);
 // `emit_cells!`).
 bool IsEmitMacro(const FormatMacro& node);
 
-// Returns true if `callee` refers to a builtin function. If `callee` isn't a
-// NameRef, then this always returns false.
+// Returns true if `callee` refers to a builtin function, either directly or
+// through a FunctionRef (e.g. a specialized mapper).
 //
 // If "target" is provided, only returns true iff it is a builtin function with
 // the given "target" name.

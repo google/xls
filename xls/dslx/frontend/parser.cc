@@ -3191,6 +3191,13 @@ absl::StatusOr<Expr*> Parser::ParseTermRhs(Expr* lhs, Bindings& outer_bindings,
         }
       }
 
+      if (lhs->kind() == AstNodeKind::kFunctionRef) {
+        // An invocation carries one list of explicit parametrics. Reject
+        // (f<N>)<M> here to avoid silently dropping one of the lists.
+        return ParseErrorStatus(Span(parametric_start, GetPos()),
+                                "Function already has explicit parametrics.");
+      }
+
       if (!has_open_paren) {
         if (lhs->kind() == AstNodeKind::kNumber) {
           return ParseErrorStatus(Span(parametric_start, GetPos()),
@@ -3408,6 +3415,22 @@ absl::StatusOr<Expr*> Parser::BuildEmitCellsMacro(
 absl::StatusOr<Expr*> Parser::BuildMacroOrInvocation(
     const Span& span, Bindings& bindings, Expr* callee, std::vector<Expr*> args,
     std::vector<ExprOrType> parametrics) {
+  if (auto* function_ref = dynamic_cast<FunctionRef*>(callee)) {
+    // Labeled assertions require direct invocation. Check the original callee
+    // before unwrapping a parenthesized specialization such as (assert!<N>).
+    std::optional<std::string_view> name = GetBuiltinFnName(function_ref);
+    if (name.has_value() && IsLabeledAssertionBuiltin(*name)) {
+      return ParseErrorStatus(
+          function_ref->span(),
+          absl::StrFormat("Invoke %s directly, with the argument list "
+                          "immediately after its parametric arguments.",
+                          *name));
+    }
+    // In (f<N>)(x), move the explicit parametrics onto the invocation so type
+    // inference uses N just as in f<N>(x).
+    parametrics = function_ref->explicit_parametrics();
+    callee = function_ref->callee();
+  }
   if (auto* name_ref = dynamic_cast<NameRef*>(callee)) {
     if (auto* builtin = TryGet<BuiltinNameDef*>(name_ref->name_def())) {
       std::string name = builtin->identifier();
@@ -3499,20 +3522,6 @@ absl::StatusOr<Expr*> Parser::BuildMacroOrInvocation(
         }
         XLS_RETURN_IF_ERROR(bindings.AddAssertionLabel(
             name, label->text(), label->span(), file_table()));
-      }
-    }
-  } else {
-    // A parenthesized specialization such as (assert!<N>)(...) puts a
-    // FunctionRef in the callee position, bypassing the direct builtin call.
-    for (auto* ref = dynamic_cast<FunctionRef*>(callee); ref != nullptr;
-         ref = dynamic_cast<FunctionRef*>(ref->callee())) {
-      std::optional<std::string_view> name = GetBuiltinFnName(ref->callee());
-      if (name.has_value() && IsLabeledAssertionBuiltin(*name)) {
-        return ParseErrorStatus(
-            ref->span(),
-            absl::StrFormat("Invoke %s directly, with the argument list "
-                            "immediately after its parametric arguments.",
-                            *name));
       }
     }
   }
