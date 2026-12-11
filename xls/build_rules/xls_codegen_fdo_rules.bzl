@@ -116,7 +116,7 @@ xls_ir_verilog_attrs = {
               "used.",
     ),
     "yosys_tool": attr.label(
-        default = Label("@at_clifford_yosys//:yosys"),
+        default = Label("@yosys//:yosys"),
         executable = True,
         cfg = "exec",
     ),
@@ -453,7 +453,7 @@ xls_ir_verilog_fdo = rule(
     doc = """A build rule that generates a Verilog file from an IR file using
 FDO (feedback-directed optimization).  Codegen args to activate FDO
 and provide required dependencies are automatically provided.  Default
-values for FDO parameters are provided but can be overridden in 
+values for FDO parameters are provided but can be overridden in
 "codegen_args {...}".
 
 In FDO mode, the codegen_arg "clock_period_ps" MUST be provided.

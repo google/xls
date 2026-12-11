@@ -1,0 +1,24 @@
+diff --git a/bazel/iverilog.bzl b/bazel/iverilog.bzl
+--- a/bazel/iverilog.bzl
++++ b/bazel/iverilog.bzl
+@@ -19,7 +19,7 @@ PLUGIN_HOST_LINKOPTS = select({
+         "-rdynamic",
+         "-ldl",
+     ],
+-    "@platforms//os:macos": [],
++    "@platforms//os:macos": ["-Wl,-export_dynamic"],
+     "@platforms//os:windows": [],
+     "//conditions:default": ["-ldl"],
+ })
+diff --git a/vvp/BUILD.bazel b/vvp/BUILD.bazel
+--- a/vvp/BUILD.bazel
++++ b/vvp/BUILD.bazel
+@@ -163,7 +163,7 @@ cc_binary(
+             "-ldl",
+             "-lpthread",
+         ],
+-        "@platforms//os:macos": [],
++        "@platforms//os:macos": ["-Wl,-export_dynamic"],
+         "@platforms//os:windows": [],
+         "//conditions:default": ["-ldl"],
+     }),
