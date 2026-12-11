@@ -37,7 +37,6 @@
 #include "absl/status/statusor.h"
 #include "absl/strings/str_format.h"
 #include "absl/types/optional_ref.h"
-#include "absl/types/span.h"
 #include "xls/common/status/ret_check.h"
 #include "xls/dslx/frontend/ast.h"
 #include "xls/dslx/frontend/pos.h"
@@ -545,16 +544,10 @@ class TypeInfo {
   void InsertInvocationData(const Invocation& invocation,
                             std::unique_ptr<InvocationData> data);
 
-  const absl::flat_hash_map<const Invocation*, std::unique_ptr<InvocationData>>&
-  invocations() const {
-    CHECK(IsRoot());
-    return invocations_;
-  }
-
   // Args:
-  //  module: The module that owns the AST nodes referenced in the (member)
+  //   module: The module that owns the AST nodes referenced in the (member)
   //    maps.
-  //  parent: Type information that should be queried from the same scope (i.e.
+  //   parent: Type information that should be queried from the same scope (i.e.
   //    if an AST node is not resolved in the local member maps, the lookup is
   //    then performed in the parent, and so on transitively).
   explicit TypeInfo(const FileTable& file_table, std::string_view name,
