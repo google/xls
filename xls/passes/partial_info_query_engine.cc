@@ -528,6 +528,8 @@ class PartialInfoVisitor : public DataflowVisitor<PartialInformation> {
       const PartialInformation& selector,
       absl::Span<const PartialInformation* const> data_sources,
       bool has_default_value) {
+    CHECK(!data_sources.empty());
+    const int64_t bit_count = data_sources.front()->BitCount();
     const PartialInformation* default_value = nullptr;
     if (has_default_value) {
       default_value = data_sources.back();
@@ -535,8 +537,7 @@ class PartialInfoVisitor : public DataflowVisitor<PartialInformation> {
     }
     absl::Span<const PartialInformation* const> cases = data_sources;
 
-    PartialInformation result =
-        PartialInformation::Impossible(cases.front()->BitCount());
+    PartialInformation result = PartialInformation::Impossible(bit_count);
 
     for (int64_t i = 0; i < cases.size(); ++i) {
       if (Bits::MinBitCountUnsigned(i) > selector.BitCount()) {
@@ -561,6 +562,7 @@ class PartialInfoVisitor : public DataflowVisitor<PartialInformation> {
       const PartialInformation& selector,
       absl::Span<const PartialInformation* const> data_sources,
       bool selector_can_be_zero) {
+    CHECK(!data_sources.empty());
     PartialInformation default_value = *data_sources.back();
     absl::Span<const PartialInformation* const> cases =
         data_sources.subspan(0, data_sources.size() - 1);
@@ -573,7 +575,7 @@ class PartialInfoVisitor : public DataflowVisitor<PartialInformation> {
     PartialInformation result =
         selector_can_be_zero
             ? default_value
-            : PartialInformation::Impossible(cases.front()->BitCount());
+            : PartialInformation::Impossible(default_value.BitCount());
 
     TernaryVector selector_target(cases.size(), TernaryValue::kUnknown);
     for (int64_t i = 0; i < cases.size(); ++i) {

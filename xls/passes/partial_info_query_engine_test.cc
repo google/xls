@@ -1477,6 +1477,74 @@ TEST_F(PartialInfoQueryEngineTest, SelHugeSelector) {
             engine.GetIntervals(expr.node()).Get({}));
 }
 
+TEST_F(PartialInfoQueryEngineTest, SelEmptyCases) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+
+  BValue selector = fb.Param("selector", p->GetBitsType(4));
+  BValue const_selector = fb.Literal(UBits(3, 4));
+  BValue def = fb.Param("def", p->GetBitsType(10));
+  BValue sel_param = fb.Select(selector, absl::Span<const BValue>{}, def);
+  BValue sel_const = fb.Select(const_selector, absl::Span<const BValue>{}, def);
+  fb.Tuple({sel_param, sel_const});
+
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  PartialInfoQueryEngine engine;
+  XLS_ASSERT_OK(engine.Populate(f));
+
+  PartialInformationTree def_given =
+      BitsLTT(def.node(), {Interval(UBits(100, 10), UBits(150, 10))});
+  XLS_ASSERT_OK(engine.ReplaceGiven(def.node(), def_given));
+
+  EXPECT_EQ(def_given.Get({}).RangeOrMaximal(),
+            engine.GetIntervals(sel_param.node()).Get({}));
+  EXPECT_EQ(def_given.Get({}).RangeOrMaximal(),
+            engine.GetIntervals(sel_const.node()).Get({}));
+
+  XLS_ASSERT_OK(engine.ReplaceGiven(
+      selector.node(),
+      BitsLTT(selector.node(), {Interval(UBits(2, 4), UBits(5, 4))})));
+  EXPECT_EQ(def_given.Get({}).RangeOrMaximal(),
+            engine.GetIntervals(sel_param.node()).Get({}));
+
+  XLS_ASSERT_OK(engine.ReplaceGiven(
+      selector.node(),
+      PartialInformationTree::CreateSingleElementTree(
+          selector.GetType(), PartialInformation::Impossible(4))));
+  EXPECT_EQ(IntervalSet(10), engine.GetIntervals(sel_param.node()).Get({}));
+}
+
+TEST_F(PartialInfoQueryEngineTest, SelEmptyCasesZeroBitSelector) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+
+  BValue selector = fb.Param("selector", p->GetBitsType(0));
+  BValue const_selector = fb.Literal(UBits(0, 0));
+  BValue def = fb.Param("def", p->GetBitsType(10));
+  BValue sel_param = fb.Select(selector, absl::Span<const BValue>{}, def);
+  BValue sel_const = fb.Select(const_selector, absl::Span<const BValue>{}, def);
+  fb.Tuple({sel_param, sel_const});
+
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  PartialInfoQueryEngine engine;
+  XLS_ASSERT_OK(engine.Populate(f));
+
+  PartialInformationTree def_given =
+      BitsLTT(def.node(), {Interval(UBits(100, 10), UBits(150, 10))});
+  XLS_ASSERT_OK(engine.ReplaceGiven(def.node(), def_given));
+
+  EXPECT_EQ(def_given.Get({}).RangeOrMaximal(),
+            engine.GetIntervals(sel_param.node()).Get({}));
+  EXPECT_EQ(def_given.Get({}).RangeOrMaximal(),
+            engine.GetIntervals(sel_const.node()).Get({}));
+
+  XLS_ASSERT_OK(engine.ReplaceGiven(
+      selector.node(),
+      PartialInformationTree::CreateSingleElementTree(
+          selector.GetType(), PartialInformation::Impossible(0))));
+  EXPECT_EQ(IntervalSet(10), engine.GetIntervals(sel_param.node()).Get({}));
+}
+
 TEST_F(PartialInfoQueryEngineTest, OneHotSelect) {
   auto p = CreatePackage();
   FunctionBuilder fb(TestName(), p.get());
@@ -1643,6 +1711,32 @@ TEST_F(PartialInfoQueryEngineTest, PrioritySel) {
   EXPECT_EQ(IntervalSet::Combine(x_given.Get({}).RangeOrMaximal(),
                                  IntervalSet::Precise(UBits(0, 10))),
             engine.GetIntervals(expr.node()).Get({}));
+}
+
+TEST_F(PartialInfoQueryEngineTest, PrioritySelEmptyCases) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+
+  BValue selector = fb.Param("selector", p->GetBitsType(0));
+  BValue def = fb.Param("def", p->GetBitsType(10));
+  BValue expr = fb.PrioritySelect(selector, absl::Span<const BValue>{}, def);
+
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  PartialInfoQueryEngine engine;
+  XLS_ASSERT_OK(engine.Populate(f));
+
+  PartialInformationTree def_given =
+      BitsLTT(def.node(), {Interval(UBits(100, 10), UBits(150, 10))});
+  XLS_ASSERT_OK(engine.ReplaceGiven(def.node(), def_given));
+
+  EXPECT_EQ(def_given.Get({}).RangeOrMaximal(),
+            engine.GetIntervals(expr.node()).Get({}));
+
+  XLS_ASSERT_OK(engine.ReplaceGiven(
+      selector.node(),
+      PartialInformationTree::CreateSingleElementTree(
+          selector.GetType(), PartialInformation::Impossible(0))));
+  EXPECT_EQ(IntervalSet(10), engine.GetIntervals(expr.node()).Get({}));
 }
 
 TEST_F(PartialInfoQueryEngineTest, SignExtend) {
