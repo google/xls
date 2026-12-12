@@ -104,8 +104,15 @@ class optional {
   constexpr explicit operator bool() const noexcept { return has_value_; }
   constexpr bool has_value() const noexcept { return has_value_; }
 
+#ifdef __DARDANELLES__
+  constexpr const T& value() const& { return value_; }
+  constexpr T& value() & { return value_; }
+  constexpr const T&& value() const&& { return static_cast<const T&&>(value_); }
+  constexpr T&& value() && { return static_cast<T&&>(value_); }
+#else
   constexpr const T value() const& { return value_; }
   constexpr T value() & { return value_; }
+#endif
 
   template <typename U>
   constexpr T value_or(U&& default_value) const& {

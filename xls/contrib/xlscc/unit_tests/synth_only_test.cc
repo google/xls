@@ -202,6 +202,28 @@ TEST_F(SynthOnlyTest, MutableStdArrayElementReadsInExpressions) {
   RunAcDatatypeTest({{"a", 9}, {"b", 4}}, (9 - 4) + 7 + 1, content);
 }
 
+TEST_F(SynthOnlyTest, StdOptionalValueWithoutDardanellesPreservesClassic) {
+  // Explicitly tests current classic XLS[cc] behavior, which intentionally
+  // breaks standard C++ `std::optional::value()` requirements by returning by
+  // value rather than by reference (so `oc.value().inc()` mutates a temporary
+  // copy instead of the contained value).
+  const std::string content = R"(
+    #ifdef __DARDANELLES__
+    #error Test for non-dardanelles behavior
+    #endif
+    #include <optional>
+    struct Counter {
+      int v;
+      void inc() { v += 1; }
+    };
+    long long my_package(long long x) {
+      std::optional<Counter> oc(Counter{static_cast<int>(x)});
+      oc.value().inc();
+      return oc.value().v;
+    })";
+  RunAcDatatypeTest({{"x", 5}}, 5, content);
+}
+
 }  // namespace
 
 }  // namespace xlscc
