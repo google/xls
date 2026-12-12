@@ -3252,10 +3252,6 @@ TEST(IrFuzzTest, CheckWithResultCheck) {
 FUZZ_TEST(IrFuzzTest, Z3TranslationTest)
     .WithDomains(WithResultCheck(
         PackageDomainBuilder()
-            .NoDefineFunction()
-            .NoInvoke()
-            .NoClz()
-            .NoCtz()
             .WithParamBits(20)
             .WithoutOperations(
                 {// We might try to look at the tuple elements which means that
