@@ -83,9 +83,10 @@ using AnalysisType = NarrowingPass::AnalysisType;
 
 class SpecializedQueryEngines {
  public:
-  SpecializedQueryEngines(AnalysisType type, PredicateDominatorAnalysis& pda,
+  SpecializedQueryEngines(AnalysisType type,
+                          std::optional<PredicateDominatorAnalysis> pda,
                           AliasingQueryEngine& base)
-      : type_(type), base_(base), pda_(pda) {}
+      : type_(type), base_(base), pda_(std::move(pda)) {}
   const QueryEngine& ForSelect(PredicateState state) const {
     if (type_ != AnalysisType::kRangeWithContext ||
         !base_.IsPredicatePossible(state)) {
@@ -100,7 +101,8 @@ class SpecializedQueryEngines {
     if (type_ != AnalysisType::kRangeWithContext) {
       return base_;
     }
-    return ForSelect(pda_.GetSingleNearestPredicate(node));
+    CHECK(pda_.has_value());
+    return ForSelect(pda_->GetSingleNearestPredicate(node));
   }
 
   absl::Status AddAlias(Node* new_node, Node* alias_target) const {
@@ -110,7 +112,7 @@ class SpecializedQueryEngines {
  private:
   AnalysisType type_;
   AliasingQueryEngine& base_;
-  const PredicateDominatorAnalysis& pda_;
+  std::optional<PredicateDominatorAnalysis> pda_;
   mutable absl::flat_hash_map<PredicateState, std::unique_ptr<QueryEngine>>
       engines_;
 };
@@ -2296,15 +2298,17 @@ RedundancyGuard NarrowingPass::GetRedundancyGuard(
 absl::StatusOr<bool> NarrowingPass::RunOnFunctionBaseInternal(
     FunctionBase* f, const OptimizationPassOptions& options,
     PassResults* results, OptimizationContext& context) const {
+  AnalysisType analysis = RealAnalysis(options);
   XLS_ASSIGN_OR_RETURN(AliasingQueryEngine query_engine,
-                       GetQueryEngine(f, RealAnalysis(options), context));
+                       GetQueryEngine(f, analysis, context));
 
-  XLS_ASSIGN_OR_RETURN(PredicateDominatorAnalysis pda,
-                       PredicateDominatorAnalysis::Run(f, context));
-  SpecializedQueryEngines sqe(RealAnalysis(options), pda, query_engine);
+  std::optional<PredicateDominatorAnalysis> pda;
+  if (analysis == AnalysisType::kRangeWithContext) {
+    XLS_ASSIGN_OR_RETURN(pda, PredicateDominatorAnalysis::Run(f, context));
+  }
+  SpecializedQueryEngines sqe(analysis, std::move(pda), query_engine);
 
-  NarrowVisitor narrower(sqe, RealAnalysis(options), options,
-                         options.splits_enabled());
+  NarrowVisitor narrower(sqe, analysis, options, options.splits_enabled());
 
   XLS_ASSIGN_OR_RETURN(std::vector<Node*> topo_sort_nodes, context.TopoSort(f));
   for (Node* node : topo_sort_nodes) {
