@@ -1544,6 +1544,16 @@ TEST_F(ReassociationPassTest, NegateNotPulledUpThroughSignExtend) {
   //            m::Add(m::Add(m::Param("x1"), m::Literal()), m::Param("x2"))));
 }
 
+TEST_F(ReassociationPassTest, ZeroWidthZeroExtend) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  fb.ZeroExtend(fb.Param("x", p->GetBitsType(0)), 0);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  ScopedVerifyEquivalence sve(f);
+  EXPECT_THAT(Run(p.get()), IsOkAndHolds(false));
+  EXPECT_THAT(f->return_value(), m::ZeroExt(m::Param("x")));
+}
+
 void IrFuzzReassociation(FuzzPackageWithArgs fuzz_package_with_args) {
   ReassociationPass pass;
   OptimizationPassChangesOutputs(std::move(fuzz_package_with_args), pass);

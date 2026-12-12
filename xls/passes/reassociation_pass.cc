@@ -645,7 +645,12 @@ class OneShotReassociationVisitor : public DfsVisitorWithDefault {
   }
 
   absl::Status HandleZeroExtend(ExtendOp* ext) override {
-    return HandleZeroExtLike(*ZeroExtLike::Make(ext, query_engine_));
+    std::optional<ZeroExtLike> ext_like = ZeroExtLike::Make(ext, query_engine_);
+    if (!ext_like) {
+      // Zero-width extensions are not ZeroExtLike.
+      return DefaultHandler(ext);
+    }
+    return HandleZeroExtLike(*ext_like);
   }
 
   absl::Status HandleSignExtend(ExtendOp* ext) override {
