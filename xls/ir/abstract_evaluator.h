@@ -225,6 +225,9 @@ class AbstractEvaluator {
 
   Element SLessThan(Span a, Span b) {
     CHECK_EQ(a.size(), b.size());
+    if (a.empty()) {
+      return Zero();
+    }
     Element same_sign = Xnor(a.back(), b.back());
     if (a.size() == 1) {
       // If 1 bit then slessthen if not the same sign and a is negative.

@@ -999,6 +999,13 @@ TYPED_TEST(AbstractEvaluatorTest, SLessThan) {
   EXPECT_EQ(eval.SLessThan(ToBoxedVector(a), ToBoxedVector(b)).value, 0);
 }
 
+TYPED_TEST(AbstractEvaluatorTest, SLessThanZeroBit) {
+  typename TestFixture::Evaluator eval;
+  Bits empty = UBits(0, 0);
+  EXPECT_FALSE(
+      eval.SLessThan(ToBoxedVector(empty), ToBoxedVector(empty)).value);
+}
+
 TYPED_TEST(AbstractEvaluatorTest, PrioritySelect) {
   typename TestFixture::Evaluator eval;
   auto test_eq = [&](int64_t expected, const Bits& selector,
