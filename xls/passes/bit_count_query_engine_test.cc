@@ -1392,5 +1392,34 @@ TEST_F(BitCountQueryEngineTest, ZeroBitAddAndSubDoNotCrash) {
   EXPECT_THAT(qe.KnownLeadingSignBits(sum.node()), Optional(0));
   EXPECT_THAT(qe.KnownLeadingSignBits(diff.node()), Optional(0));
 }
+
+TEST_F(BitCountQueryEngineTest, MergeWithGivenUpgradesLeadingSignBits) {
+  class TestBitCountQueryEngine : public BitCountQueryEngine {
+   public:
+    using BitCountQueryEngine::MergeWithGiven;
+  };
+  TestBitCountQueryEngine qe;
+
+  internal::LeadingBits zeros = internal::LeadingBits::KnownZeros(2);
+  XLS_ASSERT_OK(qe.MergeWithGiven(zeros, internal::LeadingBits::SignValues(4)));
+  EXPECT_EQ(zeros.leading_zeros(), 4);
+  EXPECT_EQ(zeros.leading_signs(), 4);
+
+  internal::LeadingBits more_zeros = internal::LeadingBits::KnownZeros(4);
+  XLS_ASSERT_OK(
+      qe.MergeWithGiven(more_zeros, internal::LeadingBits::SignValues(2)));
+  EXPECT_EQ(more_zeros.leading_zeros(), 4);
+  EXPECT_EQ(more_zeros.leading_signs(), 4);
+
+  internal::LeadingBits signs = internal::LeadingBits::SignValues(4);
+  XLS_ASSERT_OK(qe.MergeWithGiven(signs, internal::LeadingBits::KnownOnes(2)));
+  EXPECT_EQ(signs.leading_ones(), 4);
+  EXPECT_EQ(signs.leading_signs(), 4);
+
+  internal::LeadingBits zero_size = internal::LeadingBits::ZeroSize();
+  XLS_ASSERT_OK(
+      qe.MergeWithGiven(zero_size, internal::LeadingBits::ZeroSize()));
+  EXPECT_EQ(zero_size.leading_signs(), 0);
+}
 }  // namespace
 }  // namespace xls
