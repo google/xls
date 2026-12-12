@@ -2014,6 +2014,18 @@ TEST_F(ArraySimplificationPassTest, SimplifySelectOfArraysWithOneHotSelect) {
                                        {m::Param("b"), m::Param("d")})));
 }
 
+TEST_F(ArraySimplificationPassTest, EmptyArrayDoesNotCrash) {
+  Package* p = GetPackage();
+  FunctionBuilder fb(TestName(), p);
+  BValue empty_array = fb.Array({}, p->GetBitsType(32));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(empty_array));
+  PassResults results;
+  OptimizationContext context;
+  EXPECT_THAT(ArraySimplificationPass().RunOnFunctionBase(
+                  f, OptimizationPassOptions(), &results, context),
+              IsOkAndHolds(false));
+}
+
 void IrFuzzArraySimplification(FuzzPackageWithArgs fuzz_package_with_args) {
   ArraySimplificationPass pass;
   OptimizationPassChangesOutputs(std::move(fuzz_package_with_args), pass);

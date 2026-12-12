@@ -1322,6 +1322,9 @@ absl::StatusOr<SimplifyResult> SimplifyArray(Array* array,
   //
   //   ArrayIndex(A, {i, j})
   //
+  if (array->operand_count() == 0) {
+    return SimplifyResult::Unchanged();
+  }
   Node* origin_array = nullptr;
   std::optional<std::vector<Node*>> common_index_prefix;
   // Since the prefix is the same if any array-index is known-in-bounds the
