@@ -38,6 +38,7 @@
 #include "xls/ir/value.h"
 #include "xls/passes/optimization_pass.h"
 #include "xls/passes/pass_base.h"
+#include "xls/solvers/ir_equivalence_testutils.h"
 
 namespace m = ::xls::op_matchers;
 
@@ -207,6 +208,41 @@ TEST_F(BaseProcStateFSMPassTest, LiteralChainDecoupled) {
   EXPECT_THAT(proc->next_values(),
               UnorderedElementsAre(
                   m::Next(m::StateElement("state_machine_x"), ::testing::_)));
+}
+
+TEST_F(BaseProcStateFSMPassTest, ConsecutiveLiteralChainsConvertedInSingleRun) {
+  auto p = CreatePackage();
+  TokenlessProcBuilder pb(NewStyleProc{}, TestName(), "tkn", p.get());
+  BSendChannel out = pb.AddOutputChannel("out", p->GetBitsType(32));
+  BStateElement x_elem = pb.StateElement("x", Value(UBits(100, 32)),
+                                         /*non_synthesizable=*/false);
+  BStateElement y_elem = pb.StateElement("y", Value(UBits(300, 32)),
+                                         /*non_synthesizable=*/false);
+  BValue x = pb.StateRead(x_elem);
+  BValue y = pb.StateRead(y_elem);
+  BValue send = pb.Send(out, pb.Add(x, y));
+  pb.Next(x_elem, pb.Literal(Value(UBits(200, 32))));
+  pb.Next(y_elem, pb.Literal(Value(UBits(400, 32))));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+
+  solvers::ScopedVerifyProcEquivalence svpe(proc, /*activation_count=*/3,
+                                            /*include_state=*/false);
+  EXPECT_THAT(Run(p.get()), IsOkAndHolds(true));
+  EXPECT_EQ(proc->GetStateElementCount(), 2);
+  EXPECT_EQ(proc->GetStateElement(0)->type()->GetFlatBitCount(), 1);
+  EXPECT_EQ(proc->GetStateElement(1)->type()->GetFlatBitCount(), 1);
+  EXPECT_THAT(send.node(),
+              m::Send(m::Literal(Value::Token()),
+                      m::Add(m::Select(m::StateRead("state_machine_x"),
+                                       /*cases=*/{m::Literal(100)},
+                                       /*default_value=*/m::Literal(200)),
+                             m::Select(m::StateRead("state_machine_y"),
+                                       /*cases=*/{m::Literal(300)},
+                                       /*default_value=*/m::Literal(400)))));
+  EXPECT_THAT(proc->next_values(),
+              UnorderedElementsAre(
+                  m::Next(m::StateElement("state_machine_x"), ::testing::_),
+                  m::Next(m::StateElement("state_machine_y"), ::testing::_)));
 }
 
 INSTANTIATE_TEST_SUITE_P(NextValueTypes, ProcStateFSMPassTest,

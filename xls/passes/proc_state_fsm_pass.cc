@@ -173,7 +173,10 @@ absl::Status ConstantChainToStateMachine(Proc* proc,
 absl::StatusOr<bool> ConvertConstantChainsToStateMachines(
     Proc* proc, QueryEngine& query_engine) {
   bool changed = false;
-  for (int64_t i = 0; i < proc->GetStateElementCount(); ++i) {
+  // Iterate in reverse so removing state element `i` (and appending the
+  // replacement state machine element at the end) neither skips unvisited
+  // elements nor revisits newly created state machines.
+  for (int64_t i = proc->GetStateElementCount() - 1; i >= 0; --i) {
     const absl::btree_set<Next*, Node::NodeIdLessThan>& next_values =
         proc->next_values(proc->GetStateElement(i));
     if (next_values.size() != 1) {

@@ -3276,6 +3276,7 @@ cc_test(
         "//xls/ir:ir_matcher",
         "//xls/ir:ir_test_base",
         "//xls/ir:value",
+        "//xls/solvers:ir_equivalence_testutils",
         "@abseil-cpp//absl/base:core_headers",
         "@abseil-cpp//absl/status:status_matchers",
         "@abseil-cpp//absl/status:statusor",
