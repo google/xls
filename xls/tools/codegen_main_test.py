@@ -275,6 +275,40 @@ class CodeGenMainTest(parameterized.TestCase):
     ]).decode('utf-8')
     self.assertIn('module foo_qux_baz(', verilog)
 
+  @parameterized.named_parameters(
+      ('sv_keyword_in_verilog_mode', 'logic', 'logic_'),
+      ('invalid_identifier_chars', 'foo.bar', 'foo_bar'),
+  )
+  def test_invalid_module_name_rejected_unless_allowed(
+      self, bad_name, expected_sanitized
+  ):
+    ir_file = self.create_tempfile(content=NOT_ADD_IR)
+    base_cmd = [
+        CODEGEN_MAIN_PATH,
+        '--generator=combinational',
+        '--nouse_system_verilog',
+        '--top=not_add',
+        f'--module_name={bad_name}',
+        ir_file.full_path,
+    ]
+    rejected = subprocess.run(
+        base_cmd, capture_output=True, text=True, check=False
+    )
+    self.assertNotEqual(rejected.returncode, 0)
+    self.assertIn(
+        f'Module name `{bad_name}` is not a valid SystemVerilog identifier',
+        rejected.stderr,
+    )
+
+    allowed = subprocess.run(
+        [*base_cmd, '--allow_invalid_module_name'],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    self.assertEqual(allowed.returncode, 0, allowed.stderr)
+    self.assertIn(f'module {expected_sanitized}(', allowed.stdout)
+
   def test_pipeline_system_verilog(self):
     verilog_path = test_base.create_named_output_text_file('sha256.sv')
     subprocess.check_call([

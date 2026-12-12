@@ -62,6 +62,15 @@ TEST(CodegenFlagsTest, MaxTraceVerbosityFlagPropagated) {
   EXPECT_EQ(proto.max_trace_verbosity(), 3);
 }
 
+TEST(CodegenFlagsTest, AllowInvalidModuleNameFlagPropagated) {
+  absl::FlagSaver flag_saver;
+  ParseFlagsForTest({"--allow_invalid_module_name"});
+
+  XLS_ASSERT_OK_AND_ASSIGN(CodegenFlagsProto proto, GetCodegenFlags());
+  EXPECT_TRUE(proto.has_allow_invalid_module_name());
+  EXPECT_TRUE(proto.allow_invalid_module_name());
+}
+
 class CodegenFlagsProtoConflictTest
     : public ::testing::TestWithParam<std::string> {};
 
@@ -78,13 +87,12 @@ TEST_P(CodegenFlagsProtoConflictTest, RejectsCombiningProtoAndIndividualFlag) {
                        HasSubstr("Cannot combine 'codegen_options_proto'")));
 }
 
-INSTANTIATE_TEST_SUITE_P(IndividualFlags, CodegenFlagsProtoConflictTest,
-                         ::testing::Values("--generator=combinational",
-                                           "--flop_inputs_kind=skid",
-                                           "--flop_outputs_kind=skid",
-                                           "--nopreserve_ports",
-                                           "--max_trace_verbosity=1",
-                                           "--nomaterialize_internal_fifos"));
+INSTANTIATE_TEST_SUITE_P(
+    IndividualFlags, CodegenFlagsProtoConflictTest,
+    ::testing::Values("--generator=combinational", "--flop_inputs_kind=skid",
+                      "--flop_outputs_kind=skid", "--nopreserve_ports",
+                      "--max_trace_verbosity=1", "--allow_invalid_module_name",
+                      "--nomaterialize_internal_fifos"));
 
 }  // namespace
 }  // namespace xls

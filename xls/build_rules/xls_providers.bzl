@@ -120,6 +120,8 @@ CODEGEN_FIELDS = {
                        "input and flops is added to the block.",
     "module_name": "Explicit name to use for the generated module; if not " +
                    "provided the mangled IR function name is used.",
+    "allow_invalid_module_name": "If true, allow module names that require Verilog identifier " +
+                                 "sanitization instead of returning an error.",
     "output_port_name": "Explicit name to use for the output port; if not " +
                         "provided the name \"out\" will be used (only applies to functions).",
     "reset": "Name of the reset signal.",
