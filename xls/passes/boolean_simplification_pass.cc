@@ -353,8 +353,10 @@ class BooleanFlowTracker : public DfsVisitorWithDefault {
     XLS_RET_CHECK(2 <= operands.size() && operands.size() <= 3);
     FunctionBase* f = original->function_base();
     if (bits.IsAllOnes()) {
-      return f->MakeNode<Literal>(original->loc(),
-                                  Value(SBits(-1, original->BitCountOrDie())));
+      // Use Bits::AllOnes rather than SBits(-1, ...) because SBits(-1, 0) fails
+      // for zero-bit widths.
+      return f->MakeNode<Literal>(
+          original->loc(), Value(Bits::AllOnes(original->BitCountOrDie())));
     }
     if (bits.IsZero()) {
       return f->MakeNode<Literal>(original->loc(),

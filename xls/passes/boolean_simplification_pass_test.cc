@@ -36,6 +36,7 @@
 #include "xls/passes/dce_pass.h"
 #include "xls/passes/optimization_pass.h"
 #include "xls/passes/pass_base.h"
+#include "xls/solvers/ir_equivalence_testutils.h"
 
 namespace m = ::xls::op_matchers;
 
@@ -43,6 +44,7 @@ namespace xls {
 namespace {
 
 using ::absl_testing::IsOkAndHolds;
+using ::xls::solvers::ScopedVerifyEquivalence;
 
 class BooleanSimplificationPassTest : public IrTestBase {
  protected:
@@ -300,6 +302,19 @@ fn f(x: bits[3], y: bits[3], z: bits[3]) -> bits[3] {
 )");
 }
 #endif
+
+TEST_F(BooleanSimplificationPassTest, ZeroBitTautologyDoesNotCrash) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(0));
+  BValue y = fb.Param("y", p->GetBitsType(0));
+  BValue nx = fb.Not(x);
+  fb.Or({x, nx, y});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  ScopedVerifyEquivalence sve(f);
+  EXPECT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(), m::Literal(UBits(0, 0)));
+}
 
 }  // namespace
 }  // namespace xls
