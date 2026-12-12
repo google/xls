@@ -14,6 +14,7 @@
 
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -23,7 +24,6 @@
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/str_format.h"
-#include "absl/strings/strip.h"
 #include "absl/types/span.h"
 #include "xls/codegen/vast/vast.h"
 #include "xls/common/file/filesystem.h"
@@ -51,28 +51,31 @@ static absl::Status SetUpIncludes(const std::filesystem::path& temp_dir,
 }
 
 absl::StatusOr<std::pair<std::string, std::string>> InvokeIverilog(
-    absl::Span<const std::string> args) {
+    absl::Span<const std::string> args, const std::string& source_path) {
   std::vector<std::string> args_vec;
   XLS_ASSIGN_OR_RETURN(std::filesystem::path iverilog_path,
-                       GetXlsRunfilePath("iverilog-bin", "com_icarus_iverilog"));
+                       GetXlsRunfilePath("driver/iverilog", "iverilog"));
+  XLS_ASSIGN_OR_RETURN(std::filesystem::path ivl_base,
+                       GetXlsRunfilePath("ivl_base", "iverilog"));
   args_vec.push_back(iverilog_path.string());
-  args_vec.push_back("-B");
-  args_vec.push_back(
-      std::string(absl::StripSuffix(iverilog_path.string(), "iverilog-bin")));
   args_vec.insert(args_vec.end(), args.begin(), args.end());
-  return SubprocessResultToStrings(
-      SubprocessErrorAsStatus(InvokeSubprocess(args_vec)));
+  // POSIX option parsing stops at the first source file.
+  args_vec.push_back(source_path);
+  // The registry driver locates ivl before parsing command-line flags.
+  return SubprocessResultToStrings(SubprocessErrorAsStatus(InvokeSubprocess(
+      args_vec, std::nullopt, std::nullopt, {{"IVL_BASE", ivl_base.string()}})));
 }
 
 absl::StatusOr<std::pair<std::string, std::string>> InvokeVvp(
     absl::Span<const std::string> args) {
   std::vector<std::string> args_vec;
-  XLS_ASSIGN_OR_RETURN(std::filesystem::path iverilog_path,
-                       GetXlsRunfilePath("vvp-bin", "com_icarus_iverilog"));
-  args_vec.push_back(iverilog_path.string());
+  XLS_ASSIGN_OR_RETURN(std::filesystem::path vvp_path,
+                       GetXlsRunfilePath("vvp/vvp", "iverilog"));
+  XLS_ASSIGN_OR_RETURN(std::filesystem::path ivl_base,
+                       GetXlsRunfilePath("ivl_base", "iverilog"));
+  args_vec.push_back(vvp_path.string());
   args_vec.push_back("-M");
-  args_vec.push_back(
-      std::string(absl::StripSuffix(iverilog_path.string(), "vvp-bin")));
+  args_vec.push_back(ivl_base.string());
   args_vec.insert(args_vec.end(), args.begin(), args.end());
   return SubprocessResultToStrings(
       SubprocessErrorAsStatus(InvokeSubprocess(args_vec)));
@@ -113,10 +116,10 @@ class IcarusVerilogSimulator : public VerilogSimulator {
     XLS_ASSIGN_OR_RETURN(TempFile temp_out, TempFile::Create(".out"));
 
     CHECK_OK(SetUpIncludes(temp_dir, includes));
-    std::vector<std::string> args = {top_v_path, "-o", temp_out.path().string(),
-                                     "-I", temp_dir.string()};
+    std::vector<std::string> args = {"-o", temp_out.path().string(), "-I",
+                                     temp_dir.string()};
     AppendMacroDefinitionsToArgs(macro_definitions, args);
-    XLS_RETURN_IF_ERROR(InvokeIverilog(args).status());
+    XLS_RETURN_IF_ERROR(InvokeIverilog(args, top_v_path).status());
 
     return InvokeVvp({temp_out.path().string()});
   }
@@ -140,10 +143,10 @@ class IcarusVerilogSimulator : public VerilogSimulator {
 
     CHECK_OK(SetUpIncludes(temp_dir, includes));
 
-    std::vector<std::string> args = {top_v_path, "-o", temp_out.path().string(),
-                                     "-I", temp_dir.string()};
+    std::vector<std::string> args = {"-o", temp_out.path().string(), "-I",
+                                     temp_dir.string()};
     AppendMacroDefinitionsToArgs(macro_definitions, args);
-    XLS_RETURN_IF_ERROR(InvokeIverilog(args).status());
+    XLS_RETURN_IF_ERROR(InvokeIverilog(args, top_v_path).status());
 
     return absl::OkStatus();
   }
