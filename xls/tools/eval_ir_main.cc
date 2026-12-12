@@ -199,8 +199,7 @@ ABSL_FLAG(bool, test_llvm_jit, false,
           "If true, then run the JIT and compare the results against the "
           "interpereter.");
 ABSL_FLAG(int64_t, llvm_opt_level, 3,
-          "The optimization level of the LLVM JIT. Valid values are from 0 (no "
-          "optimizations) to 3 (maximum optimizations).");
+          "LLVM optimization level for IR and machine code, from 0 to 3.");
 ABSL_FLAG(std::string, output_results_proto, "",
           "If non-empty, write a text EvaluatorResultsProto (one entry per "
           "argset) to the given file path.");

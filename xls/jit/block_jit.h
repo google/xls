@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <initializer_list>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -75,10 +76,12 @@ class BlockJit {
 
   static absl::StatusOr<std::unique_ptr<BlockJit>> Create(
       Block* block, bool support_observer_callbacks = false,
-      int64_t opt_level = LlvmCompiler::kDefaultOptLevel);
+      int64_t opt_level = LlvmCompiler::kDefaultOptLevel,
+      std::optional<int64_t> codegen_opt_level = std::nullopt);
   static absl::StatusOr<std::unique_ptr<BlockJit>> Create(
       const BlockElaboration& elab, bool support_observer_callbacks = false,
-      int64_t opt_level = LlvmCompiler::kDefaultOptLevel);
+      int64_t opt_level = LlvmCompiler::kDefaultOptLevel,
+      std::optional<int64_t> codegen_opt_level = std::nullopt);
 
   static absl::StatusOr<std::unique_ptr<BlockJit>> CreateFromAot(
       const AotEntrypointProto& entrypoint,
@@ -305,10 +308,12 @@ class JitBlockEvaluator : public BlockEvaluator {
  public:
   explicit constexpr JitBlockEvaluator(
       bool supports_observer = false,
-      int64_t opt_level = LlvmCompiler::kDefaultOptLevel)
+      int64_t opt_level = LlvmCompiler::kDefaultOptLevel,
+      std::optional<int64_t> codegen_opt_level = std::nullopt)
       : BlockEvaluator(supports_observer ? "ObservableJit" : "Jit"),
         supports_observer_(supports_observer),
-        opt_level_(opt_level) {}
+        opt_level_(opt_level),
+        codegen_opt_level_(codegen_opt_level.value_or(opt_level)) {}
   absl::StatusOr<JitRuntime*> GetRuntime(BlockContinuation* cont) const;
 
  protected:
@@ -320,6 +325,7 @@ class JitBlockEvaluator : public BlockEvaluator {
  private:
   bool supports_observer_;
   int64_t opt_level_;
+  int64_t codegen_opt_level_;
 };
 
 inline constexpr JitBlockEvaluator kJitBlockEvaluator(false);

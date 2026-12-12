@@ -355,6 +355,7 @@ cc_binary(
         "//xls/ir:value",
         "//xls/ir:value_utils",
         "//xls/jit:block_jit",
+        "//xls/jit:jit_evaluator_options",
         "//xls/jit:jit_proc_runtime",
         "//xls/jit:jit_runtime",
         "@abseil-cpp//absl/algorithm:container",
