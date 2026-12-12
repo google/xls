@@ -32,6 +32,7 @@
 #include "xls/common/status/status_macros.h"
 #include "xls/examples/sample_packages.h"
 #include "xls/fuzzer/ir_fuzzer/ir_fuzz_domain.h"
+#include "xls/fuzzer/ir_fuzzer/ir_fuzz_test_library.h"
 #include "xls/ir/bits.h"
 #include "xls/ir/channel.h"
 #include "xls/ir/function.h"
@@ -482,6 +483,18 @@ void DefaultPipelineFinishes(std::shared_ptr<Package> package) {
 }
 
 FUZZ_TEST(IrFuzzTest, DefaultPipelineFinishes).WithDomains(IrFuzzDomain());
+
+void DefaultPipelinePreservesOutputs(
+    FuzzPackageWithArgs fuzz_package_with_args) {
+  std::unique_ptr<OptimizationCompoundPass> pipeline =
+      CreateOptimizationPassPipeline();
+  OptimizationPassOptions options;
+  options.bisect_limit = kMaxPassCount;
+  OptimizationPassChangesOutputs(std::move(fuzz_package_with_args), *pipeline,
+                                 options);
+}
+FUZZ_TEST(IrFuzzTest, DefaultPipelinePreservesOutputs)
+    .WithDomains(IrFuzzDomainWithArgs(/*arg_set_count=*/10));
 
 TEST_F(OptimizationPipelineTest, ArrayUpdateOptimizationsConverge) {
   auto p = CreatePackage();

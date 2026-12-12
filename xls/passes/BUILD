@@ -378,6 +378,7 @@ cc_test(
         "//xls/common/status:status_macros",
         "//xls/examples:sample_packages",
         "//xls/fuzzer/ir_fuzzer:ir_fuzz_domain",
+        "//xls/fuzzer/ir_fuzzer:ir_fuzz_test_library",
         "//xls/ir",
         "//xls/ir:bits",
         "//xls/ir:channel",
