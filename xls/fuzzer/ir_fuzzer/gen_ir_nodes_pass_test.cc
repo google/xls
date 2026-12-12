@@ -12,10 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <cstdint>
 #include <string>
+#include <vector>
 
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "xls/common/status/matchers.h"
 #include "xls/fuzzer/ir_fuzzer/fuzz_program.pb.h"
@@ -23,6 +26,7 @@
 #include "xls/ir/bits.h"
 #include "xls/ir/ir_matcher.h"
 #include "xls/ir/lsb_or_msb.h"
+#include "xls/ir/node.h"
 
 namespace m = ::xls::op_matchers;
 
@@ -2124,6 +2128,57 @@ TEST(GenIrNodesPassTest, SelectNeedingDefault) {
       )");
   auto expected_ir_node =
       m::Select(m::Param("p0"), {m::Param("p1")}, m::ZeroExt(m::Param("p0")));
+  XLS_ASSERT_OK(EquateProtoToIrTest(proto_string, expected_ir_node));
+}
+
+TEST(GenIrNodesPassTest, SelectWith64BitSelectorAndManyCases) {
+  // 64 cases can never cover a 64-bit selector, so a default is required.
+  std::string case_idxs;
+  for (int64_t i = 0; i < 64; ++i) {
+    absl::StrAppend(&case_idxs, "case_idxs { list_idx: 1 }\n");
+  }
+  std::string proto_string = absl::StrFormat(
+      R"(
+        combine_list_method: LAST_ELEMENT_METHOD
+        fuzz_ops {
+          param {
+            type {
+              bits {
+                bit_width: 64
+              }
+            }
+          }
+        }
+        fuzz_ops {
+          param {
+            type {
+              bits {
+                bit_width: 10
+              }
+            }
+          }
+        }
+        fuzz_ops {
+          select {
+            selector_idx {
+              list_idx: 0
+            }
+            %s
+            default_value_idx {
+              list_idx: 1
+            }
+            cases_and_default_type {
+              bits {
+                bit_width: 10
+              }
+            }
+          }
+        }
+      )",
+      case_idxs);
+  std::vector<testing::Matcher<const Node*>> expected_cases(64, m::Param("p1"));
+  auto expected_ir_node =
+      m::Select(m::Param("p0"), expected_cases, m::Param("p1"));
   XLS_ASSERT_OK(EquateProtoToIrTest(proto_string, expected_ir_node));
 }
 

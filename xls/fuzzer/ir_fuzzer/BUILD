@@ -165,6 +165,7 @@ cc_test(
         "//xls/ir",
         "//xls/ir:bits",
         "//xls/ir:ir_matcher",
+        "@abseil-cpp//absl/strings",
         "@abseil-cpp//absl/strings:str_format",
         "@googletest//:gtest",
     ],

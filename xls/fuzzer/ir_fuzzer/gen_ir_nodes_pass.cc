@@ -374,27 +374,23 @@ void GenIrNodesPass::HandleLiteral(const FuzzLiteralProto& literal) {
 
 void GenIrNodesPass::HandleSelect(const FuzzSelectProto& select) {
   BValue selector = GetBitsOperand(select.selector_idx());
-  int64_t max_case_count = select.case_idxs_size();
-  bool use_default_value = false;
-  if (select.case_idxs_size() < selector.BitCountOrDie() ||
-      select.case_idxs_size() < 1ULL << selector.BitCountOrDie()) {
-    // If the number of cases is less than 2 ** selector_width, we must use a
-    // default value otherwise there are not enough cases to cover all possible
-    // selector values.
-    use_default_value = true;
-  } else if (select.case_idxs_size() > 1ULL << selector.BitCountOrDie()) {
-    // If the number of cases is greater than 2 ** selector_width, we must
-    // reduce the amount of cases to 2 ** selector_width.
-    max_case_count = 1ULL << selector.BitCountOrDie();
+  int64_t selector_width = selector.BitCountOrDie();
+  // Number of cases that exhaustively cover all selector values (2^width), or
+  // std::nullopt when 2^width exceeds int64_t (in which case case_idxs can
+  // never cover all selector values).
+  std::optional<int64_t> max_case_count;
+  if (selector_width < 63) {
+    max_case_count = int64_t{1} << selector_width;
   }
-  // If the number of cases is equal to 2 ** selector_width, we cannot use a
-  // default value because it is useless.
-  // We need at least one case.
+  bool use_default_value =
+      !max_case_count.has_value() || select.case_idxs_size() < *max_case_count;
+  // We need at least one case; truncate if there are more than 2^width.
   auto cases_and_default_type = select.cases_and_default_type();
   // Get operands of any type and coerce them to the specified type.
-  std::vector<BValue> cases =
-      GetCoercedOperands(select.case_idxs(), cases_and_default_type,
-                         /*min_operand_count=*/1, max_case_count);
+  std::vector<BValue> cases = GetCoercedOperands(
+      select.case_idxs(), cases_and_default_type,
+      /*min_operand_count=*/1,
+      /*max_operand_count=*/max_case_count.value_or(select.case_idxs_size()));
   if (use_default_value) {
     BValue default_value =
         GetCoercedOperand(select.default_value_idx(), cases_and_default_type);
