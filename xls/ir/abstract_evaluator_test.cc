@@ -735,6 +735,13 @@ TYPED_TEST(AbstractEvaluatorTest, Gate) {
   EXPECT_EQ(c.ToUint64().value(), 0);
 }
 
+TYPED_TEST(AbstractEvaluatorTest, GateZeroBit) {
+  typename TestFixture::Evaluator eval;
+  Bits empty = UBits(0, 0);
+  EXPECT_TRUE(eval.Gate(BoxedBool{true}, ToBoxedVector(empty)).empty());
+  EXPECT_TRUE(eval.Gate(BoxedBool{false}, ToBoxedVector(empty)).empty());
+}
+
 TYPED_TEST(AbstractEvaluatorTest, SDiv) {
   typename TestFixture::Evaluator eval;
   Bits a = SBits(4, 8);

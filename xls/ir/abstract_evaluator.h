@@ -197,6 +197,9 @@ class AbstractEvaluator {
   Vector BitwiseXor(Span a, Span b) const { return BitwiseXor({a, b}); }
 
   Vector Gate(const Element& a, const Span& b) {
+    if (b.empty()) {
+      return {};
+    }
     return BitwiseAnd(SignExtend({a}, b.size()), b);
   }
 
