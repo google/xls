@@ -272,6 +272,12 @@ class Adjustment {
   }
 };
 
+#ifdef __DARDANELLES__
+#define XLS_FIXED_MUTATOR_RET(T) T&
+#else
+#define XLS_FIXED_MUTATOR_RET(T) T
+#endif
+
 template <int Width, int IntegerWidth, bool Signed,
           ac_datatypes::ac_q_mode Quantization = ac_datatypes::AC_TRN,
           ac_datatypes::ac_o_mode Overflow = ac_datatypes::AC_WRAP>
@@ -512,7 +518,7 @@ class [[hls_no_tuple]] XlsFixed {
 
   inline XlsFixed operator+() const { return *this; }
 
-  inline XlsFixed operator++() {
+  inline XLS_FIXED_MUTATOR_RET(XlsFixed) operator++() {
     val = val + 1;
     return *this;
   }
@@ -523,7 +529,7 @@ class [[hls_no_tuple]] XlsFixed {
     return orig;
   }
 
-  inline XlsFixed operator--() {
+  inline XLS_FIXED_MUTATOR_RET(XlsFixed) operator--() {
     val = val - 1;
     return *this;
   }
@@ -538,7 +544,7 @@ class [[hls_no_tuple]] XlsFixed {
   template <int ToW, int ToI, bool ToSign, ac_datatypes::ac_q_mode ToQ,     \
             ac_datatypes::ac_o_mode ToO>                                    \
   inline typename rt<ToW, ToI, ToSign>::__RES operator __OP(                \
-      const XlsFixed<ToW, ToI, ToSign, ToQ, ToO> &o) const {                \
+      const XlsFixed<ToW, ToI, ToSign, ToQ, ToO>& o) const {                \
     typedef typename rt<ToW, ToI, ToSign>::__RES Result;                    \
     Result ret;                                                             \
     auto adj_a =                                                            \
@@ -554,8 +560,8 @@ class [[hls_no_tuple]] XlsFixed {
   }                                                                         \
   template <int ToW, int ToI, bool ToSign, ac_datatypes::ac_q_mode ToQ,     \
             ac_datatypes::ac_o_mode ToO>                                    \
-  inline XlsFixed operator __OP##=(                                         \
-      const XlsFixed<ToW, ToI, ToSign, ToQ, ToO> &o) {                      \
+  inline XLS_FIXED_MUTATOR_RET(XlsFixed) operator __OP## =                  \
+      (const XlsFixed<ToW, ToI, ToSign, ToQ, ToO>& o) {                     \
     (*this) = (*this)__OP o;                                                \
     return (*this);                                                         \
   }
@@ -567,7 +573,7 @@ class [[hls_no_tuple]] XlsFixed {
   template <int ToW, int ToI, bool ToSign, ac_datatypes::ac_q_mode ToQ,        \
             ac_datatypes::ac_o_mode ToO>                                       \
   inline typename rt<ToW, ToI, ToSign>::__RES operator __OP(                   \
-      const XlsFixed<ToW, ToI, ToSign, ToQ, ToO> &o) const {                   \
+      const XlsFixed<ToW, ToI, ToSign, ToQ, ToO>& o) const {                   \
     typedef typename rt<ToW, ToI, ToSign>::__RES Result;                       \
     Result ret;                                                                \
     constexpr int F = Width - IntegerWidth;                                    \
@@ -606,8 +612,8 @@ class [[hls_no_tuple]] XlsFixed {
   }                                                                            \
   template <int ToW, int ToI, bool ToSign, ac_datatypes::ac_q_mode ToQ,        \
             ac_datatypes::ac_o_mode ToO>                                       \
-  inline XlsFixed operator __OP##=(                                            \
-      const XlsFixed<ToW, ToI, ToSign, ToQ, ToO> &o) {                         \
+  inline XLS_FIXED_MUTATOR_RET(XlsFixed) operator __OP## =                     \
+      (const XlsFixed<ToW, ToI, ToSign, ToQ, ToO>& o) {                        \
     (*this) = (*this)__OP o;                                                   \
     return (*this);                                                            \
   }
@@ -640,7 +646,8 @@ class [[hls_no_tuple]] XlsFixed {
   }
   template <int ToW, int ToI, bool ToSign, ac_datatypes::ac_q_mode ToQ,
             ac_datatypes::ac_o_mode ToO>
-  inline XlsFixed operator/=(const XlsFixed<ToW, ToI, ToSign, ToQ, ToO> &o) {
+  inline XLS_FIXED_MUTATOR_RET(XlsFixed) operator/=(
+      const XlsFixed<ToW, ToI, ToSign, ToQ, ToO>& o) {
     (*this) = (*this) / o;
     return (*this);
   }
@@ -664,7 +671,8 @@ class [[hls_no_tuple]] XlsFixed {
   }
   template <int ToW, int ToI, bool ToSign, ac_datatypes::ac_q_mode ToQ,
             ac_datatypes::ac_o_mode ToO>
-  inline XlsFixed operator*=(const XlsFixed<ToW, ToI, ToSign, ToQ, ToO> &o) {
+  inline XLS_FIXED_MUTATOR_RET(XlsFixed) operator*=(
+      const XlsFixed<ToW, ToI, ToSign, ToQ, ToO>& o) {
     (*this) = (*this) * o;
     return (*this);
   }
@@ -690,7 +698,8 @@ class [[hls_no_tuple]] XlsFixed {
   }
   template <int W2, int I2, bool S2, ac_datatypes::ac_q_mode Q2,
             ac_datatypes::ac_o_mode O2>
-  inline XlsFixed operator>>=(XlsFixed<W2, I2, S2, Q2, O2> offset) {
+  inline XLS_FIXED_MUTATOR_RET(XlsFixed) operator>>=(
+      XlsFixed<W2, I2, S2, Q2, O2> offset) {
     (*this) = (*this) >> offset;
     return (*this);
   }
@@ -716,7 +725,8 @@ class [[hls_no_tuple]] XlsFixed {
 
   template <int W2, int I2, bool S2, ac_datatypes::ac_q_mode Q2,
             ac_datatypes::ac_o_mode O2>
-  inline XlsFixed operator<<=(XlsFixed<W2, I2, S2, Q2, O2> offset) {
+  inline XLS_FIXED_MUTATOR_RET(XlsFixed) operator<<=(
+      XlsFixed<W2, I2, S2, Q2, O2> offset) {
     (*this) = (*this) << offset;
     return (*this);
   }
@@ -768,7 +778,7 @@ class [[hls_no_tuple]] XlsFixed {
   COMPARISON_OP_FIXED_WITH_SIGN(<, LessWithSign);
   COMPARISON_OP_FIXED_WITH_SIGN(<=, LessOrEqWithSign);
 
-  inline XlsFixed operator=(const XlsFixed &o) {
+  inline XLS_FIXED_MUTATOR_RET(XlsFixed) operator=(const XlsFixed& o) {
     asm("fn (fid)(a: bits[i]) -> bits[i] { ret op_7_(aid): bits[i] = "
         "identity(a, pos=(loc)) }"
         : "=r"(this->val.storage)
@@ -872,7 +882,8 @@ class [[hls_no_tuple]] XlsFixed {
   }
 
   template <int ToW, bool ToSign>
-  XlsFixed set_slc(index_t offset, XlsInt<ToW, ToSign> slice_raw) {
+  XLS_FIXED_MUTATOR_RET(XlsFixed)
+  set_slc(index_t offset, XlsInt<ToW, ToSign> slice_raw) {
     static_assert(index_t::width > 0, "Bug in Log2Ceil");
     static_assert(Width >= ToW, "Can't set a slice wider than the source");
     static_assert(Width > 0, "Can't slice 0 bits");
@@ -904,7 +915,7 @@ class [[hls_no_tuple]] XlsFixed {
   }
 
   template <int W2, bool S2>
-  inline XlsFixed operator>>=(XlsInt<W2, S2> offset) {
+  inline XLS_FIXED_MUTATOR_RET(XlsFixed) operator>>=(XlsInt<W2, S2> offset) {
     (*this) = (*this) >> offset;
     return (*this);
   }
@@ -927,7 +938,7 @@ class [[hls_no_tuple]] XlsFixed {
   }
 
   template <int W2, bool S2>
-  inline XlsFixed operator<<=(XlsInt<W2, S2> offset) {
+  inline XLS_FIXED_MUTATOR_RET(XlsFixed) operator<<=(XlsInt<W2, S2> offset) {
     (*this) = (*this) << offset;
     return (*this);
   }
@@ -935,14 +946,14 @@ class [[hls_no_tuple]] XlsFixed {
   inline XlsFixed operator>>(int offset) const {
     return (*this) >> XlsInt<32, true>(offset);
   }
-  inline XlsFixed operator>>=(int offset) {
+  inline XLS_FIXED_MUTATOR_RET(XlsFixed) operator>>=(int offset) {
     (*this) = (*this) >> XlsInt<32, true>(offset);
     return (*this);
   }
   inline XlsFixed operator<<(int offset) const {
     return (*this) << XlsInt<32, true>(offset);
   }
-  inline XlsFixed operator<<=(int offset) {
+  inline XLS_FIXED_MUTATOR_RET(XlsFixed) operator<<=(int offset) {
     (*this) = (*this) << XlsInt<32, true>(offset);
     return (*this);
   }
@@ -952,6 +963,8 @@ class [[hls_no_tuple]] XlsFixed {
             ac_datatypes::ac_o_mode ToOverflow>
   friend class XlsFixed;
 };
+
+#undef XLS_FIXED_MUTATOR_RET
 
 template <int Width, int IntegerWidth, bool Signed,
           ac_datatypes::ac_q_mode Quantization,
@@ -966,6 +979,16 @@ inline std::ostream &operator<<(
 
 // XLS[cc] doesn't support returning a reference
 #undef FX_ASSIGN_OP_WITH_INT_2
+#ifdef __DARDANELLES__
+// Dardanelles does support returning a reference.
+#define FX_ASSIGN_OP_WITH_INT_2(ASSIGN_OP, C_TYPE, W2, S2)   \
+  template <int W, int I, bool S, ac_datatypes::ac_q_mode Q, \
+            ac_datatypes::ac_o_mode O>                       \
+  inline XlsFixed<W, I, S, Q, O>& operator ASSIGN_OP(        \
+      XlsFixed<W, I, S, Q, O>& op, C_TYPE op2) {             \
+    return op.operator ASSIGN_OP(XlsFixed<W2, W2, S2>(op2)); \
+  }
+#else
 #define FX_ASSIGN_OP_WITH_INT_2(ASSIGN_OP, C_TYPE, W2, S2)   \
   template <int W, int I, bool S, ac_datatypes::ac_q_mode Q, \
             ac_datatypes::ac_o_mode O>                       \
@@ -973,8 +996,18 @@ inline std::ostream &operator<<(
       XlsFixed<W, I, S, Q, O>& op, C_TYPE op2) {             \
     return op.operator ASSIGN_OP(XlsFixed<W2, W2, S2>(op2)); \
   }
+#endif
 
 #undef FX_ASSIGN_OP_WITH_INT_2I
+#ifdef __DARDANELLES__
+#define FX_ASSIGN_OP_WITH_INT_2I(ASSIGN_OP, C_TYPE, W2, S2)  \
+  template <int W, int I, bool S, ac_datatypes::ac_q_mode Q, \
+            ac_datatypes::ac_o_mode O>                       \
+  inline XlsFixed<W, I, S, Q, O>& operator ASSIGN_OP(        \
+      XlsFixed<W, I, S, Q, O>& op, C_TYPE op2) {             \
+    return op.operator ASSIGN_OP(XlsInt<W2, S2>(op2));       \
+  }
+#else
 #define FX_ASSIGN_OP_WITH_INT_2I(ASSIGN_OP, C_TYPE, W2, S2)  \
   template <int W, int I, bool S, ac_datatypes::ac_q_mode Q, \
             ac_datatypes::ac_o_mode O>                       \
@@ -982,6 +1015,7 @@ inline std::ostream &operator<<(
       XlsFixed<W, I, S, Q, O>& op, C_TYPE op2) {             \
     return op.operator ASSIGN_OP(XlsInt<W2, S2>(op2));       \
   }
+#endif
 
 #undef FX_BIN_OP_WITH_INT_2I
 #define FX_BIN_OP_WITH_INT_2I(BIN_OP, C_TYPE, WI, SI)        \
@@ -1083,6 +1117,21 @@ FX_REL_OP_WITH_AC_INT(<)
 FX_REL_OP_WITH_AC_INT(<=)
 
 #undef XLS_FX_ASSIGN_OP_WITH_AC_INT
+#ifdef __DARDANELLES__
+#define XLS_FX_ASSIGN_OP_WITH_AC_INT(ASSIGN_OP)                 \
+  template <int W, int I, bool S, ac_datatypes::ac_q_mode Q,    \
+            ac_datatypes::ac_o_mode O, int WI, bool SI>         \
+  inline XlsFixed<W, I, S, Q, O>& operator ASSIGN_OP(           \
+      XlsFixed<W, I, S, Q, O>& op, const XlsInt<WI, SI>& op2) { \
+    return op.operator ASSIGN_OP(XlsFixed<WI, WI, SI>(op2));    \
+  }                                                             \
+  template <int W, int I, bool S, ac_datatypes::ac_q_mode Q,    \
+            ac_datatypes::ac_o_mode O, int WI, bool SI>         \
+  inline XlsInt<WI, SI>& operator ASSIGN_OP(                    \
+      XlsInt<WI, SI>& op, const XlsFixed<W, I, S, Q, O>& op2) { \
+    return op.operator ASSIGN_OP(op2.to_ac_int());              \
+  }
+#else
 #define XLS_FX_ASSIGN_OP_WITH_AC_INT(ASSIGN_OP)                 \
   template <int W, int I, bool S, ac_datatypes::ac_q_mode Q,    \
             ac_datatypes::ac_o_mode O, int WI, bool SI>         \
@@ -1096,6 +1145,7 @@ FX_REL_OP_WITH_AC_INT(<=)
       XlsInt<WI, SI> &op, const XlsFixed<W, I, S, Q, O> &op2) { \
     return op.operator ASSIGN_OP(op2.to_ac_int());              \
   }
+#endif
 
 XLS_FX_ASSIGN_OP_WITH_AC_INT(+=)
 XLS_FX_ASSIGN_OP_WITH_AC_INT(-=)

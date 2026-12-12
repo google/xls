@@ -1424,6 +1424,26 @@ TEST_F(XlsIntTest, UnsignedWideSlcZeroExtends) {
                     xabsl::SourceLocation::current());
 }
 
+TEST_F(XlsIntTest, MutatorsWithoutDardanellesPreserveClassicByValueBehavior) {
+  // Explicitly tests current classic XLS[cc] behavior, which does not include
+  // the normal reference return from mutators (so the chained second `set_slc`
+  // mutates a temporary copy rather than `a`).
+  const std::string content = R"(
+    #ifdef __DARDANELLES__
+    #error Test for non-dardanelles behavior
+    #endif
+    #include "xls_int.h"
+    unsigned int my_package(unsigned int x) {
+      XlsInt<8, false> a = x;
+      a.set_slc(0, XlsInt<4, false>(0xA)).set_slc(4, XlsInt<4, false>(0x5));
+      return a.to_uint();
+    })";
+  RunAcDatatypeTest({{"x", 0x00}}, 0x0a, content,
+                    xabsl::SourceLocation::current());
+  RunAcDatatypeTest({{"x", 0xff}}, 0xfa, content,
+                    xabsl::SourceLocation::current());
+}
+
 }  // namespace
 
 }  // namespace xlscc
