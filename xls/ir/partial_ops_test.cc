@@ -826,17 +826,16 @@ TEST(PartialOpsTest, OneHotSelectUnknownSelectorBitSkipsImpossibleArm) {
 }
 
 TEST(PartialOpsTest, SMulZeroBitOperands) {
-  // Gating a zero-bit value with a constant-zero control yields a
-  // PartialInformation with a present (empty) TernaryVector.
+  // Gating a zero-bit value with a constant-zero control reconciles to the
+  // unconstrained zero-bit value.
   PartialInformation zero_gated = PartialInformation::Unconstrained(0).Gate(
       PartialInformation::Precise(UBits(0, 1)));
-  ASSERT_TRUE(zero_gated.Ternary().has_value());
-  ASSERT_TRUE(zero_gated.Ternary()->empty());
+  ASSERT_EQ(zero_gated, PartialInformation::Unconstrained(0));
 
   EXPECT_EQ(SMul(zero_gated, zero_gated, /*output_bitwidth=*/0),
             PartialInformation::Unconstrained(0));
   EXPECT_EQ(SMul(zero_gated, zero_gated, /*output_bitwidth=*/4),
-            PartialInformation::Precise(UBits(0, 4)));
+            PartialInformation::Unconstrained(4));
 }
 
 }  // namespace

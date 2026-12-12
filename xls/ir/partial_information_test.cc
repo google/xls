@@ -293,6 +293,12 @@ TEST(PartialInformationTest, LeadingSign) {
   EXPECT_EQ(x.KnownLeadingOnes(), 0);
 }
 
+TEST(PartialInformationTest, GateZeroWidthWithDisabledControl) {
+  PartialInformation info = PartialInformation::Unconstrained(0);
+  info.Gate(PartialInformation::Precise(UBits(0, 1)));
+  EXPECT_EQ(info, PartialInformation::Unconstrained(0)) << info;
+}
+
 TEST(PartialInformationTest, PopCountUnconstrained) {
   PartialInformation info = PartialInformation::Unconstrained(4);
   EXPECT_EQ(info.MinPopCount(), 0);

@@ -408,6 +408,7 @@ PartialInformation& PartialInformation::Gate(
       ternary_ = TernaryVector(bit_count_, TernaryValue::kKnownZero);
     }
     range_ = IntervalSet::Precise(Bits(bit_count_));
+    ReconcileInformation();
     return *this;
   }
 
