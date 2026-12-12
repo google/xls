@@ -2150,6 +2150,22 @@ fn f(idx: bits[1]) -> bits[4] {
   EXPECT_THAT(proven_nez, IsProvenTrue());
 }
 
+TEST_F(Z3IrTranslatorTest, MulZeroWidthResult) {
+  std::unique_ptr<Package> package = CreatePackage();
+  FunctionBuilder fb(TestName(), package.get());
+  BValue a = fb.Param("a", package->GetBitsType(4));
+  BValue b = fb.Param("b", package->GetBitsType(4));
+  BValue um = fb.UMul(a, b, /*result_width=*/0);
+  BValue sm = fb.SMul(a, b, /*result_width=*/0);
+  fb.Eq(um, sm);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ProverResult proven,
+      TryProve(f, f->return_value(), Predicate::NotEqualToZero(),
+               absl::InfiniteDuration()));
+  EXPECT_THAT(proven, IsProvenTrue());
+}
+
 TEST_F(Z3IrTranslatorTest, HandlesUMul) {
   const std::string tmpl = R"(
 package p

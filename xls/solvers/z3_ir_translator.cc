@@ -1689,7 +1689,8 @@ absl::Status IrTranslator::HandleMul(ArithOp* mul, bool is_signed) {
   // In XLS IR, multiply operands can potentially be of different widths. In Z3,
   // they can't, so we need to zero-extend (for a umul) the operands to the size
   // of the result.
-  if (IsZeroLen(mul->operand(0)) || IsZeroLen(mul->operand(1))) {
+  if (IsZeroLen(mul) || IsZeroLen(mul->operand(0)) ||
+      IsZeroLen(mul->operand(1))) {
     XLS_ASSIGN_OR_RETURN(Z3_ast res,
                          TranslateLiteralBits(UBits(0, mul->BitCountOrDie())));
     NoteTranslation(mul, res);
