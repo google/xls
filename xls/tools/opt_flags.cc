@@ -32,6 +32,7 @@
 #include "xls/tools/opt_flags_handler_registry.h"
 #include "xls/tools/pass_pipeline_config.h"
 #include "xls/tools/pass_pipeline_flags.h"
+#include "xls/tools/scheduling_options_flags.pb.h"
 
 // LINT.IfChange
 ABSL_FLAG(std::optional<int64_t>, convert_array_index_to_select, std::nullopt,
@@ -88,6 +89,10 @@ ABSL_FLAG(std::optional<std::string>, opt_options_used_textproto_file,
           "If present, path to write a protobuf recording all opt args "
           "used (including those set on the cmd line).");
 // LINT.ThenChange(//xls/build_rules/xls_providers.bzl)
+
+ABSL_FLAG(std::string, opt_scheduling_options_proto, "",
+          "Path to a textproto file containing SchedulingOptionsFlagsProto "
+          "providing configured timing constraints to optimization passes.");
 
 namespace xls {
 namespace {
@@ -149,6 +154,12 @@ absl::StatusOr<bool> SetOptionsFromFlags(OptFlagsProto& proto) {
     any_flags_set = true;
     XLS_RETURN_IF_ERROR(ParseTextProtoFile(absl::GetFlag(FLAGS_ram_rewrites_pb),
                                            proto.mutable_ram_rewrites()));
+  }
+  if (FLAGS_opt_scheduling_options_proto.IsSpecifiedOnCommandLine()) {
+    any_flags_set = true;
+    XLS_RETURN_IF_ERROR(
+        ParseTextProtoFile(absl::GetFlag(FLAGS_opt_scheduling_options_proto),
+                           proto.mutable_scheduling_options()));
   }
   POPULATE_FLAG(use_context_narrowing_analysis)
   POPULATE_FLAG(optimize_for_best_case_throughput)

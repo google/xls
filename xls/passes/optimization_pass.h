@@ -61,6 +61,7 @@
 #include "xls/passes/pipeline_generator.h"
 #include "xls/passes/query_engine.h"
 #include "xls/passes/query_engine_helpers.h"
+#include "xls/scheduling/io_constraint.h"
 
 namespace xls {
 
@@ -240,6 +241,16 @@ struct OptimizationPassOptions : public PassOptionsBase {
 
   // Force resource sharing to apply the transformation when is legal
   bool force_resource_sharing = false;
+
+  // Optional configured scheduling/timing constraints (e.g., from
+  // SchedulingOptionsFlagsProto) used by optimization passes such as resource
+  // sharing to estimate configured timing budgets.
+  struct TimingConstraints {
+    std::optional<int64_t> clock_period_ps;
+    std::optional<int64_t> pipeline_stages;
+    std::vector<IOConstraint> io_constraints;
+  };
+  TimingConstraints timing_constraints;
 
   OptimizationPassOptions WithDelayEstimator(
       const DelayEstimator* delay_estimator) const& {

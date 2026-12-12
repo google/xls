@@ -15,29 +15,26 @@
 #include "xls/scheduling/scheduling_options.h"
 
 #include <cstdint>
-#include <limits>
 #include <ostream>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <variant>
-#include <vector>
 
 #include "absl/container/flat_hash_map.h"
 #include "absl/log/log.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/ascii.h"
-#include "absl/strings/numbers.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
-#include "absl/strings/str_split.h"
 #include "ortools/math_opt/cpp/math_opt.h"
 #include "xls/common/status/status_macros.h"
 #include "xls/estimators/delay_model/delay_estimator.h"
 #include "xls/estimators/delay_model/delay_estimators.h"
 #include "xls/ir/channel.h"
 #include "xls/ir/package.h"
+#include "xls/scheduling/io_constraint.h"
 #include "xls/solvers/solver.h"
 #include "xls/tools/scheduling_options_flags.pb.h"
 
@@ -165,48 +162,8 @@ absl::StatusOr<SchedulingOptions> OptionsFromFlagProto(
   }
 
   for (const std::string& c : proto.io_constraints()) {
-    std::vector<std::string> components = absl::StrSplit(c, ':');
-    if (components.size() != 6) {
-      return absl::InvalidArgumentError(
-          absl::StrFormat("Could not parse IO constraint: `%s`", c));
-    }
-    auto parse_dir =
-        [&](const std::string& str) -> absl::StatusOr<IODirection> {
-      if (str == "send") {
-        return IODirection::kSend;
-      }
-      if (str == "recv") {
-        return IODirection::kReceive;
-      }
-      return absl::InvalidArgumentError(
-          absl::StrFormat("Could not parse IO constraint: "
-                          "invalid channel direction in `%s`",
-                          c));
-    };
-    const std::string& source = components[0];
-    XLS_ASSIGN_OR_RETURN(IODirection source_dir, parse_dir(components[1]));
-    const std::string& target = components[2];
-    XLS_ASSIGN_OR_RETURN(IODirection target_dir, parse_dir(components[3]));
-    int64_t min_latency, max_latency;
-    if (components[4] == "none") {
-      min_latency = std::numeric_limits<int64_t>::min();
-    } else if (!absl::SimpleAtoi(components[4], &min_latency)) {
-      return absl::InvalidArgumentError(
-          absl::StrFormat("Could not parse IO constraint: "
-                          "invalid minimum latency in `%s`",
-                          c));
-    }
-    if (components[5] == "none") {
-      max_latency = std::numeric_limits<int64_t>::max();
-    } else if (!absl::SimpleAtoi(components[5], &max_latency)) {
-      return absl::InvalidArgumentError(
-          absl::StrFormat("Could not parse IO constraint: "
-                          "invalid maximum latency in `%s`",
-                          c));
-    }
-    IOConstraint constraint(source, source_dir, target, target_dir, min_latency,
-                            max_latency);
-    scheduling_options.add_constraint(constraint);
+    XLS_ASSIGN_OR_RETURN(IOConstraint constraint, ParseIOConstraint(c));
+    scheduling_options.add_constraint(std::move(constraint));
   }
   if (proto.receives_first_sends_last()) {
     scheduling_options.add_constraint(RecvsFirstSendsLastConstraint());

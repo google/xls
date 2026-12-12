@@ -243,7 +243,7 @@ def _convert_to_ir(ctx, src, dslx_top = None, ir_file = None, ir_conv_args = Non
     )
     return runfiles, ir_file, interface_proto
 
-def _optimize_ir(ctx, src, original_input_files, extra_flags = [], extra_outs = [], basename = None, pass_pipeline_info = None, opt_ir_args = None, top = None, debug_srcs = None):
+def _optimize_ir(ctx, src, original_input_files, extra_flags = [], extra_outs = [], basename = None, pass_pipeline_info = None, opt_ir_args = None, top = None, debug_srcs = None, scheduling_options_proto = None):
     """Returns the runfiles and a File referencing the optimized IR file.
 
     Creates an action in the context to optimize an IR file.
@@ -263,6 +263,7 @@ def _optimize_ir(ctx, src, original_input_files, extra_flags = [], extra_outs = 
                    it.
       top: Optional override for the top entity name.
       debug_srcs: Optional override for additional source files for debugging info.
+      scheduling_options_proto: Optional SchedulingOptionsFlagsProto File to pass to opt_main.
     Returns:
       A tuple with the following elements in the order presented:
         1. The runfiles to optimize the IR file.
@@ -334,6 +335,10 @@ def _optimize_ir(ctx, src, original_input_files, extra_flags = [], extra_outs = 
         for ram_rewrite in ctx.attr.ram_rewrites:
             ram_rewrites.extend([file.path for file in ram_rewrite.files.to_list()])
         args.add_joined("--ram_rewrites_pb", ram_rewrites, join_with = ",")
+
+    if scheduling_options_proto:
+        args.add("--opt_scheduling_options_proto", scheduling_options_proto.path)
+        extra_ins.append(scheduling_options_proto)
 
     if basename != None:
         opt_ir_filename = basename + _OPT_IR_FILE_EXTENSION
@@ -873,7 +878,7 @@ An IR conversion with a top entity defined.
     ),
 )
 
-def xls_ir_opt_ir_impl(ctx, src, original_input_files, extra_flags = [], extra_outs = [], basename = None, pass_pipeline_info = None, opt_ir_args = None, top = None, debug_srcs = None):
+def xls_ir_opt_ir_impl(ctx, src, original_input_files, extra_flags = [], extra_outs = [], basename = None, pass_pipeline_info = None, opt_ir_args = None, top = None, debug_srcs = None, scheduling_options_proto = None):
     """The implementation of the 'xls_ir_opt_ir' rule.
 
     Optimizes an IR file.
@@ -889,6 +894,7 @@ def xls_ir_opt_ir_impl(ctx, src, original_input_files, extra_flags = [], extra_o
       opt_ir_args: Optional execution argument override.
       top: Optional override for the top entity name.
       debug_srcs: Optional override for additional source files for debugging info.
+      scheduling_options_proto: Optional SchedulingOptionsFlagsProto File to pass to opt_main.
 
     Returns:
       A tuple with the following elements in the order presented:
@@ -908,6 +914,7 @@ def xls_ir_opt_ir_impl(ctx, src, original_input_files, extra_flags = [], extra_o
         opt_ir_args = opt_ir_args,
         top = top,
         debug_srcs = debug_srcs,
+        scheduling_options_proto = scheduling_options_proto,
     )
     return [
         IrFileInfo(ir_file = opt_ir_file),

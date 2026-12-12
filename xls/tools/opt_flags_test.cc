@@ -31,6 +31,7 @@
 #include "xls/common/status/matchers.h"
 #include "xls/passes/optimization_pass.h"
 #include "xls/tools/opt_flags.pb.h"
+#include "xls/tools/scheduling_options_flags.pb.h"
 
 namespace xls {
 namespace {
@@ -97,6 +98,44 @@ TEST(OptFlagsTest, RejectsCombiningOptOptionsProtoAndRamRewritesPb) {
   ParseFlagsForTest(
       {absl::StrCat("--opt_options_proto=", opt_proto_file.path().string()),
        absl::StrCat("--ram_rewrites_pb=", ram_rewrites_file.path().string())});
+
+  EXPECT_THAT(GetOptFlags(std::nullopt),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Cannot combine 'opt_options_proto'")));
+}
+
+TEST(OptFlagsTest, ParsesOptSchedulingOptionsProto) {
+  absl::FlagSaver flag_saver;
+  XLS_ASSERT_OK_AND_ASSIGN(TempFile sched_proto_file,
+                           TempFile::CreateWithContent(
+                               "clock_period_ps: 500\n"
+                               "pipeline_stages: 3\n"
+                               "io_constraints: \"in:recv:out:send:0:2\"\n"));
+
+  ParseFlagsForTest({absl::StrCat("--opt_scheduling_options_proto=",
+                                  sched_proto_file.path().string())});
+
+  XLS_ASSERT_OK_AND_ASSIGN(OptFlagsProto proto, GetOptFlags(std::nullopt));
+  ASSERT_TRUE(proto.has_scheduling_options());
+  EXPECT_EQ(proto.scheduling_options().clock_period_ps(), 500);
+  EXPECT_EQ(proto.scheduling_options().pipeline_stages(), 3);
+  EXPECT_THAT(proto.scheduling_options().io_constraints(),
+              testing::ElementsAre("in:recv:out:send:0:2"));
+}
+
+TEST(OptFlagsTest,
+     RejectsCombiningOptOptionsProtoAndOptSchedulingOptionsProto) {
+  absl::FlagSaver flag_saver;
+  XLS_ASSERT_OK_AND_ASSIGN(TempFile opt_proto_file,
+                           TempFile::CreateWithContent("opt_level: 2\n"));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      TempFile sched_proto_file,
+      TempFile::CreateWithContent("clock_period_ps: 500\n"));
+
+  ParseFlagsForTest(
+      {absl::StrCat("--opt_options_proto=", opt_proto_file.path().string()),
+       absl::StrCat("--opt_scheduling_options_proto=",
+                    sched_proto_file.path().string())});
 
   EXPECT_THAT(GetOptFlags(std::nullopt),
               StatusIs(absl::StatusCode::kInvalidArgument,

@@ -19,6 +19,7 @@ package xls;
 import "xls/ir/ram_rewrite.proto";
 import "xls/passes/optimization_pass_pipeline.proto";
 import "xls/passes/pass_pipeline.proto";
+import "xls/tools/scheduling_options_flags.proto";
 
 message OptFlagsProto {
   string top = 1 [default = ""];
@@ -50,6 +51,7 @@ message OptFlagsProto {
   // TODO(google/xls#5510): Remove once legacy coupled proc state lowering is
   // retired.
   bool decouple_state_access = 22 [default = false];
+  SchedulingOptionsFlagsProto scheduling_options = 23;
 
   // Space for pass-specific configuration extensions.
   // NB Flags 20000 to 30000 should not be used.
