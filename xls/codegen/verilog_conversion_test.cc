@@ -89,8 +89,10 @@ namespace xls {
 namespace verilog {
 namespace {
 
+using ::absl_testing::IsOkAndHolds;
 using ::absl_testing::StatusIs;
 using ::testing::HasSubstr;
+using ::testing::Not;
 
 constexpr char kTestName[] = "verilog_conversion_test";
 constexpr char kTestdataPath[] = "xls/codegen/testdata";
@@ -548,6 +550,70 @@ TEST_P(VerilogConversionTest, BlockWithAssertNoLabel) {
                HasSubstr("Invalid placeholder {foobar} in format string. "
                          "Valid placeholders: {clk}, {condition}, {label}, "
                          "{message}, {rst}")));
+}
+
+TEST(VerilogConversionAssertTest, BlockWithAssertAsyncResetActiveHigh) {
+  Package package("BlockWithAssertAsyncResetActiveHigh");
+  BlockBuilder b("BlockWithAssertAsyncResetActiveHigh", &package);
+  BValue rst = b.ResetPort(
+      "my_rst", ResetBehavior{.asynchronous = true, .active_low = false});
+  BValue a = b.InputPort("a", package.GetBitsType(32));
+  BValue a_d = b.InsertRegister("a_d", a, rst, Value(UBits(123, 32)));
+  b.Assert(b.AfterAll({}), b.ULt(a_d, b.Literal(UBits(42, 32))),
+           "a is not greater than 42");
+  XLS_ASSERT_OK(b.block()->AddClockPort("my_clk"));
+  XLS_ASSERT_OK_AND_ASSIGN(Block * block, b.Build());
+
+  CodegenOptions options;
+  options.use_system_verilog(true).clock_name("my_clk").reset(
+      "my_rst", /*asynchronous=*/true, /*active_low=*/false,
+      /*reset_data_path=*/false);
+  EXPECT_THAT(
+      GenerateVerilog(block, options),
+      IsOkAndHolds(HasSubstr(
+          R"(assert property (@(posedge my_clk) disable iff (my_rst !== 1'h0 || $sampled($isunknown(ult_7))) ult_7) else $fatal(0, "a is not greater than 42");)")));
+}
+
+TEST(VerilogConversionAssertTest, BlockWithAssertAsyncResetActiveLow) {
+  Package package("BlockWithAssertAsyncResetActiveLow");
+  BlockBuilder b("BlockWithAssertAsyncResetActiveLow", &package);
+  BValue rst = b.ResetPort(
+      "my_rst", ResetBehavior{.asynchronous = true, .active_low = true});
+  BValue a = b.InputPort("a", package.GetBitsType(32));
+  BValue a_d = b.InsertRegister("a_d", a, rst, Value(UBits(123, 32)));
+  b.Assert(b.AfterAll({}), b.ULt(a_d, b.Literal(UBits(42, 32))),
+           "a is not greater than 42");
+  XLS_ASSERT_OK(b.block()->AddClockPort("my_clk"));
+  XLS_ASSERT_OK_AND_ASSIGN(Block * block, b.Build());
+
+  CodegenOptions options;
+  options.use_system_verilog(true).clock_name("my_clk").reset(
+      "my_rst", /*asynchronous=*/true, /*active_low=*/true,
+      /*reset_data_path=*/false);
+  EXPECT_THAT(
+      GenerateVerilog(block, options),
+      IsOkAndHolds(HasSubstr(
+          R"(assert property (@(posedge my_clk) disable iff (my_rst !== 1'h1 || $sampled($isunknown(ult_7))) ult_7) else $fatal(0, "a is not greater than 42");)")));
+}
+
+TEST(VerilogConversionAssertTest, BlockWithAssertAsyncResetOmittedInVerilog) {
+  Package package("BlockWithAssertAsyncResetOmittedInVerilog");
+  BlockBuilder b("BlockWithAssertAsyncResetOmittedInVerilog", &package);
+  BValue rst = b.ResetPort(
+      "my_rst", ResetBehavior{.asynchronous = true, .active_low = false});
+  BValue a = b.InputPort("a", package.GetBitsType(32));
+  BValue a_d = b.InsertRegister("a_d", a, rst, Value(UBits(123, 32)));
+  b.Assert(b.AfterAll({}), b.ULt(a_d, b.Literal(UBits(42, 32))),
+           "a is not greater than 42");
+  XLS_ASSERT_OK(b.block()->AddClockPort("my_clk"));
+  XLS_ASSERT_OK_AND_ASSIGN(Block * block, b.Build());
+
+  CodegenOptions options;
+  options.use_system_verilog(false).clock_name("my_clk").reset(
+      "my_rst", /*asynchronous=*/true, /*active_low=*/false,
+      /*reset_data_path=*/false);
+  EXPECT_THAT(GenerateVerilog(block, options),
+              IsOkAndHolds(Not(HasSubstr("assert"))));
 }
 
 TEST_P(VerilogConversionTest, BlockWithAssertWithLabel) {
