@@ -424,7 +424,7 @@ struct ArgumentBehavior {
   constexpr ArgumentBehavior SignSensitive() const {
     return {
         .tonicity = tonicity,
-        .size_preserving = sign_sensitive,
+        .size_preserving = size_preserving,
         .sign_sensitive = true,
         .sign_sensitive_tonicity = sign_sensitive_tonicity,
     };
@@ -453,6 +453,11 @@ static constexpr ArgumentBehavior kAntitoneNonSizePreserving{
     .tonicity = Tonicity::Antitone,
     .size_preserving = false,
     .sign_sensitive = false};
+
+static_assert(kMonotoneSizePreserving.SignSensitive().size_preserving);
+static_assert(kMonotoneSizePreserving.SignSensitive().sign_sensitive);
+static_assert(!kMonotoneNonSizePreserving.SignSensitive().size_preserving);
+static_assert(kAntitoneSizePreserving.SignSensitive().size_preserving);
 
 TernaryValue OneBitRangeToTernary(const IntervalSet& is) {
   CHECK_EQ(is.BitCount(), 1);
