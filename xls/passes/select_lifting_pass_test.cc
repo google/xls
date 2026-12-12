@@ -1328,6 +1328,36 @@ TEST_F(SelectLiftingPassTest,
   EXPECT_THAT(Run(f), absl_testing::IsOkAndHolds(false));
 }
 
+TEST_F(SelectLiftingPassTest, NoCrashOnZeroIndexArrayIndexSelect) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue sel = fb.Param("sel", p->GetBitsType(1));
+  BValue arr = fb.Param("arr", p->GetArrayType(2, p->GetBitsType(8)));
+  BValue idx0 = fb.ArrayIndex(arr, {});
+  BValue idx1 = fb.ArrayIndex(arr, {});
+  BValue res = fb.Select(sel, {idx0, idx1});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(res));
+
+  solvers::ScopedVerifyEquivalence sve(f);
+  EXPECT_THAT(Run(f), absl_testing::IsOkAndHolds(false));
+}
+
+TEST_F(SelectLiftingPassTest, NoLiftSingleCaseMultiIndexArrayIndexSelect) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue sel = fb.Param("sel", p->GetBitsType(0));
+  BValue arr = fb.Param(
+      "arr", p->GetArrayType(2, p->GetArrayType(2, p->GetBitsType(8))));
+  BValue i0 = fb.Param("i0", p->GetBitsType(1));
+  BValue i1 = fb.Param("i1", p->GetBitsType(1));
+  BValue idx = fb.ArrayIndex(arr, {i0, i1});
+  BValue res = fb.Select(sel, {idx});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(res));
+
+  solvers::ScopedVerifyEquivalence sve(f);
+  EXPECT_THAT(Run(f), absl_testing::IsOkAndHolds(false));
+}
+
 FUZZ_TEST(IrFuzzTest, IrFuzzSelectLifting)
     .WithDomains(IrFuzzDomainWithArgs(/*arg_set_count=*/10));
 
