@@ -488,6 +488,10 @@ class AbstractEvaluator {
   Vector Add(Span a, Span b) { return std::move(AddWithCarry(a, b).result); }
 
   OverflowResult AddWithSignedOverflow(Span a, Span b) {
+    CHECK_EQ(a.size(), b.size());
+    if (a.empty()) {
+      return {.overflow = Zero(), .result = {}};
+    }
     OverflowResult res = AddWithCarry(a, b);
     // Overflow has occurred if sign changes but the sign of the inputs are the
     // same sign. Otherwise overflow can't happen due to 2s complement domain.
@@ -512,6 +516,10 @@ class AbstractEvaluator {
   }
 
   OverflowResult SubWithSignedUnderflow(Span a, Span b) {
+    CHECK_EQ(a.size(), b.size());
+    if (a.empty()) {
+      return {.overflow = Zero(), .result = {}};
+    }
     OverflowResult sub = SubWithUnsignedUnderflow(a, b);
     // 0 - int_min is an underflow so we need to check it separately. NB That
     // all positive non-zero RHS values end up with the sign being wrong except

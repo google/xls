@@ -506,6 +506,17 @@ TYPED_TEST(AbstractEvaluatorTest, SubWithSignedUnderflow) {
   }
 }
 
+TYPED_TEST(AbstractEvaluatorTest, SignedAddSubOverflowZeroBit) {
+  typename TestFixture::Evaluator eval;
+  auto empty = ToBoxedVector(UBits(0, 0));
+  auto add = eval.AddWithSignedOverflow(empty, empty);
+  EXPECT_TRUE(add.result.empty());
+  EXPECT_FALSE(add.overflow.value);
+  auto sub = eval.SubWithSignedUnderflow(empty, empty);
+  EXPECT_TRUE(sub.result.empty());
+  EXPECT_FALSE(sub.overflow.value);
+}
+
 template <bool kIsITEFundamentalArg>
 void SubWithSignedUnderflowFuzz(int8_t lhs, int8_t rhs) {
   TestAbstractEvaluator<kIsITEFundamentalArg> eval;
