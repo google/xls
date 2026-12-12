@@ -224,6 +224,69 @@ TEST_F(SynthOnlyTest, StdOptionalValueWithoutDardanellesPreservesClassic) {
   RunAcDatatypeTest({{"x", 5}}, 5, content);
 }
 
+TEST_F(SynthOnlyTest, StdBitsetBasicOperations) {
+  const std::string content = R"(
+    #include <bitset>
+    unsigned long long my_package(unsigned long long a, long long idx) {
+      std::bitset<8> bs8(a);
+      bs8.set(idx & 7, false);
+
+      std::bitset<16> bs16(a);
+      bs16.set(idx & 7, true);
+
+      std::bitset<32> bs32;
+      bs32.set();
+      bs32.reset(idx & 7);
+
+      std::bitset<64> bs64(a | (1ULL << 40));
+      bool bit40 = bs64.test(40);
+      bs64.reset();
+      bs64.set(idx & 7, true);
+
+      return static_cast<unsigned long long>(bs8.to_ulong()) ^
+             (static_cast<unsigned long long>(bs16.to_ulong()) << 8) ^
+             (static_cast<unsigned long long>(bs32.to_ulong() & 0xff) << 24) ^
+             (static_cast<unsigned long long>(bs64.to_ulong()) << 32) ^
+             (bit40 ? (1ULL << 40) : 0ULL);
+    })";
+  RunAcDatatypeTest({{"a", 0x1234}, {"idx", 2}},
+                    0x30ULL ^ (0x1234ULL << 8) ^ (0xfbULL << 24) ^
+                        (0x04ULL << 32) ^ (1ULL << 40),
+                    content);
+  RunAcDatatypeTest({{"a", 0xffff}, {"idx", 3}},
+                    0xf7ULL ^ (0xffffULL << 8) ^ (0xf7ULL << 24) ^
+                        (0x08ULL << 32) ^ (1ULL << 40),
+                    content);
+}
+
+TEST_F(SynthOnlyTest, StdBitsetWidthEdgeCases) {
+  const std::string content = R"(
+    #include <bitset>
+    unsigned long long my_package(unsigned long long a) {
+      std::bitset<1> bs1(a);
+      unsigned long long r1 = bs1.to_ulong();
+      bs1.set();
+      r1 += bs1.to_ulong() << 1;
+      bs1.reset();
+      r1 += bs1.to_ulong() << 2;
+
+      std::bitset<72> bs72(a);
+      bool init_hi = bs72.test(71);
+      bs72.set();
+      bool set_hi = bs72.test(71);
+      bs72.reset();
+      bool reset_hi = bs72.test(71);
+      bs72.set(5, true);
+      unsigned long long r72 = bs72.to_ulong();
+
+      return r1 + ((init_hi ? 1ULL : 0ULL) << 4) +
+             ((set_hi ? 1ULL : 0ULL) << 5) +
+             ((reset_hi ? 1ULL : 0ULL) << 6) + (r72 << 8);
+    })";
+  RunAcDatatypeTest({{"a", 0}}, 2ULL + (1ULL << 5) + (32ULL << 8), content);
+  RunAcDatatypeTest({{"a", 3}}, 3ULL + (1ULL << 5) + (32ULL << 8), content);
+}
+
 }  // namespace
 
 }  // namespace xlscc

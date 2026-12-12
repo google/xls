@@ -23,6 +23,7 @@ class bitset {
  public:
   constexpr bitset() = default;
   constexpr bitset(unsigned long long val) : bits_{} {
+#pragma hls_unroll yes
     for (size_t i = 0; i < N && i < 64; ++i) {
       bits_[i] = ((val >> i) & 1ULL) != 0;
     }
@@ -32,6 +33,7 @@ class bitset {
   constexpr bool test(size_t pos) const { return bits_[pos]; }
   constexpr size_t size() const { return N; }
   constexpr bitset& set() {
+#pragma hls_unroll yes
     for (size_t i = 0; i < N; ++i) bits_[i] = true;
     return *this;
   }
@@ -40,6 +42,7 @@ class bitset {
     return *this;
   }
   constexpr bitset& reset() {
+#pragma hls_unroll yes
     for (size_t i = 0; i < N; ++i) bits_[i] = false;
     return *this;
   }
@@ -49,6 +52,7 @@ class bitset {
   }
   constexpr unsigned long to_ulong() const {
     unsigned long r = 0;
+#pragma hls_unroll yes
     for (size_t i = 0; i < N && i < sizeof(unsigned long) * 8; ++i) {
       if (bits_[i]) r |= (1UL << i);
     }
