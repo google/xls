@@ -40,6 +40,7 @@
 #include "xls/codegen/pipeline_generator.h"
 #include "xls/codegen/ram_configuration.h"
 #include "xls/codegen/unified_generator.h"
+#include "xls/codegen/vast/vast.h"
 #include "xls/codegen/verilog_conversion.h"
 #include "xls/codegen/verilog_line_map.pb.h"
 #include "xls/codegen/xls_metrics.pb.h"
@@ -78,6 +79,21 @@ absl::Status MaybeSetTop(Package* p,
   XLS_RET_CHECK(p->GetTop().has_value())
       << "Package " << p->name() << " needs a top function/proc.";
   return absl::OkStatus();
+}
+
+// Validates that `module_name` is already a valid SystemVerilog identifier and
+// does not require sanitization by VAST / signature generation.
+absl::Status ValidateModuleName(std::string_view module_name,
+                                std::string_view remediation) {
+  std::string sanitized = verilog::SanitizeVerilogIdentifier(module_name);
+  if (sanitized == module_name) {
+    return absl::OkStatus();
+  }
+  return absl::InvalidArgumentError(absl::StrFormat(
+      "Module name `%s` is not a valid SystemVerilog identifier (would be "
+      "sanitized to `%s`). %s (or pass --allow_invalid_module_name to allow "
+      "sanitization).",
+      module_name, sanitized, remediation));
 }
 
 // Returns the codegen version to use for package `p` given the version
@@ -130,6 +146,13 @@ struct CodegenMetadata {
     CodegenMetadata metadata;
     XLS_ASSIGN_OR_RETURN(metadata.codegen_options,
                          CodegenOptionsFromProto(codegen_flags_proto));
+    if (!codegen_flags_proto.allow_invalid_module_name() &&
+        codegen_flags_proto.module_name().empty() &&
+        package->GetTop().has_value()) {
+      XLS_RETURN_IF_ERROR(
+          ValidateModuleName((*package->GetTop())->name(),
+                             "Specify a valid identifier with --module_name"));
+    }
     // Decide the codegen version once, up front (so that an incompatible
     // explicit request fails before scheduling). From here on
     // `metadata.codegen_options.codegen_version()` is never `kDefault`.
@@ -356,6 +379,10 @@ absl::StatusOr<verilog::CodegenOptions> CodegenOptionsFromProto(
   }
 
   if (!p.module_name().empty()) {
+    if (!p.allow_invalid_module_name()) {
+      XLS_RETURN_IF_ERROR(ValidateModuleName(
+          p.module_name(), "Specify a valid identifier with --module_name"));
+    }
     options.module_name(p.module_name());
   }
 
@@ -668,6 +695,10 @@ absl::StatusOr<verilog::CodegenResult> BlockToVerilog(
         absl::StrFormat("Top `%s` is not a block.", top_fb->name()));
   }
   Block* top_block = top_fb->AsBlockOrDie();
+  if (!codegen_flags_proto.allow_invalid_module_name()) {
+    XLS_RETURN_IF_ERROR(ValidateModuleName(
+        top_block->name(), "Rename the top block to a valid identifier"));
+  }
 
   verilog::VerilogLineMap verilog_line_map;
   verilog::CodegenResidualData residual_data;

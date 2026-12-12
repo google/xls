@@ -134,6 +134,11 @@ message CodegenFlagsProto {
   // into the parent block's signature. Default is false.
   bool embed_child_block_signatures = 47;
 
+  // If true, allow module names that require Verilog identifier sanitization
+  // (such as invalid characters or SystemVerilog keywords under
+  // --nouse_system_verilog) instead of returning an error.
+  bool allow_invalid_module_name = 48;
+
   // Space for pass-specific configuration extensions.
   extensions 20000 to max;
 }
