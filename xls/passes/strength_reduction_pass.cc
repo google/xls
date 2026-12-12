@@ -741,12 +741,22 @@ absl::StatusOr<bool> StrengthReduceNode(Node* node,
     // TODO(allight): It might be good to do this with more unknown bits in some
     // cases (eg 200 bit mul with -> 8 branch select).
     if (left_unknown_count + right_unknown_count == 1) {
+      Node* known_operand = left_unknown_count == 0 ? left : right;
       const std::optional<SharedLeafTypeTree<TernaryVector>>& known_ternary =
           left_unknown_count == 0 ? left_ternary : right_ternary;
       const std::optional<SharedLeafTypeTree<TernaryVector>>& unknown_ternary =
           left_unknown_count == 0 ? right_ternary : left_ternary;
-      Value known_value =
-          Value(ternary_ops::ToKnownBitsValues(known_ternary->Get({})));
+      Value known_value;
+      if (known_ternary.has_value()) {
+        known_value =
+            Value(ternary_ops::ToKnownBitsValues(known_ternary->Get({})));
+      } else {
+        // QueryEngine::GetTernary may return std::nullopt when no bits are
+        // known, including for zero-bit values. Since known_operand has zero
+        // unknown bits, it must be zero-width.
+        XLS_RET_CHECK_EQ(known_operand->BitCountOrDie(), 0);
+        known_value = Value(Bits());
+      }
       TernaryVector unknown_value =
           unknown_ternary.has_value()
               ? unknown_ternary->Get({})

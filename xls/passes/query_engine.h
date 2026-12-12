@@ -135,7 +135,8 @@ class QueryEngine {
 
   // Returns a `SharedLeafTypeTree<TernaryVector>` indicating which bits have
   // known values for the given node and what that bit's known value is. May
-  // return `std::nullopt` if no bits are known.
+  // return `std::nullopt` if no bits are known (including for zero-bit values,
+  // which have no bits).
   virtual std::optional<SharedLeafTypeTree<TernaryVector>> GetTernary(
       Node* node) const = 0;
 
