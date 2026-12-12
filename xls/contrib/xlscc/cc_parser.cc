@@ -156,8 +156,7 @@ void EnterTokens(clang::Preprocessor& PP,
   auto buffer = std::make_unique<clang::Token[]>(tokens.size());
   std::copy(tokens.begin(), tokens.end(), buffer.get());
   PP.EnterTokenStream(std::move(buffer), tokens.size(),
-                      /*DisableMacroExpansion=*/false,
-                      /*IsReinject=*/false);
+                      clang::TokenStreamMode::AllowMacroExpansion);
 }
 
 // The most pragmas `LexPastPragmas()` skips. This bounds the lookahead done
