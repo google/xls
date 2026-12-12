@@ -612,7 +612,8 @@ message FuzzDecodeProto {
 
 message FuzzGateProto {
   optional BitsOperandIdxProto condition_idx = 1;
-  optional BitsOperandIdxProto data_idx = 2;
+  // The data may be of any type.
+  optional OperandIdxProto data_idx = 2;
   optional BitsCoercionMethodProto condition_coercion_method = 3;
 }
 

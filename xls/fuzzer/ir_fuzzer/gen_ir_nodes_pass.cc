@@ -746,7 +746,7 @@ void GenIrNodesPass::HandleGate(const FuzzGateProto& gate) {
   BValue condition = GetBitsFittedOperand(gate.condition_idx(),
                                           gate.condition_coercion_method(),
                                           /*bit_width=*/1);
-  BValue data = GetBitsOperand(gate.data_idx());
+  BValue data = GetOperand(gate.data_idx());
   state().context_list().AppendElement(state().fb()->Gate(condition, data));
 }
 

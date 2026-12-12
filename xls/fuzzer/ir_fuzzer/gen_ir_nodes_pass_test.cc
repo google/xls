@@ -3591,6 +3591,94 @@ TEST(GenIrNodesPassTest, GateOp) {
   XLS_ASSERT_OK(EquateProtoToIrTest(proto_string, expected_ir_node));
 }
 
+TEST(GenIrNodesPassTest, GateOpWithTupleData) {
+  std::string proto_string =
+      R"(
+        combine_list_method: LAST_ELEMENT_METHOD
+        fuzz_ops {
+          param {
+            type {
+              bits {
+                bit_width: 1
+              }
+            }
+          }
+        }
+        fuzz_ops {
+          param {
+            type {
+              tuple {
+                tuple_elements {
+                  bits {
+                    bit_width: 8
+                  }
+                }
+                tuple_elements {
+                  bits {
+                    bit_width: 4
+                  }
+                }
+              }
+            }
+          }
+        }
+        fuzz_ops {
+          gate {
+            condition_idx {
+              list_idx: 0
+            }
+            data_idx {
+              list_idx: 1
+            }
+          }
+        }
+      )";
+  auto expected_ir_node = m::Gate(m::Param("p0"), m::Param("p1"));
+  XLS_ASSERT_OK(EquateProtoToIrTest(proto_string, expected_ir_node));
+}
+
+TEST(GenIrNodesPassTest, GateOpWithArrayData) {
+  std::string proto_string =
+      R"(
+        combine_list_method: LAST_ELEMENT_METHOD
+        fuzz_ops {
+          param {
+            type {
+              bits {
+                bit_width: 1
+              }
+            }
+          }
+        }
+        fuzz_ops {
+          param {
+            type {
+              array {
+                array_size: 2
+                array_element {
+                  bits {
+                    bit_width: 8
+                  }
+                }
+              }
+            }
+          }
+        }
+        fuzz_ops {
+          gate {
+            condition_idx {
+              list_idx: 0
+            }
+            data_idx {
+              list_idx: 1
+            }
+          }
+        }
+      )";
+  auto expected_ir_node = m::Gate(m::Param("p0"), m::Param("p1"));
+  XLS_ASSERT_OK(EquateProtoToIrTest(proto_string, expected_ir_node));
+}
+
 TEST(GenIrNodesPassTest, InvokeOp) {
   std::string proto_string =
       R"(
