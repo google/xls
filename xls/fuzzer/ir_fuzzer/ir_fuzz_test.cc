@@ -13,6 +13,7 @@
 // limitations under the License.
 
 #include <memory>
+#include <random>
 #include <string>
 
 #include "gmock/gmock.h"
@@ -23,6 +24,7 @@
 #include "xls/common/status/matchers.h"
 #include "xls/fuzzer/ir_fuzzer/ir_fuzz_domain.h"
 #include "xls/fuzzer/ir_fuzzer/ir_fuzz_test_library.h"
+#include "xls/ir/function.h"
 #include "xls/ir/ir_matcher.h"
 #include "xls/ir/node.h"
 #include "xls/ir/op.h"
@@ -36,6 +38,7 @@ namespace {
 
 using testing::AnyOf;
 using testing::Each;
+using testing::SizeIs;
 // Perform tests on the Package object which contains the IR. This is a general
 // test that just verifies if the Package object is valid.
 void VerifyIrFuzzPackage(std::shared_ptr<Package> p) {
@@ -48,7 +51,45 @@ void VerifyIrFuzzPackage(std::shared_ptr<Package> p) {
 // that the FuzzProgram protobuf can have when generating random values.
 FUZZ_TEST(IrFuzzTest, VerifyIrFuzzPackage).WithDomains(IrFuzzDomain());
 
+TEST(IrFuzzTest, IrFuzzDomainGeneratesMultipleFunctionsAndInvoke) {
+  auto domain = IrFuzzDomain();
+  std::mt19937_64 prng(0);
+  bool saw_multiple_functions = false;
+  bool saw_invoke = false;
+  for (int i = 0; i < 2000 && !(saw_multiple_functions && saw_invoke); ++i) {
+    std::shared_ptr<Package> p = domain.GetRandomValue(prng);
+    if (p->functions().size() > 1) {
+      saw_multiple_functions = true;
+    }
+    for (const std::unique_ptr<Function>& f : p->functions()) {
+      for (Node* node : f->nodes()) {
+        if (node->op() == Op::kInvoke) {
+          saw_invoke = true;
+        }
+      }
+    }
+  }
+  EXPECT_TRUE(saw_multiple_functions);
+  EXPECT_TRUE(saw_invoke);
+}
+
+TEST(IrFuzzTest, RestrictingInvokeBothWaysDisablesDefineAndInvoke) {
+  auto domain =
+      FuzzPackageDomainBuilder().WithOperations({Op::kSub}).NoInvoke().Build();
+  std::mt19937_64 prng(0);
+  for (int i = 0; i < 200; ++i) {
+    FuzzPackage fuzz_package = domain.GetRandomValue(prng);
+    ASSERT_THAT(fuzz_package.p->functions(), SizeIs(1));
+    for (Node* node : fuzz_package.p->functions().front()->nodes()) {
+      EXPECT_NE(node->op(), Op::kInvoke);
+    }
+  }
+}
+
 void BuilderRestrictsOp(FuzzPackage fuzz_package) {
+  // kInvoke is not allowed, so no other functions should be defined.
+  ASSERT_THAT(fuzz_package.p->functions(), SizeIs(1))
+      << fuzz_package.fuzz_program.DebugString();
   EXPECT_THAT(fuzz_package.p->functions().front()->nodes(),
               Each(AnyOf(
                   // always allowed

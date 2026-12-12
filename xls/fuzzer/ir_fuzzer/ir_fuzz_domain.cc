@@ -169,7 +169,9 @@ auto RestrictOpsRecursive(auto&& domain, absl::Span<Op const> ops) {
       case Op::kGate:
         return std::move(domain).WithFieldUnset("gate");
       case Op::kInvoke:
-        return std::move(domain).WithFieldUnset("invoke");
+        // Handled in RestrictOps alongside allow_invoke so "invoke" is never
+        // unset twice.
+        return std::move(domain);
       case Op::kCover:
         return std::move(domain).WithFieldUnset("cover");
       default:
@@ -195,16 +197,15 @@ auto RestrictOps(auto&& domain, absl::Span<Op const> ops, bool allow_clz,
                        "match_true");
   auto clz = allow_clz ? std::move(sel) : std::move(sel).WithFieldUnset("clz");
   auto ctz = allow_ctz ? std::move(clz) : std::move(clz).WithFieldUnset("ctz");
-  // If we restrict the invoke op (rather than through the domain builder), then
+  // If we restrict the invoke op (either through the domain builder or ops),
   // disable both the define and invoke ops.
   bool invoke_op_restricted =
       absl::c_any_of(ops, [](Op op) { return op == Op::kInvoke; });
-  allow_define_function = allow_define_function && invoke_op_restricted;
-  allow_invoke = allow_invoke && invoke_op_restricted;
-  auto define_function = allow_define_function && allow_invoke
+  bool invoke_allowed = allow_invoke && !invoke_op_restricted;
+  auto define_function = allow_define_function && invoke_allowed
                              ? std::move(ctz)
                              : std::move(ctz).WithFieldUnset("define_function");
-  auto invoke = allow_invoke
+  auto invoke = invoke_allowed
                     ? std::move(define_function)
                     : std::move(define_function).WithFieldUnset("invoke");
   return invoke;
