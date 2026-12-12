@@ -524,7 +524,7 @@ void GenIrNodesPass::HandleMatchTrue(const FuzzMatchTrueProto& match_true) {
         GetBitsFittedOperand(case_proto.clause_idx(),
                              match_true.operands_coercion_method(),
                              /*bit_width=*/1),
-        GetBitsFittedOperand(case_proto.clause_idx(),
+        GetBitsFittedOperand(case_proto.value_idx(),
                              match_true.operands_coercion_method(),
                              /*bit_width=*/1)});
   }

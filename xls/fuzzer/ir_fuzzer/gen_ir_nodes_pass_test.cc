@@ -2764,7 +2764,7 @@ TEST(GenIrNodesPassTest, MatchTrueOp) {
   auto expected_ir_node = m::PrioritySelect(
       m::Concat(m::BitSlice(m::Param("p2"), 0, 1),
                 m::BitSlice(m::Param("p0"), 0, 1)),
-      {m::BitSlice(m::Param("p0"), 0, 1), m::BitSlice(m::Param("p2"), 0, 1)},
+      {m::BitSlice(m::Param("p1"), 0, 1), m::BitSlice(m::Param("p3"), 0, 1)},
       m::BitSlice(m::Param("p3"), 0, 1));
   XLS_ASSERT_OK(EquateProtoToIrTest(proto_string, expected_ir_node));
 }
