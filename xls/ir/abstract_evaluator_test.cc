@@ -563,6 +563,11 @@ TYPED_TEST(AbstractEvaluatorTest, Neg) {
   EXPECT_EQ(b.ToInt64().value(), 0);
 }
 
+TYPED_TEST(AbstractEvaluatorTest, AbsZeroBit) {
+  typename TestFixture::Evaluator eval;
+  EXPECT_TRUE(eval.Abs(ToBoxedVector(UBits(0, 0))).empty());
+}
+
 TYPED_TEST(AbstractEvaluatorTest, UMul) {
   typename TestFixture::Evaluator eval;
   Bits a = UBits(3, 8);

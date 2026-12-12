@@ -535,7 +535,12 @@ class AbstractEvaluator {
     return Sub(Vector(x.size(), Zero()), x);
   }
 
-  Vector Abs(Span x) { return IfBits(x.back(), Neg(x), x); }
+  Vector Abs(Span x) {
+    if (x.empty()) {
+      return {};
+    }
+    return IfBits(x.back(), Neg(x), x);
+  }
 
   // Signed multiplication of two Vectors.
   // Returns a Vector of a.size() + b.size().
