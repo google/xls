@@ -296,6 +296,9 @@ class BitCountVisitor : public DataflowVisitor<internal::LeadingBits> {
 
   // Z3 correctness proof in bit_count_query_engine_proofs_z3.py
   absl::Status HandleAdd(BinOp* add) override {
+    if (add->BitCountOrDie() == 0) {
+      return SetSingleValue(add, internal::LeadingBits::ZeroSize());
+    }
     Node* lhs = add->operand(0);
     Node* rhs = add->operand(1);
     internal::LeadingBits lhs_cnt = GetValue(lhs).Get({});
@@ -321,6 +324,9 @@ class BitCountVisitor : public DataflowVisitor<internal::LeadingBits> {
 
   // Z3 correctness proof in bit_count_query_engine_proofs_z3.py
   absl::Status HandleSub(BinOp* sub) override {
+    if (sub->BitCountOrDie() == 0) {
+      return SetSingleValue(sub, internal::LeadingBits::ZeroSize());
+    }
     Node* lhs = sub->operand(0);
     Node* rhs = sub->operand(1);
     auto res =

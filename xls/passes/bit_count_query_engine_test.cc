@@ -1376,5 +1376,21 @@ FUZZ_TEST(BitCountQueryEngineFuzzTest, TernaryConsistencyTest)
     .WithDomains(PackageWithArgsDomainBuilder(/*arg_set_count=*/10)
                      .WithOnlyBitsOperations()
                      .Build());
+
+TEST_F(BitCountQueryEngineTest, ZeroBitAddAndSubDoNotCrash) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(0));
+  BValue y = fb.Param("y", p->GetBitsType(0));
+  BValue sum = fb.Add(x, y);
+  BValue diff = fb.Subtract(x, y);
+  fb.Tuple({sum, diff});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  BitCountQueryEngine qe;
+  XLS_ASSERT_OK(qe.Populate(f).status());
+  EXPECT_THAT(qe.KnownLeadingSignBits(sum.node()), Optional(0));
+  EXPECT_THAT(qe.KnownLeadingSignBits(diff.node()), Optional(0));
+}
 }  // namespace
 }  // namespace xls
