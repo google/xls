@@ -14,6 +14,7 @@
 
 #include "xls/dslx/type_system_v2/builtin_trait_deriver.h"
 
+#include <bit>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -23,6 +24,7 @@
 #include <vector>
 
 #include "absl/base/casts.h"
+#include "absl/container/flat_hash_set.h"
 #include "absl/functional/function_ref.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
@@ -40,6 +42,7 @@
 #include "xls/dslx/type_system/type.h"
 #include "xls/dslx/type_system_v2/trait_deriver_dispatcher.h"
 #include "xls/dslx/type_system_v2/type_annotation_utils.h"
+#include "xls/ir/bits.h"
 
 namespace xls::dslx {
 namespace {
@@ -211,6 +214,235 @@ class ToBitsDeriver : public TraitDeriver {
   }
 };
 
+// Builds an enum cast using the original definition, including for imported
+// enums.
+Cast* MakeEnumCast(Module& module, Expr* bits, const EnumDef& def) {
+  TypeRef* ref = module.Make<TypeRef>(Span::None(), const_cast<EnumDef*>(&def));
+  return module.Make<Cast>(Span::None(), bits,
+                           module.Make<TypeRefTypeAnnotation>(
+                               Span::None(), ref, std::vector<ExprOrType>{}));
+}
+
+// Reconstructs a nested struct's concrete parametrics for an associated
+// function call.
+absl::StatusOr<TypeRefTypeAnnotation*> MakeNestedStructRef(
+    Module& module, const StructDefBase& def, const StructMemberNode& member,
+    const StructType& struct_type, std::string_view trait_name) {
+  const StructDef& nested = struct_type.nominal_type();
+  std::vector<ExprOrType> parametrics;
+  for (const ParametricBinding* binding : nested.parametric_bindings()) {
+    const auto it = struct_type.nominal_type_dims_by_identifier().find(
+        binding->identifier());
+    if (it == struct_type.nominal_type_dims_by_identifier().end()) {
+      break;
+    }
+    const InterpValue& value = it->second.value();
+    if (value.IsBits() || value.IsEnum()) {
+      XLS_ASSIGN_OR_RETURN(Bits bits, value.GetBits());
+      const int64_t bit_count = bits.bit_count();
+      Expr* arg = module.Make<Number>(
+          Span::None(),
+          InterpValue::MakeBits(value.IsSigned(), std::move(bits))
+              .ToString(/*humanize=*/true),
+          NumberKind::kOther,
+          CreateUnOrSnAnnotation(module, Span::None(), value.IsSigned(),
+                                 bit_count));
+      if (std::optional<InterpValue::EnumData> data = value.GetEnumData()) {
+        arg = MakeEnumCast(module, arg, *data->def);
+      }
+      parametrics.push_back(arg);
+    } else if (value.IsTypeReference()) {
+      XLS_ASSIGN_OR_RETURN(const TypeAnnotation* type_annotation,
+                           value.GetTypeReference());
+      XLS_ASSIGN_OR_RETURN(
+          AstNode * cloned,
+          CloneAst(type_annotation, &PreserveTypeDefinitionsReplacer));
+      parametrics.push_back(absl::down_cast<TypeAnnotation*>(cloned));
+    } else {
+      return TypeInferenceErrorStatus(
+          member.span(), /*type=*/nullptr,
+          absl::Substitute(
+              "Cannot derive `$0` for `$1`: field `$2` has type `$3` "
+              "with unsupported parametric `$4`.",
+              trait_name, def.identifier(), member.name(),
+              struct_type.ToInlayHintString(), binding->identifier()),
+          *module.file_table());
+    }
+  }
+  return module.Make<TypeRefTypeAnnotation>(
+      Span::None(),
+      module.Make<TypeRef>(Span::None(), const_cast<StructDef*>(&nested)),
+      std::move(parametrics), std::nullopt);
+}
+
+// Builds a struct literal using `make_member` for each field.
+absl::StatusOr<StatementBlock*> MakeStructBody(
+    Module& module, const Trait& trait, const StructDefBase& def,
+    const StructTypeBase& concrete_type,
+    absl::FunctionRef<absl::StatusOr<Expr*>(const StructMemberNode&,
+                                            const Type&)>
+        make_member) {
+  if (def.kind() == AstNodeKind::kProcDef) {
+    return TypeInferenceErrorStatus(
+        def.span(), /*type=*/nullptr,
+        absl::Substitute("Trait `$0` is only supported on structs, but proc "
+                         "`$1` attempted to derive it.",
+                         trait.identifier(), def.identifier()),
+        *module.file_table());
+  }
+
+  std::vector<std::pair<std::string, Expr*>> members;
+  for (int64_t i = 0; i < concrete_type.size(); i++) {
+    StructMemberNode* member = def.members()[i];
+    XLS_ASSIGN_OR_RETURN(Expr * value,
+                         make_member(*member, concrete_type.GetMemberType(i)));
+    members.push_back({member->name(), value});
+  }
+  // No explicit parametrics; they are inferred from the `Self` return type.
+  TypeAnnotation* struct_ref = module.Make<TypeRefTypeAnnotation>(
+      Span::None(),
+      module.Make<TypeRef>(Span::None(), const_cast<StructDefBase*>(&def)),
+      std::vector<ExprOrType>(), std::nullopt);
+  Statement* statement = module.Make<Statement>(
+      module.Make<StructInstance>(Span::None(), struct_ref, members));
+  return module.Make<StatementBlock>(Span::None(),
+                                     std::vector<Statement*>{statement},
+                                     /*trailing_semi=*/false);
+}
+
+// Checks the entire field type, even when a nested struct supplies its own
+// decoder. No input bit pattern may produce an invalid enum value.
+absl::Status ValidateFromBitsType(Module& module, const StructDefBase& def,
+                                  const StructMemberNode& member,
+                                  const Type& type) {
+  if (IsBitsLike(type)) {
+    return absl::OkStatus();
+  }
+  if (type.IsArray()) {
+    return ValidateFromBitsType(module, def, member,
+                                type.AsArray().element_type());
+  }
+  if (type.IsTuple() || type.IsStruct()) {
+    const std::vector<std::unique_ptr<Type>>& elements =
+        type.IsTuple() ? type.AsTuple().members() : type.AsStruct().members();
+    for (const std::unique_ptr<Type>& element : elements) {
+      XLS_RETURN_IF_ERROR(ValidateFromBitsType(module, def, member, *element));
+    }
+    return absl::OkStatus();
+  }
+  if (type.IsEnum()) {
+    const EnumType& enum_type = type.AsEnum();
+    XLS_ASSIGN_OR_RETURN(int64_t width, enum_type.size().GetAsInt64());
+    absl::flat_hash_set<Bits> encodings;
+    for (const InterpValue& value : enum_type.members()) {
+      XLS_ASSIGN_OR_RETURN(Bits bits, value.GetBits());
+      encodings.insert(std::move(bits));
+    }
+    // Compare against 2^width without shifting by a potentially huge width.
+    if (std::has_single_bit(encodings.size()) &&
+        std::countr_zero(encodings.size()) == width) {
+      return absl::OkStatus();
+    }
+    return TypeInferenceErrorStatus(
+        member.span(), /*type=*/nullptr,
+        absl::Substitute(
+            "Cannot derive `FromBits` for `$0`: enum `$1` in field `$2` "
+            "does not cover all $3-bit patterns.",
+            def.identifier(), enum_type.nominal_type().identifier(),
+            member.name(), width),
+        *module.file_table());
+  }
+  return TypeInferenceErrorStatus(
+      member.span(), /*type=*/nullptr,
+      absl::Substitute("Cannot derive `FromBits` for `$0`: field `$1` contains "
+                       "unsupported type `$2`.",
+                       def.identifier(), member.name(),
+                       type.ToInlayHintString()),
+      *module.file_table());
+}
+
+// Consumes bits from the most significant end of `input`, in the same order
+// that ToBits concatenates fields, tuple members and array elements.
+absl::StatusOr<Expr*> MakeFromBits(Module& module, const StructDefBase& def,
+                                   const StructMemberNode& member,
+                                   const Param& input, const Type& type,
+                                   int64_t& remaining) {
+  if (type.IsTuple() || (type.IsArray() && !IsBitsLike(type))) {
+    const bool is_tuple = type.IsTuple();
+    int64_t count;
+    if (is_tuple) {
+      count = type.AsTuple().size();
+    } else {
+      XLS_ASSIGN_OR_RETURN(count, type.AsArray().size().GetAsInt64());
+    }
+    std::vector<Expr*> elements;
+    elements.reserve(count);
+    for (int64_t i = 0; i < count; ++i) {
+      const Type& element_type = is_tuple ? type.AsTuple().GetMemberType(i)
+                                          : type.AsArray().element_type();
+      XLS_ASSIGN_OR_RETURN(
+          Expr * element,
+          MakeFromBits(module, def, member, input, element_type, remaining));
+      elements.push_back(element);
+    }
+    if (is_tuple) {
+      return module.Make<XlsTuple>(Span::None(), elements,
+                                   /*has_trailing_comma=*/false);
+    }
+    return module.Make<Array>(Span::None(), elements, /*has_ellipsis=*/false);
+  }
+
+  XLS_ASSIGN_OR_RETURN(TypeDim bit_count, type.GetTotalBitCount());
+  XLS_ASSIGN_OR_RETURN(int64_t width, bit_count.GetAsInt64());
+  remaining -= width;
+  XLS_RET_CHECK_GE(remaining, 0);
+  bool is_signed = false;
+  if (IsBitsLike(type)) {
+    XLS_ASSIGN_OR_RETURN(is_signed, IsSigned(type));
+  }
+  Expr* bits =
+      module.Make<NameRef>(Span::None(), input.identifier(), input.name_def());
+  Expr* start = module.Make<Number>(Span::None(), absl::StrCat(remaining),
+                                    NumberKind::kOther,
+                                    CreateU32Annotation(module, Span::None()));
+  WidthSlice* slice = module.Make<WidthSlice>(
+      Span::None(), start,
+      CreateUnOrSnAnnotation(module, Span::None(), is_signed, width));
+  Expr* value = module.Make<Index>(Span::None(), bits, slice);
+  if (type.IsEnum()) {
+    return MakeEnumCast(module, value, type.AsEnum().nominal_type());
+  }
+  if (type.IsStruct()) {
+    XLS_ASSIGN_OR_RETURN(
+        TypeRefTypeAnnotation * subject,
+        MakeNestedStructRef(module, def, member, type.AsStruct(), "FromBits"));
+    return module.Make<Invocation>(
+        member.span(),
+        module.Make<ColonRef>(member.span(), subject, "from_bits"),
+        std::vector<Expr*>{value});
+  }
+  return value;
+}
+
+class FromBitsDeriver : public TraitDeriver {
+ public:
+  absl::StatusOr<StatementBlock*> DeriveFunctionBody(
+      Module& module, const Trait& trait, const StructDefBase& def,
+      const StructTypeBase& concrete_type, const Function& function) final {
+    XLS_RET_CHECK_EQ(function.params().size(), 1);
+    XLS_ASSIGN_OR_RETURN(TypeDim bit_count, concrete_type.GetTotalBitCount());
+    XLS_ASSIGN_OR_RETURN(int64_t remaining, bit_count.GetAsInt64());
+    return MakeStructBody(
+        module, trait, def, concrete_type,
+        [&](const StructMemberNode& member,
+            const Type& type) -> absl::StatusOr<Expr*> {
+          XLS_RETURN_IF_ERROR(ValidateFromBitsType(module, def, member, type));
+          return MakeFromBits(module, def, member, *function.params()[0], type,
+                              remaining);
+        });
+  }
+};
+
 absl::Status MissingDefaultError(Module& module, const StructDefBase& def,
                                  const StructMemberNode& member,
                                  const Type& type) {
@@ -259,44 +491,9 @@ absl::StatusOr<Expr*> MakeDefault(Module& module, const StructDefBase& def,
                                  /*has_trailing_comma=*/false);
   }
 
-  const StructType& struct_type = type.AsStruct();
-  const StructDef& nested = struct_type.nominal_type();
-  std::vector<ExprOrType> parametrics;
-  for (const ParametricBinding* binding : nested.parametric_bindings()) {
-    const auto it = struct_type.nominal_type_dims_by_identifier().find(
-        binding->identifier());
-    if (it == struct_type.nominal_type_dims_by_identifier().end()) {
-      break;
-    }
-    const InterpValue& value = it->second.value();
-    if (value.IsBits()) {
-      XLS_ASSIGN_OR_RETURN(int64_t bit_count, value.GetBitCount());
-      parametrics.push_back(module.Make<Number>(
-          Span::None(), value.ToString(/*humanize=*/true), NumberKind::kOther,
-          CreateUnOrSnAnnotation(module, Span::None(), value.IsSigned(),
-                                 bit_count)));
-    } else if (value.IsTypeReference()) {
-      XLS_ASSIGN_OR_RETURN(const TypeAnnotation* type_annotation,
-                           value.GetTypeReference());
-      XLS_ASSIGN_OR_RETURN(
-          AstNode * cloned,
-          CloneAst(type_annotation, &PreserveTypeDefinitionsReplacer));
-      parametrics.push_back(absl::down_cast<TypeAnnotation*>(cloned));
-    } else {
-      return TypeInferenceErrorStatus(
-          member.span(), /*type=*/nullptr,
-          absl::Substitute(
-              "Cannot derive `Default` for `$0`: field `$1` has type `$2`, "
-              "whose parametric `$3` is not a bits-like or type parametric.",
-              def.identifier(), member.name(), type.ToInlayHintString(),
-              binding->identifier()),
-          *module.file_table());
-    }
-  }
-  TypeRefTypeAnnotation* subject = module.Make<TypeRefTypeAnnotation>(
-      Span::None(),
-      module.Make<TypeRef>(Span::None(), const_cast<StructDef*>(&nested)),
-      std::move(parametrics), std::nullopt);
+  XLS_ASSIGN_OR_RETURN(
+      TypeRefTypeAnnotation * subject,
+      MakeNestedStructRef(module, def, member, type.AsStruct(), "Default"));
   return module.Make<Invocation>(
       member.span(), module.Make<ColonRef>(member.span(), subject, "default"),
       std::vector<Expr*>());
@@ -307,33 +504,11 @@ class DefaultDeriver : public TraitDeriver {
   absl::StatusOr<StatementBlock*> DeriveFunctionBody(
       Module& module, const Trait& trait, const StructDefBase& def,
       const StructTypeBase& concrete_type, const Function& function) final {
-    if (def.kind() == AstNodeKind::kProcDef) {
-      return TypeInferenceErrorStatus(
-          def.span(), /*type=*/nullptr,
-          absl::Substitute("Trait `$0` is only supported on structs, but proc "
-                           "`$1` attempted to derive it.",
-                           trait.identifier(), def.identifier()),
-          *module.file_table());
-    }
-
-    std::vector<std::pair<std::string, Expr*>> members;
-    for (int64_t i = 0; i < concrete_type.size(); i++) {
-      StructMemberNode* member = def.members()[i];
-      XLS_ASSIGN_OR_RETURN(
-          Expr * value,
-          MakeDefault(module, def, *member, concrete_type.GetMemberType(i)));
-      members.push_back({member->name(), value});
-    }
-    // No explicit parametrics; they are inferred from the `Self` return type.
-    TypeAnnotation* struct_ref = module.Make<TypeRefTypeAnnotation>(
-        Span::None(),
-        module.Make<TypeRef>(Span::None(), const_cast<StructDefBase*>(&def)),
-        std::vector<ExprOrType>(), std::nullopt);
-    Statement* statement = module.Make<Statement>(
-        module.Make<StructInstance>(Span::None(), struct_ref, members));
-    return module.Make<StatementBlock>(Span::None(),
-                                       std::vector<Statement*>{statement},
-                                       /*trailing_semi=*/false);
+    return MakeStructBody(
+        module, trait, def, concrete_type,
+        [&](const StructMemberNode& member, const Type& type) {
+          return MakeDefault(module, def, member, type);
+        });
   }
 };
 
@@ -343,6 +518,8 @@ std::unique_ptr<TraitDeriver> CreateBuiltinTraitDeriver() {
   auto result = std::make_unique<TraitDeriverDispatcher>();
   result->SetHandler("Spawn", "spawn", std::make_unique<SpawnDeriver>());
   result->SetHandler("ToBits", "to_bits", std::make_unique<ToBitsDeriver>());
+  result->SetHandler("FromBits", "from_bits",
+                     std::make_unique<FromBitsDeriver>());
   result->SetHandler("Default", "default", std::make_unique<DefaultDeriver>());
   return result;
 }

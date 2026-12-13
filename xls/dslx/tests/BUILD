@@ -978,6 +978,11 @@ dslx_lang_test(
 )
 
 dslx_lang_test(
+    name = "quickcheck_from_bits",
+    convert_to_ir = False,
+)
+
+dslx_lang_test(
     name = "quickcheck_value_is_one_hot",
     # Primarily a #[quickcheck] function.
     convert_to_ir = False,

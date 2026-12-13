@@ -772,6 +772,36 @@ fn foo<N: u32>() -> u32 { Foo<N>::N_PLUS_1 }
 fn test_foo32() { assert_eq(foo<u32:32>(), u32:33); }
 ```
 
+#### Converting Structs to and from Bits
+
+Use `#[derive(ToBits)]` to pack a struct into bits and `#[derive(FromBits)]` to
+unpack it. You can derive either trait independently or both together. The bit
+width is `bit_count<Self>()`. The first field occupies the most significant
+bits. Tuple members and array elements follow the same rule, with element zero
+first.
+
+```dslx
+#[derive(ToBits, FromBits)]
+struct Header { valid: bool, length: u7 }
+
+#[test]
+fn test_header() {
+    let header = Header { valid: true, length: 5 };
+    assert_eq(header.to_bits(), u8:0x85);
+    assert_eq(Header::from_bits(u8:0x85), header);
+}
+```
+
+For a nested struct, the generated code calls its `to_bits()` method or
+`from_bits(x)` associated function. These can be derived or handwritten.
+
+Every input to `from_bits` must decode to a valid value. Deriving `FromBits`
+therefore requires every enum in the struct, including those in nested structs,
+arrays, and tuples, to cover every bit pattern of its underlying type. For
+example, an enum with underlying type `u2` must define all four values, even if
+the caller only plans to pass three of them. `ToBits` alone has no such
+restriction.
+
 #### Default Values
 
 A struct can provide a default value through the builtin `Default` trait, either
