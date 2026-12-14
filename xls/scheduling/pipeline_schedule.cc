@@ -478,6 +478,52 @@ absl::Status PipelineSchedule::VerifyConstraints(
     }
   };
 
+  // State backedges must always respect the proc's worst-case throughput (and
+  // any per-arc overrides), regardless of `constraints`.
+  if (function_base_->IsProc()) {
+    Proc* proc = function_base_->AsProcOrDie();
+    std::optional<int64_t> worst_case_throughput = std::nullopt;
+    std::optional<int64_t> proc_wct = proc->GetInitiationInterval();
+    if (!proc_wct.has_value()) {
+      worst_case_throughput = 1;  // Legacy default
+    } else if (*proc_wct == 0) {
+      worst_case_throughput = std::nullopt;  // Unconstrained
+    } else {
+      worst_case_throughput = proc_wct;
+    }
+
+    for (const FeedbackArc& arc : GetFeedbackArcsProc(proc)) {
+      Next* next = arc.write_node;
+      StateRead* read = arc.read_node;
+
+      // Resolve throughput limit using specificity scorer
+      std::optional<int64_t> throughput_limit =
+          GetResolvedThroughputLimit(
+              next->label(), read->label(), options.arc_worst_case_throughput(),
+              options.default_arc_worst_case_throughput(),
+              worst_case_throughput)
+              .limit;
+
+      if (!throughput_limit.has_value()) {
+        continue;
+      }
+
+      // Assert SDC difference bound is satisfied: next_cycle - read_cycle <=
+      // throughput_limit - 1
+      const int64_t max_backedge = *throughput_limit - 1;
+      int64_t backedge_length = cycle_map_.at(next) - cycle_map_.at(read);
+      if (backedge_length > max_backedge) {
+        return absl::ResourceExhaustedError(absl::StrFormat(
+            "Scheduling constraint violated: state read %s was scheduled %d "
+            "cycle%s before node %s, its next value, which violates the "
+            "constraint that we can achieve a worst-case throughput of one "
+            "iteration per %d cycle%s without external stalls.",
+            read->GetName(), backedge_length, plural_s(backedge_length),
+            next->ToString(), *throughput_limit, plural_s(*throughput_limit)));
+      }
+    }
+  }
+
   for (const SchedulingConstraint& constraint : constraints) {
     if (std::holds_alternative<IOConstraint>(constraint)) {
       IOConstraint io_constr = std::get<IOConstraint>(constraint);
@@ -568,53 +614,6 @@ absl::Status PipelineSchedule::VerifyConstraints(
               "cycle %d which violates the constraint that all sends must "
               "be in the last cycle (cycle %d).",
               node->ToString(), cycle_map_.at(node), last_cycle));
-        }
-      }
-    } else if (std::holds_alternative<BackedgeConstraint>(constraint)) {
-      if (!function_base_->IsProc()) {
-        continue;
-      }
-      Proc* proc = function_base_->AsProcOrDie();
-      std::optional<int64_t> worst_case_throughput = std::nullopt;
-      std::optional<int64_t> proc_wct = proc->GetInitiationInterval();
-      if (!proc_wct.has_value()) {
-        worst_case_throughput = 1;  // Legacy default
-      } else if (*proc_wct == 0) {
-        worst_case_throughput = std::nullopt;  // Unconstrained
-      } else {
-        worst_case_throughput = proc_wct;
-      }
-
-      for (const FeedbackArc& arc : GetFeedbackArcsProc(proc)) {
-        Next* next = arc.write_node;
-        StateRead* read = arc.read_node;
-
-        // Resolve throughput limit using specificity scorer
-        std::optional<int64_t> throughput_limit =
-            GetResolvedThroughputLimit(
-                next->label(), read->label(),
-                options.arc_worst_case_throughput(),
-                options.default_arc_worst_case_throughput(),
-                worst_case_throughput)
-                .limit;
-
-        if (!throughput_limit.has_value()) {
-          continue;
-        }
-
-        // Assert SDC difference bound is satisfied: next_cycle - read_cycle <=
-        // throughput_limit - 1
-        const int64_t max_backedge = *throughput_limit - 1;
-        int64_t backedge_length = cycle_map_.at(next) - cycle_map_.at(read);
-        if (backedge_length > max_backedge) {
-          return absl::ResourceExhaustedError(absl::StrFormat(
-              "Scheduling constraint violated: state read %s was scheduled %d "
-              "cycle%s before node %s, its next value, which violates the "
-              "constraint that we can achieve a worst-case throughput of one "
-              "iteration per %d cycle%s without external stalls.",
-              read->GetName(), backedge_length, plural_s(backedge_length),
-              next->ToString(), *throughput_limit,
-              plural_s(*throughput_limit)));
         }
       }
     } else if (std::holds_alternative<SendThenRecvConstraint>(constraint)) {

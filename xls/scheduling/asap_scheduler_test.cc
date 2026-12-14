@@ -277,7 +277,6 @@ TEST_F(ASAPSchedulerTest, WithArcWorstCaseThroughput) {
         {{{"w0", "r0"}, 2}};
     ASAPScheduler scheduler(graph, delay_estimator, arc_wct,
                             /*default_arc_worst_case_throughput=*/std::nullopt);
-    XLS_ASSERT_OK(scheduler.AddConstraints({BackedgeConstraint()}));
     XLS_ASSERT_OK_AND_ASSIGN(
         ScheduleCycleMap cycle_map,
         scheduler.Schedule(/*pipeline_stages=*/std::nullopt,
@@ -293,7 +292,6 @@ TEST_F(ASAPSchedulerTest, WithArcWorstCaseThroughput) {
         {{{"w0", "r0"}, 1}};
     ASAPScheduler scheduler(graph, delay_estimator, arc_wct,
                             /*default_arc_worst_case_throughput=*/std::nullopt);
-    XLS_ASSERT_OK(scheduler.AddConstraints({BackedgeConstraint()}));
     EXPECT_THAT(
         scheduler.Schedule(/*pipeline_stages=*/std::nullopt,
                            /*clock_period_ps=*/2, SchedulingFailureBehavior{},
@@ -355,8 +353,7 @@ TEST_F(ASAPSchedulerTest,
       ScheduleGraph graph,
       ScheduleGraph::Create(proc, /*dead_after_synthesis=*/{}));
   ASAPScheduler scheduler(graph, delay_estimator);
-  XLS_ASSERT_OK(scheduler.AddConstraints(
-      {SameChannelConstraint(1), BackedgeConstraint()}));
+  XLS_ASSERT_OK(scheduler.AddConstraints({SameChannelConstraint(1)}));
 
   // First probe populates cached base constraints and enforces ii=1 (infeasible
   // because r0 -> r1 requires >= 1 cycle and a1 -> a2 spans 2 stages at 1ps).

@@ -128,7 +128,9 @@ class PipelineSchedule {
   absl::Status VerifyTiming(int64_t clock_period_ps,
                             const DelayManager& delay_manager) const;
 
-  // Verifies that all scheduling constraints are followed.
+  // Verifies that all scheduling constraints are followed, and that every
+  // state backedge in a proc respects its worst-case throughput (from the
+  // proc's initiation interval or `options`' per-arc overrides).
   absl::Status VerifyConstraints(
       absl::Span<const SchedulingConstraint> constraints,
       const SchedulingOptions& options) const;

@@ -584,9 +584,9 @@ TEST_F(ScheduleBoundsTest, MinDelayAndIIInteraction) {
   // scheduled at least 3 cycles after the receive.
   XLS_ASSERT_OK_AND_ASSIGN(
       ScheduleBounds sched,
-      ScheduleBounds::ComputeAsapAndAlapBounds(
-          proc,
-          /*clock_period_ps=*/3, delay, /*ii=*/4, {BackedgeConstraint()}));
+      ScheduleBounds::ComputeAsapAndAlapBounds(proc,
+                                               /*clock_period_ps=*/3, delay,
+                                               /*ii=*/4, /*constraints=*/{}));
   EXPECT_THAT(sched.bounds(md.node()), Bounds(3, 3));
   EXPECT_THAT(sched.bounds(send.node()), Bounds(3, 3));
 }
@@ -980,7 +980,7 @@ TEST_F(ScheduleBoundsTest, ConvertSameChannelConstraint) {
   EXPECT_EQ(ndc.max_after, 100);
 }
 
-TEST_F(ScheduleBoundsTest, ConvertBackedgeConstraint) {
+TEST_F(ScheduleBoundsTest, ConvertEnforcesIIOnBackedges) {
   auto p = CreatePackage();
   ProcBuilder pb(TestName(), p.get());
   BValue st = pb.ReadStateElement("st", Value(UBits(0, 32)));
@@ -993,11 +993,11 @@ TEST_F(ScheduleBoundsTest, ConvertBackedgeConstraint) {
 
   XLS_ASSERT_OK_AND_ASSIGN(
       std::vector<ScheduleBounds::NodeSchedulingConstraint> converted,
-      ScheduleBounds::ConvertSchedulingConstraints(
-          graph, {BackedgeConstraint()}, /*ii=*/5,
-          /*max_upper_bound=*/100));
+      ScheduleBounds::ConvertSchedulingConstraints(graph, /*constraints=*/{},
+                                                   /*ii=*/5,
+                                                   /*max_upper_bound=*/100));
 
-  // Backedge constraint results in NodeDifferenceConstraint between state_read
+  // The ii results in a NodeDifferenceConstraint between state_read
   // and next_value.
   ASSERT_EQ(converted.size(), 1);
   EXPECT_TRUE(converted[0].Is<NodeDifferenceConstraint>());
@@ -1262,7 +1262,7 @@ TEST_F(ScheduleBoundsTest, ResetAndBoundBookkeeping) {
 
 TEST_F(ScheduleBoundsTest, UnconditionalStateReadBeforeWriteAndNegatedPreds) {
   {
-    // Without BackedgeConstraint or ii, Next must still be scheduled at or
+    // Without ii, Next must still be scheduled at or
     // after StateRead when predicates are not mutually exclusive.
     auto p = CreatePackage();
     XLS_ASSERT_OK_AND_ASSIGN(Channel * ch_out, p->CreateStreamingChannel(
@@ -1397,7 +1397,7 @@ TEST_F(ScheduleBoundsTest, ArcWorstCaseThroughputAndDefaultOverride) {
     XLS_ASSERT_OK_AND_ASSIGN(
         std::vector<ScheduleBounds::NodeSchedulingConstraint> converted,
         ScheduleBounds::ConvertSchedulingConstraints(
-            graph, {BackedgeConstraint()}, /*ii=*/std::nullopt, kMaxUb, arc_wct,
+            graph, /*constraints=*/{}, /*ii=*/std::nullopt, kMaxUb, arc_wct,
             /*default_arc_worst_case_throughput=*/std::nullopt));
     ASSERT_EQ(converted.size(), 1);
     ASSERT_TRUE(converted[0].Is<NodeDifferenceConstraint>());
@@ -1415,7 +1415,7 @@ TEST_F(ScheduleBoundsTest, ArcWorstCaseThroughputAndDefaultOverride) {
     XLS_ASSERT_OK_AND_ASSIGN(
         std::vector<ScheduleBounds::NodeSchedulingConstraint> converted,
         ScheduleBounds::ConvertSchedulingConstraints(
-            graph, {BackedgeConstraint()}, /*ii=*/1, kMaxUb, arc_wct,
+            graph, /*constraints=*/{}, /*ii=*/1, kMaxUb, arc_wct,
             /*default_arc_worst_case_throughput=*/std::nullopt));
     ASSERT_EQ(converted.size(), 1);
     ASSERT_TRUE(converted[0].Is<NodeDifferenceConstraint>());
@@ -1431,7 +1431,7 @@ TEST_F(ScheduleBoundsTest, ArcWorstCaseThroughputAndDefaultOverride) {
     XLS_ASSERT_OK_AND_ASSIGN(
         std::vector<ScheduleBounds::NodeSchedulingConstraint> converted,
         ScheduleBounds::ConvertSchedulingConstraints(
-            graph, {BackedgeConstraint()}, /*ii=*/std::nullopt, kMaxUb,
+            graph, /*constraints=*/{}, /*ii=*/std::nullopt, kMaxUb,
             /*arc_worst_case_throughput=*/{},
             /*default_arc_worst_case_throughput=*/4));
     ASSERT_EQ(converted.size(), 1);
@@ -1448,7 +1448,7 @@ TEST_F(ScheduleBoundsTest, ArcWorstCaseThroughputAndDefaultOverride) {
     absl::flat_hash_map<std::pair<std::string, std::string>, int64_t>
         ambiguous = {{{"w0", "*"}, 2}, {{"*", "r0"}, 3}};
     EXPECT_THAT(ScheduleBounds::ConvertSchedulingConstraints(
-                    graph, {BackedgeConstraint()}, /*ii=*/1, kMaxUb, ambiguous,
+                    graph, /*constraints=*/{}, /*ii=*/1, kMaxUb, ambiguous,
                     /*default_arc_worst_case_throughput=*/std::nullopt),
                 StatusIs(absl::StatusCode::kInvalidArgument));
   }
@@ -1569,8 +1569,8 @@ TEST_F(ScheduleBoundsTest, DeadAfterSynthesisStateReadBeforeWrite) {
   constexpr int64_t kMaxUb = 100;
   XLS_ASSERT_OK_AND_ASSIGN(
       std::vector<ScheduleBounds::NodeSchedulingConstraint> converted,
-      ScheduleBounds::ConvertSchedulingConstraints(
-          graph, {BackedgeConstraint()}, /*ii=*/1, kMaxUb));
+      ScheduleBounds::ConvertSchedulingConstraints(graph, /*constraints=*/{},
+                                                   /*ii=*/1, kMaxUb));
   ASSERT_EQ(converted.size(), 1);
   ASSERT_TRUE(converted[0].Is<NodeDifferenceConstraint>());
   NodeDifferenceConstraint ndc = converted[0].As<NodeDifferenceConstraint>();
@@ -1614,7 +1614,7 @@ TEST_F(ScheduleBoundsTest, PositiveCycleDetectedEarlyDespiteManyConstraints) {
   XLS_ASSERT_OK_AND_ASSIGN(
       ScheduleBounds bounds,
       ScheduleBounds::Create(graph, /*clock_period_ps=*/2, delay_estimator,
-                             /*ii=*/1, {BackedgeConstraint()}));
+                             /*ii=*/1, /*constraints=*/{}));
   EXPECT_THAT(
       bounds.PropagateBounds(),
       StatusIs(absl::StatusCode::kInternal,
@@ -1688,25 +1688,6 @@ TEST_F(ScheduleBoundsTest, FeasiblePullBreakingCombinationalChain) {
   EXPECT_EQ(bounds.lb(p_node.node()), 0);
   EXPECT_EQ(bounds.lb(x0.node()), 1);
   EXPECT_EQ(bounds.lb(x1.node()), 1);
-}
-
-TEST_F(ScheduleBoundsTest, ConvertEnforcesIIWithoutExplicitBackedgeConstraint) {
-  auto p = CreatePackage();
-  ProcBuilder pb(TestName(), p.get());
-  BValue st = pb.ReadStateElement("st", Value(UBits(0, 32)));
-  BValue next_val = pb.Add(st, pb.Literal(UBits(1, 32)));
-  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build({next_val}));
-
-  XLS_ASSERT_OK_AND_ASSIGN(
-      ScheduleGraph graph,
-      ScheduleGraph::Create(proc, /*dead_after_synthesis=*/{}));
-  XLS_ASSERT_OK_AND_ASSIGN(
-      std::vector<ScheduleBounds::NodeSchedulingConstraint> converted,
-      ScheduleBounds::ConvertSchedulingConstraints(
-          graph, /*constraints=*/{}, /*ii=*/2, /*max_upper_bound=*/100));
-  ASSERT_EQ(converted.size(), 1);
-  ASSERT_TRUE(converted[0].Is<NodeDifferenceConstraint>());
-  EXPECT_EQ(converted[0].As<NodeDifferenceConstraint>().max_after, 1);
 }
 
 TEST_F(ScheduleBoundsTest, TightenLastStageDeterministicErrorOrder) {

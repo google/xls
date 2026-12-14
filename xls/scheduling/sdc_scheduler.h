@@ -60,7 +60,10 @@ class SDCSchedulingModel {
   absl::Status AddCausalConstraint(Node* node, std::optional<Node*> user);
   absl::Status AddLifetimeConstraint(Node* node, std::optional<Node*> user);
   absl::Status AddThroughputConstraint(StateRead* state_read, Next* next_value);
-  absl::Status AddBackedgeConstraints(const BackedgeConstraint& constraint);
+  // (Re)builds the constraints bounding how many cycles each state backedge
+  // may span, from the current initiation interval and per-arc worst-case
+  // throughputs. Replaces any previously added backedge constraints.
+  absl::Status UpdateBackedgeConstraints();
   absl::Status AddSchedulingConstraint(const SchedulingConstraint& constraint);
   absl::Status AddIOConstraint(const IOConstraint& constraint);
   absl::Status AddNodeInCycleConstraint(

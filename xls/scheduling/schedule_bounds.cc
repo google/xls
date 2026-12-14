@@ -241,19 +241,6 @@ class ConstraintConverter {
     return absl::OkStatus();
   }
 
-  absl::Status AddSpecificConstraint(const BackedgeConstraint& /*other*/) {
-    if (backedge_constraint_added_) {
-      return absl::OkStatus();
-    }
-    backedge_constraint_added_ = true;
-    return ForEachBackedgeLimit(
-        graph_, ii_, max_upper_bound_, arc_worst_case_throughput_,
-        default_arc_worst_case_throughput_,
-        [&](StateRead* read, Next* next, int64_t clamped_max) {
-          RecordStateEdge(read, next).backedge_max_after = clamped_max;
-        });
-  }
-
   absl::Status AddSpecificConstraint(const SameChannelConstraint& other) {
     XLS_RET_CHECK_GE(other.MinimumLatency(), 0);
     if (other.MinimumLatency() == 0) {
@@ -276,13 +263,15 @@ class ConstraintConverter {
   }
 
   absl::StatusOr<std::vector<NodeSchedulingConstraint>> Finalize() && {
-    if (ii_.has_value()) {
-      // An explicit worst-case throughput is a hard requirement: each state
-      // element's next must land within `ii` cycles of its read for the
-      // pipeline to sustain it. Enforce it even if BackedgeConstraint was
-      // cleared from options.constraints().
-      XLS_RETURN_IF_ERROR(AddSpecificConstraint(BackedgeConstraint()));
-    }
+    // Each state element's next must land within its throughput limit (`ii` or
+    // the per-arc worst-case throughput) of its read for the pipeline to
+    // sustain it.
+    XLS_RETURN_IF_ERROR(ForEachBackedgeLimit(
+        graph_, ii_, max_upper_bound_, arc_worst_case_throughput_,
+        default_arc_worst_case_throughput_,
+        [&](StateRead* read, Next* next, int64_t clamped_max) {
+          RecordStateEdge(read, next).backedge_max_after = clamped_max;
+        }));
     for (const auto& [read, next] : state_edge_order_) {
       const StateEdgeInfo& info = state_edges_.at({read, next});
       node_constraints_.emplace_back(NodeDifferenceConstraint{
@@ -366,7 +355,6 @@ class ConstraintConverter {
       channel_nodes_by_name_;
   std::vector<std::pair<Node*, Node*>> state_edge_order_;
   absl::flat_hash_map<std::pair<Node*, Node*>, StateEdgeInfo> state_edges_;
-  bool backedge_constraint_added_ = false;
 };
 
 }  // namespace

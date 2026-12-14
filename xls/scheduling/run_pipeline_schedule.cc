@@ -23,10 +23,8 @@
 #include <string>
 #include <string_view>
 #include <utility>
-#include <variant>
 #include <vector>
 
-#include "absl/algorithm/container.h"
 #include "absl/base/log_severity.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
@@ -748,17 +746,10 @@ absl::StatusOr<PipelineSchedule> RunPipelineScheduleInternal(
   XLS_ASSIGN_OR_RETURN(clock_period_ps,
                        ApplyClockMargin(options, clock_period_ps));
 
-  // Only actually attempt to minimize WCT if we are (1) told we can do so,
-  // (2) we don't have an explicitly chosen WCT already, and (3) we have a
-  // constraint that actually cares about WCT.
-  // TODO(allight): Does it actually make sense to ever not have a back-edge
-  // constraint with a WCT setting?
+  // Only actually attempt to minimize WCT if we are (1) told we can do so, and
+  // (2) we don't have an explicitly chosen WCT already.
   if (options.minimize_worst_case_throughput() && f->IsProc() &&
-      !worst_case_throughput &&
-      absl::c_any_of(
-          options.constraints(), [](const SchedulingConstraint& constraint) {
-            return std::holds_alternative<BackedgeConstraint>(constraint);
-          })) {
+      !worst_case_throughput) {
     XLS_RETURN_IF_ERROR(initialize_bounds_scheduler());
     absl::StatusOr<int64_t> wct = FindMinimumWorstCaseThroughput(
         f->AsProcOrDie(), options.pipeline_stages(), clock_period_ps,

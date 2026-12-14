@@ -201,5 +201,71 @@ TEST_F(SDCSchedulerTest, DecoupledThroughputConstraintsEnforced) {
       2);
 }
 
+TEST_F(SDCSchedulerTest, ArcWorstCaseThroughputEnforcedAcrossGlobalIIChanges) {
+  auto p = CreatePackage();
+  ProcBuilder pb(TestName(), p.get());
+  BStateElement x_element = pb.StateElement("x", Value(UBits(0, 32)),
+                                            /*non_synthesizable=*/false);
+  BValue x_read = pb.StateRead(x_element, /*predicate=*/std::nullopt, "r0");
+  BValue add1 = pb.Add(x_read, pb.Literal(UBits(1, 32)));
+  BValue add2 = pb.Add(add1, pb.Literal(UBits(1, 32)));
+  BValue add3 = pb.Add(add2, pb.Literal(UBits(1, 32)));
+  BValue nxt = pb.Next(x_element, add3, /*pred=*/std::nullopt, "w0");
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduleGraph graph,
+                           ScheduleGraph::Create(proc, {}));
+  TestDelayEstimator delay_estimator;
+
+  // With 5 1-ps nodes (`x_read -> add1 -> add2 -> add3 -> nxt`) and
+  // clock_period_ps=2, `nxt` must be at least 2 cycles after `x_read`, so an
+  // arc WCT of 2 (allowing backedge latency <= 1) is infeasible while 3 is
+  // feasible.
+  SchedulingOptions options;
+  options.arc_worst_case_throughput({{{"w0", "r0"}, 2}});
+  XLS_ASSERT_OK_AND_ASSIGN(
+      auto scheduler, SDCScheduler::Create(graph, delay_estimator, options));
+
+  // Enforced immediately without AddConstraints, with global II unset.
+  EXPECT_THAT(scheduler->Schedule(
+                  /*pipeline_stages=*/std::nullopt, /*clock_period_ps=*/2,
+                  SchedulingFailureBehavior{.explain_infeasibility = false},
+                  /*worst_case_throughput=*/std::nullopt),
+              absl_testing::StatusIs(
+                  absl::StatusCode::kInternal,
+                  testing::HasSubstr("does not have an optimal solution")));
+
+  // Setting a looser global II still respects the tighter per-arc bound (2).
+  EXPECT_THAT(scheduler->Schedule(
+                  /*pipeline_stages=*/std::nullopt, /*clock_period_ps=*/2,
+                  SchedulingFailureBehavior{.explain_infeasibility = false},
+                  /*worst_case_throughput=*/4),
+              absl_testing::StatusIs(
+                  absl::StatusCode::kInternal,
+                  testing::HasSubstr("does not have an optimal solution")));
+
+  // Clearing global II back to std::nullopt must not drop the per-arc bound.
+  EXPECT_THAT(scheduler->Schedule(
+                  /*pipeline_stages=*/std::nullopt, /*clock_period_ps=*/2,
+                  SchedulingFailureBehavior{.explain_infeasibility = false},
+                  /*worst_case_throughput=*/std::nullopt),
+              absl_testing::StatusIs(
+                  absl::StatusCode::kInternal,
+                  testing::HasSubstr("does not have an optimal solution")));
+
+  // Control: the same proc schedules cleanly when the arc WCT allows 2
+  // cycles of backedge latency (arc WCT = 3).
+  options.arc_worst_case_throughput({{{"w0", "r0"}, 3}});
+  XLS_ASSERT_OK_AND_ASSIGN(
+      auto feasible_scheduler,
+      SDCScheduler::Create(graph, delay_estimator, options));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ScheduleCycleMap cycle_map,
+      feasible_scheduler->Schedule(
+          /*pipeline_stages=*/std::nullopt, /*clock_period_ps=*/2,
+          SchedulingFailureBehavior{.explain_infeasibility = false},
+          /*worst_case_throughput=*/std::nullopt));
+  EXPECT_EQ(cycle_map.at(nxt.node()) - cycle_map.at(x_read.node()), 2);
+}
+
 }  // namespace
 }  // namespace xls

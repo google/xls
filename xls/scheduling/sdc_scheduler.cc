@@ -390,10 +390,15 @@ absl::Status SDCSchedulingModel::AddThroughputConstraint(StateRead* state_read,
   return absl::OkStatus();
 }
 
-// This ensures that state backedges don't span more than II cycles, which is
-// necessary while enforcing a target II.
-absl::Status SDCSchedulingModel::AddBackedgeConstraints(
-    const BackedgeConstraint& constraint) {
+// This ensures that state backedges don't span more than II cycles (or their
+// per-arc worst-case throughput), which is necessary while enforcing a target
+// II.
+absl::Status SDCSchedulingModel::UpdateBackedgeConstraints() {
+  for (auto& [nodes, constraint] : backedge_constraint_) {
+    model_.DeleteLinearConstraint(constraint);
+  }
+  backedge_constraint_.clear();
+
   XLS_ASSIGN_OR_RETURN(
       std::vector<ResolvedBackedge> backedges,
       CollectResolvedBackedges(graph_, arc_worst_case_throughput_,
@@ -414,9 +419,6 @@ absl::Status SDCSchedulingModel::AddBackedgeConstraints(
 
 absl::Status SDCSchedulingModel::AddSchedulingConstraint(
     const SchedulingConstraint& constraint) {
-  if (std::holds_alternative<BackedgeConstraint>(constraint)) {
-    return AddBackedgeConstraints(std::get<BackedgeConstraint>(constraint));
-  }
   if (std::holds_alternative<IOConstraint>(constraint)) {
     return AddIOConstraint(std::get<IOConstraint>(constraint));
   }
@@ -668,14 +670,7 @@ absl::Status SDCSchedulingModel::SetWorstCaseThroughput(
     return absl::OkStatus();
   }
   initiation_interval_ = worst_case_throughput;
-  for (auto& [nodes, constraint] : backedge_constraint_) {
-    model_.DeleteLinearConstraint(constraint);
-  }
-  backedge_constraint_.clear();
-  if (initiation_interval_) {
-    return AddBackedgeConstraints(BackedgeConstraint());
-  }
-  return absl::OkStatus();
+  return UpdateBackedgeConstraints();
 }
 
 void SDCSchedulingModel::SetPipelineLength(
@@ -1036,6 +1031,7 @@ absl::Status SDCScheduler::Initialize() {
   XLS_ASSIGN_OR_RETURN(solver_, math_opt::NewIncrementalSolver(
                                     &model_.UnderlyingModel(), solver_type_));
   XLS_RETURN_IF_ERROR(model_.AddAllDefUseConstraints());
+  XLS_RETURN_IF_ERROR(model_.UpdateBackedgeConstraints());
   return absl::OkStatus();
 }
 

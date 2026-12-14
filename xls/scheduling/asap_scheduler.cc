@@ -17,7 +17,6 @@
 #include <cstdint>
 #include <optional>
 #include <utility>
-#include <variant>
 #include <vector>
 
 #include "absl/log/log.h"
@@ -123,18 +122,11 @@ absl::StatusOr<sched::ScheduleBounds> ASAPScheduler::ComputeBounds(
   VLOG(5) << "                constraints: "
           << absl::StrJoin(constraints_, ", ");
   if (!cached_base_constraints_.has_value()) {
-    std::vector<SchedulingConstraint> static_constraints;
-    static_constraints.reserve(constraints_.size());
-    for (const SchedulingConstraint& constraint : constraints_) {
-      if (!std::holds_alternative<BackedgeConstraint>(constraint)) {
-        static_constraints.push_back(constraint);
-      }
-    }
     XLS_ASSIGN_OR_RETURN(
         std::vector<sched::ScheduleBounds::NodeSchedulingConstraint>
             base_constraints,
         sched::ScheduleBounds::ConvertSchedulingConstraints(
-            graph_, static_constraints, /*ii=*/std::nullopt,
+            graph_, constraints_, /*ii=*/std::nullopt,
             sched::ScheduleBounds::kDefaultMaxUpperBound));
     // Add first and last stage constraints.
     using LastStageConstraint =
@@ -162,17 +154,15 @@ absl::StatusOr<sched::ScheduleBounds> ASAPScheduler::ComputeBounds(
       sched::ScheduleBounds::Create(
           graph_, clock_period_ps, delay_estimator_, *cached_base_constraints_,
           sched::ScheduleBounds::kDefaultMaxUpperBound));
-  if (has_backedge_constraint_ || worst_case_throughput.has_value()) {
-    XLS_ASSIGN_OR_RETURN(
-        std::vector<sched::ScheduleBounds::NodeSchedulingConstraint>
-            backedge_constraints,
-        sched::ScheduleBounds::ConvertBackedgeConstraints(
-            graph_, worst_case_throughput,
-            sched::ScheduleBounds::kDefaultMaxUpperBound,
-            arc_worst_case_throughput_, default_arc_worst_case_throughput_));
-    for (const auto& constraint : backedge_constraints) {
-      bounds.AddConstraint(constraint);
-    }
+  XLS_ASSIGN_OR_RETURN(
+      std::vector<sched::ScheduleBounds::NodeSchedulingConstraint>
+          backedge_constraints,
+      sched::ScheduleBounds::ConvertBackedgeConstraints(
+          graph_, worst_case_throughput,
+          sched::ScheduleBounds::kDefaultMaxUpperBound,
+          arc_worst_case_throughput_, default_arc_worst_case_throughput_));
+  for (const auto& constraint : backedge_constraints) {
+    bounds.AddConstraint(constraint);
   }
   absl::Status tighten_bounds_status = TightenBounds(bounds, pipeline_stages);
   if (!tighten_bounds_status.ok()) {

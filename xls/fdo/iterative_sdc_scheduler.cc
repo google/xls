@@ -419,6 +419,7 @@ absl::StatusOr<ScheduleCycleMap> ScheduleByIterativeSDC(
     }
 
     XLS_RETURN_IF_ERROR(model.AddAllDefUseConstraints());
+    XLS_RETURN_IF_ERROR(model.UpdateBackedgeConstraints());
 
     XLS_RETURN_IF_ERROR(model.AddTimingConstraints(clock_period_ps));
 

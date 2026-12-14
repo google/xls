@@ -2787,6 +2787,46 @@ TEST_P(PipelineScheduleErrorTest, ProcWithZeroReadsErrors) {
                                      testing::HasSubstr("has no reads")));
 }
 
+TEST_P(PipelineScheduleTest, ArcThroughputEnforcedWithoutDefaultConstraints) {
+  Package p(TestName());
+  Type* u32 = p.GetBitsType(32);
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * out_ch,
+      p.CreateStreamingChannel("out_ch", ChannelOps::kSendOnly, u32));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * in_ch,
+      p.CreateStreamingChannel("in_ch", ChannelOps::kReceiveOnly, u32));
+
+  // The receive depends on a send of the state, so with a SendThenRecv latency
+  // of 1 the next value lands at least one cycle after the state read.
+  ProcBuilder pb("the_proc", &p);
+  BStateElement se = pb.StateElement("state", Value(UBits(0, 32)));
+  BValue read = pb.StateRead(se, /*predicate=*/std::nullopt, "R");
+  BValue send = pb.Send(out_ch, pb.Literal(Value::Token()), read);
+  BValue recv = pb.Receive(in_ch, send);
+  BValue next = pb.Next(se, pb.TupleIndex(recv, 1), /*pred=*/std::nullopt, "W");
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+
+  SchedulingOptions options = this->options();
+  options.clock_period_ps(1000)
+      .pipeline_stages(3)
+      .clear_constraints()
+      .add_constraint(SendThenRecvConstraint(1))
+      .worst_case_throughput(0)
+      .arc_worst_case_throughput({{{"W", "R"}, 2}});
+  XLS_ASSERT_OK_AND_ASSIGN(
+      PipelineSchedule schedule,
+      RunPipelineSchedule(proc, TestDelayEstimator(), options));
+  EXPECT_EQ(schedule.cycle(next.node()) - schedule.cycle(read.node()), 1);
+
+  // An arc throughput of 1 requires the next value in the same cycle as the
+  // state read, which conflicts with the SendThenRecv latency, even though
+  // `options.constraints()` has no backedge-specific constraint.
+  options.arc_worst_case_throughput({{{"W", "R"}, 1}});
+  EXPECT_THAT(RunPipelineSchedule(proc, TestDelayEstimator(), options),
+              absl_testing::StatusIs(testing::Not(absl::StatusCode::kOk)));
+}
+
 INSTANTIATE_TEST_SUITE_P(
     PipelineScheduleTest, PipelineScheduleTest,
     testing::Values(
@@ -3445,7 +3485,7 @@ TEST_F(PipelineScheduleTest, AsapFeasibilityMatchesSdcForFunctionConstraints) {
 
 // Proc exercising IOConstraint (forward, negative/reverse, mutual, unbounded,
 // missing channel, unsatisfiable), RecvsFirstSendsLastConstraint,
-// SendThenRecvConstraint, SameChannelConstraint, BackedgeConstraint,
+// SendThenRecvConstraint, SameChannelConstraint, backedge throughput limits,
 // arc_worst_case_throughput, dead-after-synthesis state, and syntactically
 // negated state predicates.
 TEST_F(PipelineScheduleTest, AsapFeasibilityMatchesSdcForProcConstraints) {
@@ -3505,7 +3545,6 @@ TEST_F(PipelineScheduleTest, AsapFeasibilityMatchesSdcForProcConstraints) {
   option_sets.push_back(
       SchedulingOptions()
           .clear_constraints()
-          .add_constraint(BackedgeConstraint())
           .worst_case_throughput(0)
           .arc_worst_case_throughput({{{"w0", "r0"}, 3}})
           .add_constraint(IOConstraint("in_a", IODirection::kReceive, "out",
@@ -3521,7 +3560,6 @@ TEST_F(PipelineScheduleTest, AsapFeasibilityMatchesSdcForProcConstraints) {
   // Tight arc throughput (may become infeasible at tight clock periods).
   option_sets.push_back(SchedulingOptions()
                             .clear_constraints()
-                            .add_constraint(BackedgeConstraint())
                             .worst_case_throughput(0)
                             .arc_worst_case_throughput({{{"w0", "r0"}, 2}})
                             .add_constraint(SendThenRecvConstraint(1)));
@@ -4105,7 +4143,7 @@ void AsapFeasibilityMatchesSdcForProcs(
   XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
 
   SchedulingOptions options;
-  options.clear_constraints().add_constraint(BackedgeConstraint());
+  options.clear_constraints();
   if (pipeline_stages.has_value()) {
     options.pipeline_stages(*pipeline_stages);
   }

@@ -19,7 +19,6 @@
 #include <optional>
 #include <string>
 #include <utility>
-#include <variant>
 #include <vector>
 
 #include "absl/container/flat_hash_map.h"
@@ -49,9 +48,6 @@ class ASAPScheduler : public Scheduler {
   absl::Status AddConstraints(
       absl::Span<const SchedulingConstraint> constraints) override {
     for (const SchedulingConstraint& constraint : constraints) {
-      if (std::holds_alternative<BackedgeConstraint>(constraint)) {
-        has_backedge_constraint_ = true;
-      }
       constraints_.push_back(constraint);
     }
     cached_base_constraints_.reset();
@@ -101,10 +97,9 @@ class ASAPScheduler : public Scheduler {
   const ScheduleGraph& graph_;
   DelayEstimator& delay_estimator_;
   std::vector<SchedulingConstraint> constraints_;
-  bool has_backedge_constraint_ = false;
   // Clock-period- and `ii`-independent node constraints (converted from
-  // `constraints_` excluding `BackedgeConstraint`, plus first/last-stage
-  // constraints), cached across probes and invalidated by `AddConstraints`.
+  // `constraints_`, plus first/last-stage constraints), cached across probes
+  // and invalidated by `AddConstraints`.
   std::optional<std::vector<sched::ScheduleBounds::NodeSchedulingConstraint>>
       cached_base_constraints_;
   absl::flat_hash_map<std::pair<std::string, std::string>, int64_t>

@@ -316,8 +316,8 @@ class ScheduleBounds {
           arc_worst_case_throughput = {},
       std::optional<int64_t> default_arc_worst_case_throughput = std::nullopt);
 
-  // Converts `BackedgeConstraint`s for `graph` under `ii` and per-arc
-  // throughput overrides into `NodeSchedulingConstraint`s. Useful when
+  // Converts state backedge throughput bounds for `graph` under `ii` and
+  // per-arc throughput overrides into `NodeSchedulingConstraint`s. Useful when
   // `ii`-independent constraints are cached across probes.
   static absl::StatusOr<std::vector<NodeSchedulingConstraint>>
   ConvertBackedgeConstraints(

@@ -250,23 +250,6 @@ class RecvsFirstSendsLastConstraint {
   }
 };
 
-// When this is present, state backedges will be forced to span over at most II
-// cycles.
-class BackedgeConstraint {
- public:
-  BackedgeConstraint() = default;
-  friend std::ostream& operator<<(std::ostream& os,
-                                  const BackedgeConstraint& constraint) {
-    os << absl::StreamFormat("%v", constraint);
-    return os;
-  }
-
-  template <typename Sink>
-  friend void AbslStringify(Sink& sink, const BackedgeConstraint& constraint) {
-    absl::Format(&sink, "BackedgeConstraint");
-  }
-};
-
 // When this is present, whenever we have a receive with a dependency on a send,
 // the receive will always be scheduled at least `MinimumLatency()` cycles
 // later. Since codegen currently blocks all execution within a stage if it
@@ -326,8 +309,8 @@ class SameChannelConstraint {
 
 using SchedulingConstraint =
     std::variant<IOConstraint, NodeInCycleConstraint, DifferenceConstraint,
-                 RecvsFirstSendsLastConstraint, BackedgeConstraint,
-                 SendThenRecvConstraint, SameChannelConstraint>;
+                 RecvsFirstSendsLastConstraint, SendThenRecvConstraint,
+                 SameChannelConstraint>;
 
 template <typename Sink>
 void AbslStringify(Sink& sink, const SchedulingConstraint& constraint) {
@@ -397,7 +380,6 @@ class SchedulingOptions {
         recover_after_minimizing_clock_(false),
         minimize_worst_case_throughput_(false),
         constraints_({
-            BackedgeConstraint(),
             SendThenRecvConstraint(/*minimum_latency=*/1),
             SameChannelConstraint(/*minimum_latency=*/1),
         }),
