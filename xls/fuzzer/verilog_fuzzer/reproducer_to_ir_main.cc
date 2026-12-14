@@ -47,6 +47,9 @@ ABSL_FLAG(std::string, test_case, "",
           "What test this is from. Must be either "
           "'CodegenSucceedsForEveryFunctionWithNoPipelineLimit' or "
           "'CodegenSucceedsOrThrowsReasonableError'.");
+ABSL_FLAG(bool, prepare_for_codegen, true,
+          "If true, prepare the package for codegen (ensure top is set and "
+          "inline non-FFI invokes) before dumping IR.");
 
 namespace xls {
 namespace {
@@ -77,6 +80,9 @@ absl::Status RealMain(std::string_view file_v) {
     XLS_ASSIGN_OR_RETURN(
         auto [v], fuzztest::unstable::ParseReproducerValue(repro, domain));
     gen = std::move(v);
+  }
+  if (absl::GetFlag(FLAGS_prepare_for_codegen)) {
+    XLS_RETURN_IF_ERROR(gen.PrepareForCodegen());
   }
   XLS_RETURN_IF_ERROR(
       SetFileContents(absl::GetFlag(FLAGS_ir_out), gen.package->DumpIr()));

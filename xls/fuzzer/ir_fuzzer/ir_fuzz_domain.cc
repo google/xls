@@ -210,14 +210,16 @@ auto RestrictOps(auto&& domain, absl::Span<Op const> ops, bool allow_clz,
                     : std::move(define_function).WithFieldUnset("invoke");
   return invoke;
 }
+
+// Returns the ops to remove from the domain, each listed once since FuzzTest
+// doesn't allow unsetting the same field twice.
 std::vector<Op> GetRestrictedSet(absl::Span<Op const> ops, bool only_bits,
                                  absl::Span<Op const> excluded) {
-  std::vector<Op> restricted_set(excluded.begin(), excluded.end());
-  restricted_set.reserve(kAllOps.size());
   absl::flat_hash_set<Op> kept(ops.begin(), ops.end());
   // Add always included ones.
   kept.insert(Op::kParam);
   kept.insert(Op::kLiteral);
+  absl::flat_hash_set<Op> removed(excluded.begin(), excluded.end());
   auto is_non_bits = [](Op op) {
     switch (op) {
       case Op::kArray:
@@ -233,7 +235,11 @@ std::vector<Op> GetRestrictedSet(absl::Span<Op const> ops, bool only_bits,
         return false;
     }
   };
+  std::vector<Op> restricted_set;
   absl::c_copy_if(kAllOps, std::back_inserter(restricted_set), [&](Op o) {
+    if (removed.contains(o)) {
+      return true;
+    }
     if (only_bits && is_non_bits(o)) {
       return true;
     }
