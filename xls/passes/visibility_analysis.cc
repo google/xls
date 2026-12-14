@@ -332,9 +332,15 @@ BddNodeIndex OperandVisibilityAnalysis::ConditionOfUseWithPrioritySelect(
     return always_used;
   }
 
+  absl::Span<Node* const> cases = select->cases();
+  if (cases.empty()) {
+    // With no cases, the default value is unconditionally selected.
+    return select->default_value() == node ? always_used
+                                           : BinaryDecisionDiagram::kInfeasible;
+  }
+
   // Collect cases that use this node
   std::vector<BddNodeIndex> or_cases;
-  absl::Span<Node* const> cases = select->cases();
   BddNodeIndex no_prev_case = bdd_query_engine_->bdd().one();
   for (int i = 0; i < cases.size(); ++i) {
     if (i > 0) {
@@ -392,10 +398,16 @@ BddNodeIndex OperandVisibilityAnalysis::ConditionOfUseWithSelect(
     return always_used;
   }
 
+  absl::Span<Node* const> cases = select->cases();
+  if (cases.empty()) {
+    // With no cases, the default value is unconditionally selected.
+    return select->default_value() == node ? always_used
+                                           : BinaryDecisionDiagram::kInfeasible;
+  }
+
   std::vector<SaturatingBddNodeIndex> selector_bits =
       GetSaturatingNodeBits(selector);
   std::vector<BddNodeIndex> or_cases;
-  absl::Span<Node* const> cases = select->cases();
   for (int i = 0; i < cases.size(); ++i) {
     if (cases[i] != node) {
       continue;
@@ -411,7 +423,7 @@ BddNodeIndex OperandVisibilityAnalysis::ConditionOfUseWithSelect(
 
   if (select->default_value() == node) {
     auto value_gt_if_default =
-        UBits(select->cases().size() - 1, selector->BitCountOrDie());
+        UBits(cases.size() - 1, selector->BitCountOrDie());
     SaturatingBddNodeIndex gt_all_cases = evaluator.UGreaterThan(
         selector_bits, evaluator.BitsToVector(value_gt_if_default));
     if (IsBddSaturated(gt_all_cases)) {
