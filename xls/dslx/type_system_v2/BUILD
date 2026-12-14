@@ -457,16 +457,15 @@ cc_library(
         ":trait_deriver",
         ":type_inference_error_handler",
         ":type_system_tracer",
+        ":validate_module_members",
         "//xls/common/file:filesystem",
         "//xls/common/status:status_macros",
-        "//xls/dslx:errors",
         "//xls/dslx:import_data",
         "//xls/dslx:warning_collector",
         "//xls/dslx/frontend:ast",
         "//xls/dslx/frontend:ast_node",
         "//xls/dslx/frontend:module",
         "//xls/dslx/frontend:semantics_analysis",
-        "//xls/dslx/type_system:type",
         "//xls/dslx/type_system:type_info",
         "//xls/tools:typecheck_flags",
         "//xls/tools:typecheck_flags_cc_proto",
@@ -956,6 +955,22 @@ cc_library(
         "@abseil-cpp//absl/strings:str_format",
         "@abseil-cpp//absl/types:variant",
         "@re2",
+    ],
+)
+
+cc_library(
+    name = "validate_module_members",
+    srcs = ["validate_module_members.cc"],
+    hdrs = ["validate_module_members.h"],
+    deps = [
+        "//xls/common/status:status_macros",
+        "//xls/dslx:errors",
+        "//xls/dslx/frontend:ast",
+        "//xls/dslx/frontend:module",
+        "//xls/dslx/frontend:pos",
+        "//xls/dslx/type_system:type",
+        "//xls/dslx/type_system:type_info",
+        "@abseil-cpp//absl/status",
     ],
 )
 

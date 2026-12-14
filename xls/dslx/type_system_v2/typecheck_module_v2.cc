@@ -19,7 +19,6 @@
 #include <optional>
 #include <string_view>
 #include <utility>
-#include <variant>
 
 #include "absl/log/log.h"
 #include "absl/status/status.h"
@@ -28,12 +27,9 @@
 #include "absl/types/optional_ref.h"
 #include "xls/common/file/filesystem.h"
 #include "xls/common/status/status_macros.h"
-#include "xls/dslx/errors.h"
-#include "xls/dslx/frontend/ast.h"
 #include "xls/dslx/frontend/module.h"
 #include "xls/dslx/frontend/semantics_analysis.h"
 #include "xls/dslx/import_data.h"
-#include "xls/dslx/type_system/type.h"
 #include "xls/dslx/type_system/type_info.h"
 #include "xls/dslx/type_system_v2/decorate_error.h"
 #include "xls/dslx/type_system_v2/inference_table.h"
@@ -43,6 +39,7 @@
 #include "xls/dslx/type_system_v2/trait_deriver.h"
 #include "xls/dslx/type_system_v2/type_inference_error_handler.h"
 #include "xls/dslx/type_system_v2/type_system_tracer.h"
+#include "xls/dslx/type_system_v2/validate_module_members.h"
 #include "xls/dslx/warning_collector.h"
 #include "xls/tools/typecheck_flags.h"
 #include "xls/tools/typecheck_flags.pb.h"
@@ -128,25 +125,8 @@ absl::StatusOr<std::unique_ptr<ModuleInfo>> TypecheckModuleV2(
   XLS_ASSIGN_OR_RETURN(TypeInfo * type_info,
                        import_data->type_info_owner().GetRootTypeInfo());
 
-  // Enforce `#[test]` function signature `() -> ()`.
-  for (const ModuleMember& member : module->top()) {
-    if (std::holds_alternative<TestFunction*>(member)) {
-      TestFunction* tf = std::get<TestFunction*>(member);
-      if (tf->fn().IsParametric()) {
-        return TypeInferenceErrorStatus(tf->fn().span(), /*type=*/nullptr,
-                                        "Test functions cannot be parametric.",
-                                        import_data->file_table());
-      }
-      XLS_ASSIGN_OR_RETURN(FunctionType * fn_type,
-                           type_info->GetItemAs<FunctionType>(&tf->fn()));
-      if (!fn_type->params().empty() || !fn_type->return_type().IsUnit()) {
-        return TypeInferenceErrorStatus(
-            tf->fn().span(), fn_type,
-            "Test functions must have function type `() -> ()`",
-            import_data->file_table());
-      }
-    }
-  }
+  XLS_RETURN_IF_ERROR(
+      ValidateModuleMembers(*module, *type_info, import_data->file_table()));
 
   auto module_info = std::make_unique<ModuleInfo>(std::move(module), type_info,
                                                   std::filesystem::path(path),
