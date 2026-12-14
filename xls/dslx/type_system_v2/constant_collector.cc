@@ -1031,6 +1031,26 @@ class Visitor : public AstNodeVisitorWithDefault {
         ti_->NoteConstExpr(node, value);
       }
     }
+    if (lhs_type->IsStruct()) {
+      std::optional<Function*> impl_fn =
+          lhs_type->AsStruct().struct_def_base().GetImplFunction(node->attr());
+      if (impl_fn.has_value()) {
+        if ((*impl_fn)->IsMethod()) {
+          absl::StatusOr<InterpValue> curried_val = Evaluate(node->lhs());
+          if (curried_val.ok()) {
+            InterpValue val =
+                InterpValue::MakeFunction(InterpValue::CurriedFnData{
+                    InterpValue::UserFnData{(*impl_fn)->owner(), *impl_fn},
+                    {*curried_val}});
+            ti_->NoteConstExpr(node, val);
+          }
+        } else {
+          ti_->NoteConstExpr(node,
+                             InterpValue::MakeFunction(InterpValue::UserFnData{
+                                 (*impl_fn)->owner(), *impl_fn}));
+        }
+      }
+    }
 
     return absl::OkStatus();
   }

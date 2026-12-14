@@ -24,6 +24,7 @@
 #include <variant>
 #include <vector>
 
+#include "absl/base/casts.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
 #include "absl/log/check.h"
@@ -86,6 +87,24 @@ std::string CallStackToString(std::string_view root_span_string,
   }
   absl::StrAppendFormat(&result, "from %s", root_span_string);
   return result;
+}
+
+// Returns true if `arg` is a static reference to a function, e.g. `f`,
+// `SomeStruct::f`, or `some_module::f`. Such references need no constexpr
+// evaluation in order for an invocation they are passed to to be constexpr.
+// Note that bound methods like `s.f` are not static references, since `s`
+// itself must be constexpr.
+bool IsStaticFunctionReference(const Expr* arg, const TypeInfo& type_info) {
+  switch (arg->kind()) {
+    case AstNodeKind::kNameRef:
+      return absl::down_cast<const NameRef*>(arg)->DefinerIs<Function>();
+    case AstNodeKind::kColonRef: {
+      std::optional<Type*> type = type_info.GetItem(arg);
+      return type.has_value() && (*type)->IsFunction();
+    }
+    default:
+      return false;
+  }
 }
 
 }  // namespace
@@ -348,8 +367,12 @@ absl::Status ConstexprEvaluator::HandleInvocation(const Invocation* expr) {
     // constexpr (the second must be a fn to apply).
     EVAL_AS_CONSTEXPR_OR_RETURN(expr->args()[0])
   } else {
-    // A regular invocation is constexpr iff its args are constexpr.
-    for (const auto* arg : expr->args()) {
+    // A regular invocation is constexpr iff its non-functional args are
+    // constexpr.
+    for (const Expr* arg : expr->args()) {
+      if (IsStaticFunctionReference(arg, *type_info_)) {
+        continue;
+      }
       EVAL_AS_CONSTEXPR_OR_RETURN(arg)
     }
   }
