@@ -40,6 +40,7 @@
 #include "xls/ir/node.h"
 #include "xls/ir/package.h"
 #include "xls/passes/optimization_pass.h"
+#include "xls/scheduling/io_constraint.h"
 #include "xls/solvers/solver.h"
 #include "xls/tools/scheduling_options_flags.pb.h"
 
@@ -78,96 +79,6 @@ enum class PathEvaluateStrategy : int8_t {
   PATH,
   CONE,
   WINDOW,
-};
-
-using IODirection = ChannelDirection;
-
-// This represents a constraint saying that interactions on the given
-// `source_channel` of the type specified by the given `source_direction`
-// must occur between `minimum_latency` and `maximum_latency` (inclusive) cycles
-// before interactions on the given `target_channel` of the type specified by
-// the given `target_direction`.
-class IOConstraint {
- public:
-  IOConstraint(std::string_view source_channel, IODirection source_direction,
-               std::string_view target_channel, IODirection target_direction,
-               int64_t minimum_latency, int64_t maximum_latency)
-      : source_channel_(source_channel),
-        source_direction_(source_direction),
-        target_channel_(target_channel),
-        target_direction_(target_direction),
-        minimum_latency_(minimum_latency),
-        maximum_latency_(maximum_latency) {}
-
-  std::string SourceChannel() const { return source_channel_; }
-
-  IODirection SourceDirection() const { return source_direction_; }
-
-  std::string TargetChannel() const { return target_channel_; }
-
-  IODirection TargetDirection() const { return target_direction_; }
-
-  int64_t MinimumLatency() const { return minimum_latency_; }
-
-  int64_t MaximumLatency() const { return maximum_latency_; }
-
-  friend bool operator==(const IOConstraint& lhs, const IOConstraint& rhs) {
-    return lhs.source_channel_ == rhs.source_channel_ &&
-           lhs.source_direction_ == rhs.source_direction_ &&
-           lhs.target_channel_ == rhs.target_channel_ &&
-           lhs.target_direction_ == rhs.target_direction_ &&
-           lhs.minimum_latency_ == rhs.minimum_latency_ &&
-           lhs.maximum_latency_ == rhs.maximum_latency_;
-  }
-  friend bool operator!=(const IOConstraint& lhs, const IOConstraint& rhs) {
-    return !(lhs == rhs);
-  }
-
-  template <typename H>
-  friend H AbslHashValue(H h, const IOConstraint& s) {
-    return H::combine(std::move(h), s.source_channel_, s.source_direction_,
-                      s.target_channel_, s.target_direction_,
-                      s.minimum_latency_, s.maximum_latency_);
-  }
-
-  template <typename Sink>
-  friend void AbslStringify(Sink& sink, const IOConstraint& constraint) {
-    auto dir_to_string = [](IODirection dir) {
-      return dir == IODirection::kSend ? "send" : "recv";
-    };
-    auto min_limit_to_string = [](int64_t limit) -> std::string {
-      if (limit == std::numeric_limits<int64_t>::min()) {
-        return "none";
-      }
-      return absl::StrCat(limit);
-    };
-    auto max_limit_to_string = [](int64_t limit) -> std::string {
-      if (limit == std::numeric_limits<int64_t>::max()) {
-        return "none";
-      }
-      return absl::StrCat(limit);
-    };
-    absl::Format(&sink, "%s:%s:%s:%s:%s:%s", constraint.source_channel_,
-                 dir_to_string(constraint.source_direction_),
-                 constraint.target_channel_,
-                 dir_to_string(constraint.target_direction_),
-                 min_limit_to_string(constraint.minimum_latency_),
-                 max_limit_to_string(constraint.maximum_latency_));
-  }
-
-  friend std::ostream& operator<<(std::ostream& os,
-                                  const IOConstraint& constraint) {
-    os << absl::StreamFormat("%v", constraint);
-    return os;
-  }
-
- private:
-  std::string source_channel_;
-  IODirection source_direction_;
-  std::string target_channel_;
-  IODirection target_direction_;
-  int64_t minimum_latency_;
-  int64_t maximum_latency_;
 };
 
 // Force the given node into the given cycle. This is used for incremental

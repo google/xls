@@ -15,6 +15,7 @@
 #include "xls/scheduling/scheduling_options.h"
 
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <string_view>
 
@@ -30,6 +31,7 @@
 #include "xls/ir/op.h"
 #include "xls/passes/optimization_pass.h"
 #include "xls/passes/pass_base.h"
+#include "xls/scheduling/io_constraint.h"
 #include "xls/scheduling/scheduling_pass.h"
 #include "xls/scheduling/scheduling_pass_pipeline.h"
 #include "xls/tools/scheduling_options_flags.pb.h"
@@ -39,9 +41,11 @@ namespace {
 
 using ::absl_testing::StatusIs;
 using ::testing::AllOf;
+using ::testing::Contains;
 using ::testing::HasSubstr;
 using ::testing::Pair;
 using ::testing::UnorderedElementsAre;
+using ::testing::VariantWith;
 using SchedulingOptionsTest = IrTestBase;
 
 int64_t NumberOfOp(FunctionBase* f, Op op) {
@@ -193,6 +197,28 @@ TEST_F(SchedulingOptionsTest, FindBoundsStrategyDefaultsToAsap) {
   XLS_ASSERT_OK_AND_ASSIGN(SchedulingOptions sdc_bounds_options,
                            SetUpSchedulingOptions(proto, /*p=*/nullptr));
   EXPECT_EQ(sdc_bounds_options.find_bounds_strategy(), SchedulingStrategy::SDC);
+}
+
+TEST_F(SchedulingOptionsTest, SetUpSchedulingOptionsWithIOConstraints) {
+  SchedulingOptionsFlagsProto proto;
+  proto.add_io_constraints("foo:send:bar:recv:1:5");
+  proto.add_io_constraints("baz:recv:qux:send:none:2");
+  XLS_ASSERT_OK_AND_ASSIGN(SchedulingOptions options,
+                           SetUpSchedulingOptions(proto, /*p=*/nullptr));
+  EXPECT_THAT(
+      options.constraints(),
+      AllOf(
+          Contains(VariantWith<IOConstraint>(IOConstraint(
+              "foo", IODirection::kSend, "bar", IODirection::kReceive, 1, 5))),
+          Contains(VariantWith<IOConstraint>(IOConstraint(
+              "baz", IODirection::kReceive, "qux", IODirection::kSend,
+              std::numeric_limits<int64_t>::min(), 2)))));
+
+  SchedulingOptionsFlagsProto invalid_proto;
+  invalid_proto.add_io_constraints("not_a_constraint");
+  EXPECT_THAT(SetUpSchedulingOptions(invalid_proto, /*p=*/nullptr),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Could not parse IO constraint")));
 }
 
 }  // namespace
