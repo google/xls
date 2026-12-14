@@ -1183,7 +1183,7 @@
     },
     "//dependency_support/llvm:extension.bzl%llvm_raw_ext": {
       "general": {
-        "bzlTransitiveDigest": "r6j3NOWp3tAp/x1tYefZpmqOL6uhsHdczfHB1yphtBI=",
+        "bzlTransitiveDigest": "StbFK/OqMTn27bagywXonARhb/pR3I8vAXO5uzkbxBE=",
         "usagesDigest": "2L4aUO+mN7yb6ncsan8L0mvPbVM94Dnps3QE6J8hcHw=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},
@@ -1193,7 +1193,7 @@
             "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_archive",
             "attributes": {
               "build_file_content": "# empty",
-              "sha256": "587598f3e73125f1741608f6e8426ebb29a81d215f51a3df2f7df008e941619f",
+              "sha256": "fee111948001fefcce0061013a707e5e328b67e4881287f107883e669b0c8c2d",
               "patches": [
                 "@@//dependency_support/llvm:llvm.patch",
                 "@@//dependency_support/llvm:run_lit.patch"
@@ -1201,9 +1201,9 @@
               "patch_args": [
                 "-p1"
               ],
-              "strip_prefix": "llvm-project-746f15b85750a8d75912dfd4c88d481cc9d5c6ad",
+              "strip_prefix": "llvm-project-503a9431675dcafade3eda4ec348f6e3228b4ab0",
               "urls": [
-                "https://github.com/llvm/llvm-project/archive/746f15b85750a8d75912dfd4c88d481cc9d5c6ad.tar.gz"
+                "https://github.com/llvm/llvm-project/archive/503a9431675dcafade3eda4ec348f6e3228b4ab0.tar.gz"
               ]
             }
           }
