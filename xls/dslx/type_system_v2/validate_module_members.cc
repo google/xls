@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "absl/status/status.h"
+#include "absl/strings/str_format.h"
 #include "absl/strings/substitute.h"
 #include "xls/common/status/status_macros.h"
 #include "xls/dslx/errors.h"
@@ -56,7 +57,8 @@ const Function* ExtractTopLevelFunction(const ModuleMember& member) {
 
 // Validates the signature of the function referenced by `row_md_fn` in the
 // `#[tabulate]` attribute of `fn`, if applicable.
-absl::Status ValidateTabulateRowMdFunction(const Function& fn,
+absl::Status ValidateTabulateRowMdFunction(const Module& module,
+                                           const Function& fn,
                                            const TypeInfo& type_info,
                                            const FileTable& file_table) {
   if (fn.IsParametric() || fn.params().empty()) {
@@ -64,12 +66,74 @@ absl::Status ValidateTabulateRowMdFunction(const Function& fn,
   }
   std::optional<std::string_view> row_md_fn_name = GetTabulateRowMdFn(fn);
   std::optional<std::string_view> headers = GetTabulateHeaders(fn);
-  if (row_md_fn_name.has_value() || !headers.has_value()) {
+  if (!row_md_fn_name.has_value() && !headers.has_value()) {
     return absl::OkStatus();
   }
 
   XLS_ASSIGN_OR_RETURN(FunctionType * fn_type,
                        type_info.GetItemAs<FunctionType>(&fn));
+
+  if (row_md_fn_name.has_value()) {
+    std::optional<Function*> row_md_fn = module.GetFunction(*row_md_fn_name);
+    if (!row_md_fn.has_value()) {
+      return TypeInferenceErrorStatus(
+          fn.span(), fn_type,
+          absl::StrFormat("tabulate attribute references unknown row_md_fn "
+                          "`%s`",
+                          *row_md_fn_name),
+          file_table);
+    }
+    XLS_ASSIGN_OR_RETURN(FunctionType * row_md_fn_type,
+                         type_info.GetItemAs<FunctionType>(*row_md_fn));
+
+    std::string expected_args_name = TabulateArgsStructName(fn.identifier());
+    std::optional<StructDef*> args_struct =
+        module.GetMember<StructDef>(expected_args_name);
+
+    if (row_md_fn_type->params().size() != 2) {
+      return TypeInferenceErrorStatus(
+          (*row_md_fn)->span(), row_md_fn_type,
+          absl::StrFormat(
+              "tabulate row_md_fn `%s` must take 2 parameters: `(%s, %s)`",
+              (*row_md_fn)->identifier(), expected_args_name,
+              fn_type->return_type().ToString()),
+          file_table);
+    }
+    const Type& first_param = *row_md_fn_type->params()[0];
+    if (!args_struct.has_value() || !first_param.IsStruct() ||
+        &first_param.AsStruct().nominal_type() != *args_struct) {
+      return TypeInferenceErrorStatus(
+          (*row_md_fn)->params()[0]->span(), &first_param,
+          absl::StrFormat(
+              "First parameter of tabulate row_md_fn `%s` must have type "
+              "`%s`; got `%s`",
+              (*row_md_fn)->identifier(), expected_args_name,
+              first_param.ToString()),
+          file_table);
+    }
+    const Type& second_param = *row_md_fn_type->params()[1];
+    if (second_param != fn_type->return_type()) {
+      return TypeInferenceErrorStatus(
+          (*row_md_fn)->params()[1]->span(), &second_param,
+          absl::StrFormat(
+              "Second parameter of tabulate row_md_fn `%s` must match return "
+              "type `%s` of `%s`; got `%s`",
+              (*row_md_fn)->identifier(), fn_type->return_type().ToString(),
+              fn.identifier(), second_param.ToString()),
+          file_table);
+    }
+    if (!row_md_fn_type->return_type().IsUnit()) {
+      return TypeInferenceErrorStatus(
+          (*row_md_fn)->span(), row_md_fn_type,
+          absl::StrFormat(
+              "tabulate row_md_fn `%s` must have unit return type `()`; got "
+              "`%s`",
+              (*row_md_fn)->identifier(),
+              row_md_fn_type->return_type().ToString()),
+          file_table);
+    }
+    return absl::OkStatus();
+  }
 
   // `headers` without `row_md_fn`: validate column count if the return type is
   // non-empty (empty return types are rejected during tabulation).
@@ -120,7 +184,7 @@ absl::Status ValidateModuleMembers(const Module& module,
     }
     if (const Function* fn = ExtractTopLevelFunction(member); fn != nullptr) {
       XLS_RETURN_IF_ERROR(
-          ValidateTabulateRowMdFunction(*fn, type_info, file_table));
+          ValidateTabulateRowMdFunction(module, *fn, type_info, file_table));
     }
   }
   return absl::OkStatus();

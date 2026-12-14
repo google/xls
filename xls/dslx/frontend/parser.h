@@ -714,6 +714,9 @@ class Parser : public TokenParser {
 
   absl::Status ValidateOptionalDomainsAttribute(const Attribute& attribute);
   absl::Status ValidateTabulateAttribute(const Attribute& attribute);
+  absl::Status SynthesizeTabulateArgsStructStub(
+      const Function& fn, const Attribute& tabulate_attribute,
+      Bindings& bindings);
 
   // Parses a "spawn" statement, which creates & initializes a proc.
   absl::StatusOr<Spawn*> ParseSpawn(Bindings& bindings);

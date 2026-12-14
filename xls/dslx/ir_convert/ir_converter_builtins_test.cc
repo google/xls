@@ -587,6 +587,60 @@ TEST_F(IrConverterTest, NonSynthNoCover) {
   ExpectIr(converted);
 }
 
+TEST_F(IrConverterTest, TabulateRowMdFnSkippedInConvertModule) {
+  constexpr std::string_view program = R"(
+#[tabulate(row_md_fn=row_md_for_add)]
+pub fn add(a: u3, b: u3) -> u3 {
+  a + b
+}
+
+fn row_md_for_add(args: AddArgs, result: u3) {
+  emit_cells!(args.a, args.b, result);
+}
+)";
+  XLS_ASSERT_OK_AND_ASSIGN(std::string converted,
+                           ConvertModuleForTest(program));
+  EXPECT_THAT(converted, HasSubstr("fn __test_module__add("));
+  EXPECT_THAT(converted, ::testing::Not(HasSubstr("row_md_for_add")));
+}
+
+TEST_F(IrConverterTest, TabulateRowMdFnSkippedInConvertModuleWithProcScoped) {
+  constexpr std::string_view program = R"(
+#[tabulate(row_md_fn=row_md_for_add)]
+pub fn add(a: u3, b: u3) -> u3 {
+  a + b
+}
+
+fn row_md_for_add(args: AddArgs, result: u3) {
+  emit_fmt!("{} | {} | {}", args.a, args.b, result);
+}
+)";
+  XLS_ASSERT_OK_AND_ASSIGN(
+      std::string converted,
+      ConvertModuleForTest(
+          program, ConvertOptions{.lower_to_proc_scoped_channels = true}));
+  EXPECT_THAT(converted, HasSubstr("fn __test_module__add("));
+  EXPECT_THAT(converted, ::testing::Not(HasSubstr("row_md_for_add")));
+}
+
+TEST_F(IrConverterTest, TabulateRowMdFnDirectConversionFails) {
+  constexpr std::string_view program = R"(
+#[tabulate(row_md_fn=row_md_for_add)]
+pub fn add(a: u3, b: u3) -> u3 {
+  a + b
+}
+
+fn row_md_for_add(args: AddArgs, result: u3) {
+  emit_cells!(args.a, args.b, result);
+}
+)";
+  auto import_data = CreateImportDataForTest();
+  EXPECT_THAT(
+      ConvertOneFunctionForTest(program, "row_md_for_add", import_data),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Cannot convert #[tabulate] row_md_fn function")));
+}
+
 TEST_F(IrConverterTest, EmitFmtInNormalFunctionFailsIrConversion) {
   constexpr std::string_view program = R"(
 fn bad(x: u3) -> u3 {
@@ -609,6 +663,32 @@ fn bad(x: u3) -> u3 {
   EXPECT_THAT(ConvertModuleForTest(program),
               StatusIs(absl::StatusCode::kInvalidArgument,
                        HasSubstr("emit_cells! cannot be converted to IR")));
+}
+
+TEST_F(IrConverterTest, TabulateRowMdFnHelperIgnoredWhenConvertingEntry) {
+  constexpr std::string_view program = R"(
+#[tabulate(row_md_fn=row_md_for_add)]
+pub fn add(a: u3, b: u3) -> u3 {
+  a + b
+}
+
+fn emit_helper(x: u3) {
+  emit_fmt!("0x{:x}", x);
+}
+
+fn row_md_for_add(args: AddArgs, result: u3) {
+  emit_helper(args.a);
+  emit_fmt!("|");
+  emit_cells!(args.b, result);
+}
+)";
+  auto import_data = CreateImportDataForTest();
+  XLS_ASSERT_OK_AND_ASSIGN(
+      std::string converted,
+      ConvertOneFunctionForTest(program, "add", import_data));
+  EXPECT_THAT(converted, HasSubstr("fn __test_module__add("));
+  EXPECT_THAT(converted, ::testing::Not(HasSubstr("emit_helper")));
+  EXPECT_THAT(converted, ::testing::Not(HasSubstr("row_md_for_add")));
 }
 
 }  // namespace

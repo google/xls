@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "absl/strings/ascii.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/str_split.h"
 #include "xls/common/attribute_data.h"
 #include "xls/dslx/frontend/ast.h"
@@ -55,6 +56,20 @@ std::optional<std::string_view> GetTabulateRowMdFn(const Function& fn) {
 
 std::optional<std::string_view> GetTabulateHeaders(const Function& fn) {
   return GetTabulateStringArg(fn, "headers", /*expect_identifier=*/false);
+}
+
+std::string TabulateArgsStructName(std::string_view fn_name) {
+  std::string result;
+  for (std::string_view piece :
+       absl::StrSplit(fn_name, '_', absl::SkipEmpty())) {
+    result.push_back(absl::ascii_toupper(static_cast<unsigned char>(piece[0])));
+    absl::StrAppend(&result, piece.substr(1));
+  }
+  if (result.empty()) {
+    absl::StrAppend(&result, fn_name);
+  }
+  absl::StrAppend(&result, "Args");
+  return result;
 }
 
 std::vector<std::string> SplitPipeDelimitedRow(std::string_view row) {

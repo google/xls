@@ -46,6 +46,7 @@
 #include "xls/dslx/frontend/module.h"
 #include "xls/dslx/frontend/pos.h"
 #include "xls/dslx/frontend/scanner.h"
+#include "xls/dslx/frontend/tabulate_utils.h"
 #include "xls/dslx/virtualizable_file_system.h"
 #include "xls/ir/channel.h"
 #include "xls/ir/format_preference.h"
@@ -6900,6 +6901,91 @@ struct S {
   EXPECT_THAT(Parse(kProgram),
               StatusIs(absl::StatusCode::kInvalidArgument,
                        HasSubstr("#[tabulate] is only valid on a function.")));
+}
+
+TEST_F(ParserTest, TabulateAttributeWithRowMdFnSynthesizesArgsStructStub) {
+  constexpr std::string_view kProgram = R"(#[tabulate(row_md_fn=row_md_for_add)]
+pub fn add(a: u3, b: u3) -> u3 {
+    a + b
+}
+
+fn row_md_for_add(args: AddArgs, result: u3) {
+    emit_cells!(args.a, args.b, result);
+})";
+  std::unique_ptr<Module> module = ExpectParsesSuccessfully(kProgram);
+  ASSERT_NE(module, nullptr);
+
+  XLS_ASSERT_OK_AND_ASSIGN(Function * add_fn,
+                           module->GetMemberOrError<Function>("add"));
+  EXPECT_EQ(GetTabulateRowMdFn(*add_fn), "row_md_for_add");
+  EXPECT_FALSE(GetTabulateHeaders(*add_fn).has_value());
+  ASSERT_EQ(add_fn->attributes().size(), 1);
+  auto arg = std::get<AttributeData::StringKeyValueArgument>(
+      add_fn->attributes()[0]->args()[0]);
+  EXPECT_EQ(arg.first, "row_md_fn");
+  EXPECT_EQ(arg.second, "row_md_for_add");
+  EXPECT_FALSE(arg.is_backticked);
+  EXPECT_TRUE(arg.is_identifier);
+  EXPECT_THAT(add_fn->ToString(),
+              HasSubstr("#[tabulate(row_md_fn = row_md_for_add)]"));
+
+  XLS_ASSERT_OK_AND_ASSIGN(StructDef * args_struct,
+                           module->GetMemberOrError<StructDef>("AddArgs"));
+  EXPECT_TRUE(args_struct->is_synthetic());
+  EXPECT_FALSE(args_struct->is_domain_struct());
+  EXPECT_TRUE(args_struct->is_public());
+  EXPECT_TRUE(args_struct->members().empty());
+}
+
+TEST_F(ParserTest, TabulateAttributeSnakeCaseArgsStructName) {
+  constexpr std::string_view kProgram = R"(
+#[tabulate(row_md_fn=fmt_routing)]
+fn gen_routing(src: u2, dest: u2) -> u3 {
+    (src as u3) + (dest as u3)
+}
+
+fn fmt_routing(args: GenRoutingArgs, result: u3) {
+    emit_cells!(args.src, args.dest, result);
+}
+)";
+  std::unique_ptr<Module> module = ExpectParsesSuccessfully(kProgram);
+  ASSERT_NE(module, nullptr);
+  XLS_ASSERT_OK_AND_ASSIGN(
+      StructDef * args_struct,
+      module->GetMemberOrError<StructDef>("GenRoutingArgs"));
+  EXPECT_TRUE(args_struct->is_synthetic());
+  EXPECT_TRUE(args_struct->members().empty());
+}
+
+TEST_F(ParserTest, TabulateAttributeWithDomainsRowMdFnAndHeaders) {
+  constexpr std::string_view kProgram = R"(
+#[tabulate(headers="A | B | Sum", row_md_fn=fmt_add, domains=`u3:0..2, u3:0..2`)]
+fn add(a: u3, b: u3) -> u3 {
+    a + b
+}
+
+fn fmt_add(args: AddArgs, result: u3) {
+    emit_fmt!("{} | {} | {}", args.a, args.b, result);
+}
+)";
+  std::unique_ptr<Module> module = ExpectParsesSuccessfully(kProgram);
+  ASSERT_NE(module, nullptr);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * add_fn,
+                           module->GetMemberOrError<Function>("add"));
+  EXPECT_EQ(GetTabulateHeaders(*add_fn), "A | B | Sum");
+  EXPECT_EQ(GetTabulateRowMdFn(*add_fn), "fmt_add");
+  EXPECT_TRUE(add_fn->tabulate_domains().has_value());
+}
+
+TEST_F(ParserTest, TabulateAttributeArgsStructCollisionFailure) {
+  constexpr std::string_view kProgram = R"(
+struct AddArgs { x: u3 }
+#[tabulate(row_md_fn=row_md_for_add)]
+fn add(a: u3, b: u3) -> u3 { a + b }
+)";
+  EXPECT_THAT(Parse(kProgram),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("already contains a member named `AddArgs`")));
 }
 
 TEST_F(ParserTest, TabulateAttributeDuplicateRowMdFnFailure) {

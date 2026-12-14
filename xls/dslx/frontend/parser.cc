@@ -62,6 +62,7 @@
 #include "xls/dslx/frontend/proc.h"
 #include "xls/dslx/frontend/scanner.h"
 #include "xls/dslx/frontend/scanner_keywords.inc"
+#include "xls/dslx/frontend/tabulate_utils.h"
 #include "xls/dslx/frontend/token.h"
 #include "xls/ir/channel.h"
 #include "xls/ir/code_template.h"
@@ -1098,6 +1099,33 @@ absl::Status Parser::ValidateTabulateAttribute(const Attribute& attribute) {
   return absl::OkStatus();
 }
 
+// Given a function "foo" that has an attribute like
+// `#[tabulate(row_md_fn=row_md_for_foo)]`, this creates the empty stub of a
+// "FooArgs" struct that will be the first parameter to "row_md_for_foo". This
+// struct is intended to have a field per param of "foo". The adding of these
+// members to the struct is deferred to a later phase; the struct just needs to
+// nominally exist at parsing time, due to the way the parser performs
+// on-the-spot name lookup.
+absl::Status Parser::SynthesizeTabulateArgsStructStub(
+    const Function& fn, const Attribute& tabulate_attribute,
+    Bindings& bindings) {
+  Span span = *tabulate_attribute.GetSpan();
+  std::string args_struct_name = TabulateArgsStructName(fn.identifier());
+  NameDef* args_name_def =
+      module_->Make<NameDef>(span, args_struct_name, /*definer=*/nullptr);
+  StructDef* args_struct = module_->Make<StructDef>(
+      span, args_name_def, std::vector<ParametricBinding*>{},
+      std::vector<StructMemberNode*>{}, fn.is_public());
+  args_name_def->set_definer(args_struct);
+  args_struct->set_is_synthetic(true);
+  args_struct->SetParentage();
+  bindings.Add(args_struct_name, args_struct);
+
+  auto make_collision_error =
+      absl::bind_front(&MakeModuleTopCollisionError, file_table());
+  return module_->AddTop(args_struct, make_collision_error);
+}
+
 absl::Status Parser::UnsupportedAttributeError(const Attribute& attribute) {
   Span span = *attribute.GetSpan();
   switch (attribute.attribute_kind()) {
@@ -1252,6 +1280,11 @@ absl::StatusOr<ModuleMember> Parser::ApplyFunctionAttributes(
                          ParseAttributeDomains(*tabulate_attribute, bindings));
     if (domains.has_value()) {
       fn->set_tabulate_domains(domains);
+    }
+    if (GetTabulateRowMdFn(*fn).has_value() && !fn->IsParametric() &&
+        !fn->params().empty()) {
+      XLS_RETURN_IF_ERROR(
+          SynthesizeTabulateArgsStructStub(*fn, *tabulate_attribute, bindings));
     }
   }
 
