@@ -1735,5 +1735,36 @@ TEST(IntervalOpsTest, ReduceIntervalFragmentation) {
   EXPECT_FALSE(result.Covers(UBits(7, 8)));
 }
 
+TEST(IntervalOpsTest, ConcatEmptyAndZeroBit) {
+  IntervalSet empty_concat = Concat({IntervalSet::Maximal(8), IntervalSet(4)});
+  EXPECT_EQ(empty_concat.BitCount(), 12);
+  EXPECT_TRUE(empty_concat.IsEmpty());
+
+  IntervalSet zero_empty = Concat({});
+  EXPECT_EQ(zero_empty.BitCount(), 0);
+  EXPECT_EQ(zero_empty, IntervalSet::Precise(Bits(0)));
+
+  IntervalSet zero_arg = Concat({IntervalSet::Maximal(0)});
+  EXPECT_EQ(zero_arg.BitCount(), 0);
+  EXPECT_EQ(zero_arg, IntervalSet::Precise(Bits(0)));
+}
+
+TEST(IntervalOpsTest, EmptyInputsPropagateForUDivSMulSDiv) {
+  IntervalSet zero = IntervalSet::Precise(UBits(0, 8));
+  IntervalSet empty(8);
+
+  EXPECT_EQ(UDiv(empty, zero), IntervalSet(8));
+  EXPECT_EQ(UDiv(zero, empty), IntervalSet(8));
+  EXPECT_EQ(SMul(empty, zero, 8), IntervalSet(8));
+  EXPECT_EQ(SMul(zero, empty, 8), IntervalSet(8));
+  EXPECT_EQ(SDiv(empty, zero), IntervalSet(8));
+  EXPECT_EQ(SDiv(zero, empty), IntervalSet(8));
+}
+
+TEST(IntervalOpsTest, ZeroBitSLtReturnsFalse) {
+  EXPECT_EQ(SLt(IntervalSet::Maximal(0), IntervalSet::Maximal(0)),
+            IntervalSet::Precise(UBits(0, 1)));
+}
+
 }  // namespace
 }  // namespace xls::interval_ops

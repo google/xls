@@ -996,6 +996,9 @@ IntervalSet UMul(const IntervalSet& a, const IntervalSet& b,
       output_bitwidth);
 }
 IntervalSet UDiv(const IntervalSet& a, const IntervalSet& b) {
+  if (a.IsEmpty() || b.IsEmpty()) {
+    return IntervalSet(a.BitCount());
+  }
   // Integer division is antitone on the second argument since
   // `\forall x,y \in \real: y > 1 \implies x / y <= x`. The one unsigned
   // integer value for which this implication does not hold is `0`. Our UDiv
@@ -1039,6 +1042,9 @@ IntervalSet UMod(const IntervalSet& a, const IntervalSet& b) {
 }
 IntervalSet SMul(const IntervalSet& a, const IntervalSet& b,
                  int64_t output_bitwidth) {
+  if (a.IsEmpty() || b.IsEmpty()) {
+    return IntervalSet(output_bitwidth);
+  }
   // Tonality depends on the sign of both sides so its easiest to simply
   // calculate the 4 segments and combine them.
   IntervalSet pos_a = a.PositiveIntervals(/*with_zero=*/false);
@@ -1062,6 +1068,9 @@ IntervalSet SMul(const IntervalSet& a, const IntervalSet& b,
 }
 
 IntervalSet SDiv(const IntervalSet& a, const IntervalSet& b) {
+  if (a.IsEmpty() || b.IsEmpty()) {
+    return IntervalSet(a.BitCount());
+  }
   // Tonality depends on the sign of both sides so its easiest to simply
   // calculate the 4 segments and combine them.
   IntervalSet pos_a = a.PositiveIntervals(/*with_zero=*/false);
@@ -1501,16 +1510,16 @@ std::vector<IntervalSet> PreFilterConcatOperands(
 
 IntervalSet Concat(absl::Span<IntervalSet const> sets) {
   int64_t result_bit_size = 0;
+  bool any_empty = false;
   for (const IntervalSet& set : sets) {
     if (set.IsEmpty()) {
-      return IntervalSet(0);
+      any_empty = true;
     }
     result_bit_size += set.BitCount();
   }
-  if (result_bit_size == 0) {
-    return IntervalSet(0);
+  if (any_empty) {
+    return IntervalSet(result_bit_size);
   }
-
   std::vector<IntervalSet> operands = PreFilterConcatOperands(sets);
 
   // Fill in all the precise operands directly into the workspaces, while
@@ -1784,6 +1793,9 @@ IntervalSet SLt(const IntervalSet& a, const IntervalSet& b) {
   if (a.IsEmpty() || b.IsEmpty()) {
     // If the input is empty, so is the output.
     return IntervalSet(/*bit_count=*/1);
+  }
+  if (a.BitCount() == 0) {
+    return IntervalSet::Precise(UBits(0, 1));
   }
   CHECK(a.IsNormalized());
   CHECK(b.IsNormalized());

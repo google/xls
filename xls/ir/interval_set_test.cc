@@ -760,5 +760,25 @@ TEST(IntervalSetTest, FuzzTestPrintSourceCode) {
             "Interval(UBits(30, 8), UBits(40, 8))})");
 }
 
+TEST(IntervalSetTest, ZeroBitNonZeroAndNegativeAbsoluteIntervals) {
+  IntervalSet nz = IntervalSet::NonZero(0);
+  EXPECT_EQ(nz.BitCount(), 0);
+  EXPECT_TRUE(nz.IsEmpty());
+  EXPECT_TRUE(nz.IsNormalized());
+
+  IntervalSet z0 = IntervalSet::Maximal(0);
+  IntervalSet neg = z0.NegativeAbsoluteIntervals();
+  EXPECT_EQ(neg.BitCount(), 0);
+  EXPECT_TRUE(neg.IsEmpty());
+}
+
+TEST(IntervalSetTest, NormalizeEmptyIntervalSetRemainsEmpty) {
+  IntervalSet empty(8);
+  empty.SetIntervals({});
+  empty.Normalize();
+  EXPECT_TRUE(empty.IsEmpty());
+  EXPECT_TRUE(empty.IsNormalized());
+}
+
 }  // namespace
 }  // namespace xls

@@ -46,6 +46,10 @@ IntervalSet IntervalSet::Maximal(int64_t bit_count) {
 IntervalSet IntervalSet::NonZero(int64_t bit_count) {
   CHECK_GE(bit_count, 0);
   IntervalSet result(bit_count);
+  if (bit_count == 0) {
+    result.is_normalized_ = true;
+    return result;
+  }
   result.AddInterval(Interval(UBits(1, bit_count), Bits::AllOnes(bit_count)));
   result.is_normalized_ = true;
   return result;
@@ -87,6 +91,10 @@ void IntervalSet::SetIntervals(absl::Span<const Interval> intervals) {
 
 void IntervalSet::Normalize() {
   if (is_normalized_) {
+    return;
+  }
+  if (intervals_.empty()) {
+    is_normalized_ = true;
     return;
   }
 
