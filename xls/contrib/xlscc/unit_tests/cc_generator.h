@@ -23,6 +23,13 @@ enum class VariableType : std::uint8_t { kAcInt, kAcFixed, kInt };
 
 std::string GenerateTest(uint32_t seed, VariableType type);
 
+// Synthesizes a multi-statement HLS C++ test program mixing built-in integer
+// types, ac_int, and ac_fixed with arithmetic/bitwise operations, an unrolled
+// loop, and conditional control flow. Unlike GenerateTest, which tests a single
+// operation on one variable category, this exercises broader xlscc translation
+// paths.
+std::string GenerateGeneralTest(uint32_t seed);
+
 }  // namespace xlscc
 
 #endif  // XLS_CONTRIB_XLSCC_CC_GENERATOR_H_

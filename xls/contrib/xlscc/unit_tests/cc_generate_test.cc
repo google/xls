@@ -33,16 +33,24 @@ Generates XLScc fuzz samples.
 ABSL_FLAG(int, seed, 1, "seed for pseudo-randomizer");
 ABSL_FLAG(bool, test_ac_int, true, "tests will be run for ac_int");
 ABSL_FLAG(bool, test_ac_fixed, false, "tests will be run for ac_fixed");
+ABSL_FLAG(bool, test_general, false, "tests will be run for general HLS");
 ABSL_FLAG(std::string, cc_filepath, "", "output file name");
 
 namespace {
 
-static bool GenerateTest(int seed, const std::string& filename,
-                         xlscc::VariableType type) {
-  std::string content = xlscc::GenerateTest(seed, type);
+bool WriteTestFile(std::string_view filename, std::string_view content) {
   std::cout << filename << '\n';
   absl::Status contents_set = xls::SetFileContents(filename, content);
   return contents_set.ok();
+}
+
+bool GenerateTest(int seed, std::string_view filename,
+                  xlscc::VariableType type) {
+  return WriteTestFile(filename, xlscc::GenerateTest(seed, type));
+}
+
+bool GenerateGeneralTest(int seed, std::string_view filename) {
+  return WriteTestFile(filename, xlscc::GenerateGeneralTest(seed));
 }
 
 }  // namespace
@@ -59,11 +67,15 @@ int main(int argc, char** argv) {
   std::string cc_filepath = absl::GetFlag(FLAGS_cc_filepath);
 
   bool success = true;
-  if (absl::GetFlag(FLAGS_test_ac_fixed)) {
-    success &= GenerateTest(seed, cc_filepath, xlscc::VariableType::kAcFixed);
-  }
-  if (absl::GetFlag(FLAGS_test_ac_int)) {
-    success &= GenerateTest(seed, cc_filepath, xlscc::VariableType::kAcInt);
+  if (absl::GetFlag(FLAGS_test_general)) {
+    success &= GenerateGeneralTest(seed, cc_filepath);
+  } else {
+    if (absl::GetFlag(FLAGS_test_ac_fixed)) {
+      success &= GenerateTest(seed, cc_filepath, xlscc::VariableType::kAcFixed);
+    }
+    if (absl::GetFlag(FLAGS_test_ac_int)) {
+      success &= GenerateTest(seed, cc_filepath, xlscc::VariableType::kAcInt);
+    }
   }
   return success ? EXIT_SUCCESS : EXIT_FAILURE;
 }

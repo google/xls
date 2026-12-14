@@ -490,10 +490,45 @@ cc_library(
     name = "cc_generator",
     srcs = ["cc_generator.cc"],
     hdrs = ["cc_generator.h"],
+    visibility = ["//xls:xls_internal"],
     deps = [
         "//xls/common:random_util",
         "@abseil-cpp//absl/random:bit_gen_ref",
         "@abseil-cpp//absl/random:distributions",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/types:span",
+    ],
+)
+
+cc_test(
+    name = "cc_generator_test",
+    srcs = ["cc_generator_test.cc"],
+    data = [
+        "//xls/contrib/xlscc:synth_only_headers",
+        "@ac_datatypes//:ac_types_as_data",
+    ],
+    shard_count = 5,
+    tags = [
+        "noasan",
+        "nomsan",
+    ],
+    deps = [
+        ":cc_generator",
+        ":unit_test",
+        "//xls/common:xls_gunit_main",
+        "//xls/common/file:get_runfile_path",
+        "//xls/common/status:matchers",
+        "//xls/common/status:ret_check",
+        "//xls/common/status:status_macros",
+        "//xls/interpreter:ir_interpreter",
+        "//xls/ir",
+        "//xls/ir:events",
+        "//xls/ir:ir_parser",
+        "//xls/ir:value",
+        "@abseil-cpp//absl/container:flat_hash_map",
+        "@abseil-cpp//absl/status:statusor",
+        "@abseil-cpp//absl/strings",
+        "@googletest//:gtest",
     ],
 )
 
