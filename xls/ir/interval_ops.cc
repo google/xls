@@ -1586,7 +1586,7 @@ IntervalSet And(const IntervalSet& a, const IntervalSet& b) {
         eval.And(OneBitRangeToTernary(a), OneBitRangeToTernary(b)));
   }
   // Special case AND with all ones.
-  IntervalSet only_ones = IntervalSet::Precise(SBits(-1, a.BitCount()));
+  IntervalSet only_ones = IntervalSet::Precise(Bits::AllOnes(a.BitCount()));
   if (a == only_ones) {
     return b;
   }
@@ -1600,7 +1600,7 @@ IntervalSet And(const IntervalSet& a, const IntervalSet& b) {
   // are the only two values.
   IntervalSet ones_or_zero =
       IntervalSet::Of({Interval::Precise(UBits(0, a.BitCount())),
-                       Interval::Precise(SBits(-1, a.BitCount()))});
+                       Interval::Precise(Bits::AllOnes(a.BitCount()))});
   if (a == ones_or_zero) {
     return IntervalSet::Combine(b,
                                 IntervalSet::Precise(UBits(0, b.BitCount())));
@@ -1638,14 +1638,14 @@ IntervalSet Or(const IntervalSet& a, const IntervalSet& b) {
   // are the only two values.
   IntervalSet ones_or_zero =
       IntervalSet::Of({Interval::Precise(UBits(0, a.BitCount())),
-                       Interval::Precise(SBits(-1, a.BitCount()))});
+                       Interval::Precise(Bits::AllOnes(a.BitCount()))});
   if (a == ones_or_zero) {
-    return IntervalSet::Combine(b,
-                                IntervalSet::Precise(SBits(-1, a.BitCount())));
+    return IntervalSet::Combine(
+        b, IntervalSet::Precise(Bits::AllOnes(a.BitCount())));
   }
   if (b == ones_or_zero) {
-    return IntervalSet::Combine(a,
-                                IntervalSet::Precise(SBits(-1, b.BitCount())));
+    return IntervalSet::Combine(
+        a, IntervalSet::Precise(Bits::AllOnes(b.BitCount())));
   }
   TernaryVector res =
       eval.BitwiseOr(ExtractTernaryVector(a), ExtractTernaryVector(b));

@@ -1638,6 +1638,13 @@ TEST(IntervalOpsTest, XorIdentity) {
   EXPECT_EQ(interval_ops::Xor(test_set, identity), test_set);
 }
 
+TEST(IntervalOpsTest, ZeroBitBitwiseOps) {
+  IntervalSet zero_bits = IntervalSet::Maximal(0);
+  EXPECT_EQ(interval_ops::And(zero_bits, zero_bits), zero_bits);
+  EXPECT_EQ(interval_ops::Or(zero_bits, zero_bits), zero_bits);
+  EXPECT_EQ(interval_ops::Xor(zero_bits, zero_bits), zero_bits);
+}
+
 TEST(IntervalOpsTest, OneHot) {
   IntervalSet test_set1 = FromRanges(
       {{130, 138}, {120, 128}, {90, 98}, {80, 88}, {40, 58}, {10, 28}}, 8);
