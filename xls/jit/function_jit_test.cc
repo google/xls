@@ -226,6 +226,24 @@ TEST(FunctionJitTest, TraceCallsUnsupported) {
                        HasSubstr("Tracing calls is not supported")));
 }
 
+TEST(FunctionJitTest, ReverseZeroWidthDoesNotProducePoison) {
+  Package p("ReverseZeroWidthDoesNotProducePoison");
+  FunctionBuilder fb("f", &p);
+  BValue x = fb.Param("x", p.GetBitsType(0));
+  BValue r = fb.Reverse(x);
+  BValue eq_zero = fb.Eq(r, fb.Literal(UBits(0, 0)));
+  BValue ne_zero = fb.Ne(r, fb.Literal(UBits(0, 0)));
+  fb.Tuple({eq_zero, ne_zero});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  XLS_ASSERT_OK_AND_ASSIGN(std::unique_ptr<FunctionJit> jit,
+                           FunctionJit::Create(f));
+  std::vector<Value> args = {Value(UBits(0, 0))};
+  XLS_ASSERT_OK_AND_ASSIGN(Value jit_result,
+                           DropInterpreterEvents(jit->Run(args)));
+  EXPECT_EQ(jit_result, Value::Tuple({Value(UBits(1, 1)), Value(UBits(0, 1))}));
+}
+
 TEST(FunctionJitTest, TraceFmtNoArgsTest) {
   Package package("my_package");
   std::string ir_text = R"(

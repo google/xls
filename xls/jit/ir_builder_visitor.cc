@@ -3022,9 +3022,13 @@ absl::Status IrBuilderVisitor::HandleOrReduce(BitwiseReductionOp* op) {
 absl::Status IrBuilderVisitor::HandleReverse(UnOp* reverse) {
   return HandleUnaryOp(
       reverse, [&](llvm::Value* operand, llvm::IRBuilder<>& b) {
+        if (reverse->BitCountOrDie() == 0) {
+          return static_cast<llvm::Value*>(
+              llvm::ConstantInt::get(operand->getType(), 0));
+        }
         llvm::Function* reverse_fn = llvm::Intrinsic::getOrInsertDeclaration(
             module(), llvm::Intrinsic::bitreverse, {operand->getType()});
-        // Shift right logically by native width - natural with.
+        // Shift right logically by native width - natural width.
         llvm::Value* result = b.CreateCall(reverse_fn, {operand});
         result = b.CreateLShr(
             result,
