@@ -542,7 +542,7 @@ BddQueryEngine::PredicateStatesToGivens(
         LOG(FATAL) << "Unsupported select type: " << ps.node();
       }
     } else if (ps.IsArrayUpdatePredicate()) {
-      LOG(ERROR) << "ArrayUpdatePredicate for: " << ps.node();
+      VLOG(4) << "ArrayUpdatePredicate for: " << ps.node();
       // Add an assumption that the indices are in or out of bounds.
       std::vector<BddNodeIndex> in_bounds_checks;
       in_bounds_checks.reserve(ps.indices().size());
