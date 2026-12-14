@@ -2848,5 +2848,88 @@ fn get_zero_x() -> u32 { Point::ZERO_X }
       IsOkAndHolds(HasTypeInfo(HasNodeWithType("get_zero_x", "() -> uN[32]"))));
 }
 
+TEST(TypecheckV2StructTest, ChainedMethodCalls) {
+  XLS_EXPECT_OK(TypecheckV2(
+      R"(
+struct Foo {
+  a: u32,
+  b: u32,
+}
+
+impl Foo {
+  fn make(a: u32) -> Self {
+    Foo { a, b: u32:0 }
+  }
+
+  fn with_a(self, a: u32) -> Self {
+    Foo { a, ..self }
+  }
+
+  fn with_b(self, b: u32) -> Self {
+    Foo { b, ..self }
+  }
+
+  fn sum(self) -> u32 {
+    self.a + self.b
+  }
+}
+
+fn test_chained(x: u32, y: u32) -> u32 {
+  Foo::make(x).with_a(x + u32:1).with_b(y).sum()
+}
+)"));
+}
+
+TEST(TypecheckV2StructTest, ChainedMethodCallsParametric) {
+  XLS_EXPECT_OK(TypecheckV2(
+      R"(
+struct Box<N: u32> {
+  a: uN[N],
+  b: uN[N],
+}
+
+impl Box<N> {
+  fn make(a: uN[N]) -> Self {
+    Box<N> { a, b: uN[N]:0 }
+  }
+
+  fn with_a(self, a: uN[N]) -> Self {
+    Box<N> { a, ..self }
+  }
+
+  fn with_b(self, b: uN[N]) -> Self {
+    Box<N> { b, ..self }
+  }
+}
+
+fn test_chained(x: u16, y: u16) -> Box<u32:16> {
+  Box<u32:16>::make(x).with_a(x).with_b(y)
+}
+)"));
+}
+
+TEST(TypecheckV2StructTest, ChainedMethodAndFieldAccess) {
+  XLS_EXPECT_OK(TypecheckV2(
+      R"(
+struct Inner {
+  v: u32,
+}
+
+impl Inner {
+  fn make(v: u32) -> Self {
+    Inner { v }
+  }
+
+  fn add<DELTA: u32>(self) -> Self {
+    Inner { v: self.v + DELTA }
+  }
+}
+
+fn test_attr_after_chain(x: u32) -> u32 {
+  Inner::make(x).add<u32:1>().add<u32:2>().v
+}
+)"));
+}
+
 }  // namespace
 }  // namespace xls::dslx
