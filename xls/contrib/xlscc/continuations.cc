@@ -1517,6 +1517,10 @@ absl::Status RemoveUnusedContinuationInputParams(GeneratedFunction& func,
   absl::flat_hash_set<const xls::Param*> deleted_params;
 
   for (GeneratedFunctionSlice& slice : func.slices) {
+    if (slice.continuations_in.empty()) {
+      continue;
+    }
+
     XLS_ASSIGN_OR_RETURN(
         SourcesSetNodeInfo * node_info,
         context.GetSourcesSetNodeInfoForFunction(slice.function));
@@ -1573,6 +1577,10 @@ FindPassThroughs(GeneratedFunction& func, OptimizationContext& context) {
                       absl::flat_hash_set<const xls::Param*>>
       ret;
   for (GeneratedFunctionSlice& slice : func.slices) {
+    if (slice.continuations_in.empty() || slice.continuations_out.empty()) {
+      continue;
+    }
+
     XLS_ASSIGN_OR_RETURN(
         SourcesSetTreeNodeInfo * node_sources_info,
         context.GetSourcesSetTreeNodeInfoForFunction(slice.function));

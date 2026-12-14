@@ -20,6 +20,7 @@
 #include <optional>
 
 #include "absl/container/flat_hash_map.h"
+#include "absl/container/flat_hash_set.h"
 #include "absl/container/inlined_vector.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
@@ -102,14 +103,12 @@ class DataFlowLazyNodeInfo : public LazyNodeInfo<Info> {
         compute_tree_for_source_(o.compute_tree_for_source_),
         include_selectors_(o.include_selectors_),
         parent_(o.parent_),
-        parent_node_(o.parent_node_) {
-    for (const auto& [invoke, callee_info] : o.cached_callee_infos_) {
+        parent_nodes_(o.parent_nodes_) {
+    for (const auto& [callee, callee_info] : o.cached_callee_infos_) {
       auto new_info = std::make_unique<Derived>(*callee_info);
       new_info->query_engine_ = query_engine_;
-      if (!first_cache_for_function_.contains(invoke->to_apply())) {
-        first_cache_for_function_[invoke->to_apply()] = new_info.get();
-      }
-      cached_callee_infos_[invoke] = std::move(new_info);
+      new_info->parent_ = this;
+      cached_callee_infos_[callee] = std::move(new_info);
     }
   }
 
@@ -286,34 +285,26 @@ class DataFlowLazyNodeInfo : public LazyNodeInfo<Info> {
       }
 
       case xls::Op::kInvoke: {
-        // Trace through the callee
+        // Trace through the callee, reusing one attached cache per callee
+        // function rather than deep-copying per invoke site (which causes
+        // exponential blowup across nested call trees).
         xls::Invoke* invoke = node->As<xls::Invoke>();
         xls::Function* callee = invoke->to_apply();
 
-        if (!cached_callee_infos_.contains(invoke)) {
-          // For efficiency: Copy the cache for the first invoke on subsequent
-          if (first_cache_for_function_.contains(callee)) {
-            const Derived* first_cache = first_cache_for_function_.at(callee);
-            auto copy = std::make_unique<Derived>(*first_cache);
-            copy->query_engine_ = query_engine_;
-            cached_callee_infos_[invoke] = std::move(copy);
-          } else {
-            auto new_cache = std::make_unique<Derived>();
-            new_cache->query_engine_ = query_engine_;
-            first_cache_for_function_[callee] = new_cache.get();
-            cached_callee_infos_[invoke] = std::move(new_cache);
-          }
-          // See comment on mutability for cached_callee_infos_
-          cached_callee_infos_.at(invoke)->parent_ =
+        auto [it, inserted] = cached_callee_infos_.try_emplace(callee);
+        if (inserted) {
+          auto new_cache = std::make_unique<Derived>();
+          new_cache->query_engine_ = query_engine_;
+          // See comment on mutability for cached_callee_infos_.
+          new_cache->parent_ =
               const_cast<DataFlowLazyNodeInfo<Derived, Info>*>(this);
-          cached_callee_infos_.at(invoke)->parent_node_ = invoke;
-
           CHECK_NE(LazyNodeData<LeafTypeTree<Info>>::bound_function(), nullptr);
-
-          CHECK_OK(cached_callee_infos_.at(invoke)->Attach(callee));
+          CHECK_OK(new_cache->Attach(callee));
+          it->second = std::move(new_cache);
         }
 
-        Derived* callee_info = cached_callee_infos_.at(invoke).get();
+        Derived* callee_info = it->second.get();
+        callee_info->parent_nodes_.insert(invoke);
 
         // Inject params into sub-info
         CHECK_EQ(invoke->operand_count(), operand_infos.size());
@@ -420,8 +411,13 @@ class DataFlowLazyNodeInfo : public LazyNodeInfo<Info> {
     // Delete now-unused caches for efficiency
     if (node->Is<xls::Invoke>()) {
       xls::Invoke* invoke = node->As<xls::Invoke>();
-      cached_callee_infos_.erase(invoke);
-      first_cache_for_function_.erase(invoke->to_apply());
+      auto it = cached_callee_infos_.find(invoke->to_apply());
+      if (it != cached_callee_infos_.end()) {
+        it->second->parent_nodes_.erase(invoke);
+        if (it->second->parent_nodes_.empty()) {
+          cached_callee_infos_.erase(it);
+        }
+      }
     }
     ReportChangeToParent();
   }
@@ -456,8 +452,9 @@ class DataFlowLazyNodeInfo : public LazyNodeInfo<Info> {
 
   void ReportChangeToParent() {
     if (parent_ != nullptr) {
-      CHECK_NE(parent_node_, nullptr);
-      parent_->ForceRecompute(parent_node_);
+      for (xls::Node* parent_node : parent_nodes_) {
+        parent_->ForceRecompute(parent_node);
+      }
     }
   }
 
@@ -529,16 +526,13 @@ class DataFlowLazyNodeInfo : public LazyNodeInfo<Info> {
   bool include_selectors_ = false;
 
   DataFlowLazyNodeInfo<Derived, Info>* parent_ = nullptr;
-  xls::Node* parent_node_ = nullptr;
+  absl::flat_hash_set<xls::Node*> parent_nodes_;
 
-  // Each invoke can have different input parameters
-  // This is mutable because ComputeInfo() is const. The cache has
-  // immutable characteristics, however, so it is safe.
-  mutable absl::flat_hash_map<xls::Invoke*, std::unique_ptr<Derived>>
+  // Reused per callee function across invoke sites to avoid exponential cache
+  // duplication across nested call trees. Mutable because ComputeInfo() is
+  // const.
+  mutable absl::flat_hash_map<xls::Function*, std::unique_ptr<Derived>>
       cached_callee_infos_;
-
-  mutable absl::flat_hash_map<xls::Function*, const Derived*>
-      first_cache_for_function_;
 };
 
 }  // namespace xls

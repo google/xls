@@ -2157,6 +2157,108 @@ TEST_F(DataFlowNodeInfoTest, ArraySliceComputeTreeForLeaf) {
                  {NodeSource(array_slice.node(), /*tree_index=*/{2})}}));
 }
 
+TEST_F(DataFlowNodeInfoTest, InvokeSameCalleeMultipleSitesInvalidation) {
+  auto p = CreatePackage();
+  FunctionBuilder fb_callee("callee", p.get());
+  BValue a = fb_callee.Param("a", p->GetBitsType(8));
+  BValue b = fb_callee.Param("b", p->GetBitsType(8));
+  BValue zero = fb_callee.Literal(xls::Value(xls::UBits(0, 8)));
+  BValue c_sub = fb_callee.Subtract(a, b, SourceInfo(), "c_sub");
+  XLS_ASSERT_OK_AND_ASSIGN(xls::Function * callee,
+                           fb_callee.BuildWithReturnValue(c_sub));
+
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(8));
+  BValue y = fb.Param("y", p->GetBitsType(8));
+  BValue lit = fb.Literal(xls::Value(xls::UBits(3, 8)));
+  BValue inv1 = fb.Invoke({x, lit}, callee, SourceInfo(), "inv1");
+  BValue inv2 = fb.Invoke({x, y}, callee, SourceInfo(), "inv2");
+  BValue tup = fb.Tuple({inv1, inv2});
+  XLS_ASSERT_OK_AND_ASSIGN(xls::Function * f, fb.BuildWithReturnValue(tup));
+
+  TestParamCountInfo</*default_info_source=*/false, /*include_selectors=*/false>
+      node_info;
+  node_info.set_query_engine(query_engine());
+  XLS_ASSERT_OK(node_info.Attach(f));
+  XLS_ASSERT_OK(query_engine()->Populate(f).status());
+
+  EXPECT_EQ(node_info.GetSingleInfoForNode(inv1.node()), 1);
+  EXPECT_EQ(node_info.GetSingleInfoForNode(inv2.node()), 2);
+
+  // Mutating the shared callee must invalidate both invoke sites.
+  EXPECT_TRUE(c_sub.node()->ReplaceOperand(b.node(), zero.node()));
+
+  EXPECT_EQ(node_info.GetSingleInfoForNode(inv1.node()), 1);
+  EXPECT_EQ(node_info.GetSingleInfoForNode(inv2.node()), 1);
+}
+
+TEST_F(DataFlowNodeInfoTest, InvokeDeleteOneSiteKeepsOtherSiteInvalidated) {
+  auto p = CreatePackage();
+  FunctionBuilder fb_callee("callee", p.get());
+  BValue a = fb_callee.Param("a", p->GetBitsType(8));
+  BValue b = fb_callee.Param("b", p->GetBitsType(8));
+  BValue zero = fb_callee.Literal(xls::Value(xls::UBits(0, 8)));
+  BValue c_sub = fb_callee.Subtract(a, b, SourceInfo(), "c_sub");
+  XLS_ASSERT_OK_AND_ASSIGN(xls::Function * callee,
+                           fb_callee.BuildWithReturnValue(c_sub));
+
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(8));
+  BValue y = fb.Param("y", p->GetBitsType(8));
+  BValue inv1 = fb.Invoke({x, y}, callee, SourceInfo(), "inv1");
+  BValue inv2 = fb.Invoke({x, y}, callee, SourceInfo(), "inv2");
+  XLS_ASSERT_OK_AND_ASSIGN(xls::Function * f, fb.BuildWithReturnValue(inv2));
+
+  TestParamCountInfo</*default_info_source=*/false, /*include_selectors=*/false>
+      node_info;
+  node_info.set_query_engine(query_engine());
+  XLS_ASSERT_OK(node_info.Attach(f));
+  XLS_ASSERT_OK(query_engine()->Populate(f).status());
+
+  EXPECT_EQ(node_info.GetSingleInfoForNode(inv1.node()), 2);
+  EXPECT_EQ(node_info.GetSingleInfoForNode(inv2.node()), 2);
+
+  // Deleting inv1 must not detach the callee cache while inv2 still exists.
+  XLS_ASSERT_OK(f->RemoveNode(inv1.node()));
+  EXPECT_TRUE(c_sub.node()->ReplaceOperand(b.node(), zero.node()));
+
+  EXPECT_EQ(node_info.GetSingleInfoForNode(inv2.node()), 1);
+}
+
+TEST_F(DataFlowNodeInfoTest, InvokeDeepMultiCallTree) {
+  auto p = CreatePackage();
+  xls::Type* u8 = p->GetBitsType(8);
+
+  FunctionBuilder fb_leaf("leaf", p.get());
+  BValue leaf_x = fb_leaf.Param("x", u8);
+  XLS_ASSERT_OK_AND_ASSIGN(
+      xls::Function * prev_fn,
+      fb_leaf.BuildWithReturnValue(fb_leaf.Identity(leaf_x)));
+
+  // Build a depth-8 DAG where each level invokes the previous level 4 times
+  // (4^8 = 65,536 distinct call paths). Reusing one cache per callee keeps
+  // this linear in depth rather than exponential.
+  for (int level = 0; level < 8; ++level) {
+    FunctionBuilder fb_lvl(absl::StrCat("lvl_", level), p.get());
+    BValue x = fb_lvl.Param("x", u8);
+    BValue acc = fb_lvl.Invoke({x}, prev_fn);
+    for (int k = 1; k < 4; ++k) {
+      BValue call = fb_lvl.Invoke({x}, prev_fn);
+      acc = fb_lvl.Xor(acc, call);
+    }
+    XLS_ASSERT_OK_AND_ASSIGN(prev_fn, fb_lvl.BuildWithReturnValue(acc));
+  }
+
+  TestParamCountInfo</*default_info_source=*/false, /*include_selectors=*/false>
+      node_info;
+  node_info.set_query_engine(query_engine());
+  XLS_ASSERT_OK(node_info.Attach(prev_fn));
+  XLS_ASSERT_OK(query_engine()->Populate(prev_fn).status());
+
+  // 4^8 = 65,536 paths summing param count 1 each.
+  EXPECT_EQ(node_info.GetSingleInfoForNode(prev_fn->return_value()), 65536);
+}
+
 // TODO: Test other mode combos
 
 }  // namespace
