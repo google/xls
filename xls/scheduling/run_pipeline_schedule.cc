@@ -44,6 +44,7 @@
 #include "absl/types/optional_ref.h"
 #include "absl/types/span.h"
 #include "xls/common/logging/log_lines.h"
+#include "xls/common/math_util.h"
 #include "xls/common/status/ret_check.h"
 #include "xls/common/status/status_macros.h"
 #include "xls/data_structures/binary_search.h"
@@ -174,6 +175,68 @@ bool IsExternalIoNode(ChannelNode* node,
   absl::StatusOr<Channel*> chan = GetChannelUsedByNode(node);
   CHECK_OK(chan.status());
   return (*chan)->supported_ops() != ChannelOps::kSendReceive;
+}
+
+// Adds two picosecond delay values, returning InvalidArgumentError on signed
+// 64-bit integer overflow.
+absl::StatusOr<int64_t> CheckedAddDelay(int64_t lhs, int64_t rhs) {
+  SaturatedResult<int64_t> sum = SaturatingAdd(lhs, rhs);
+  if (sum.did_overflow) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Delay addition overflowed: %d + %d", lhs, rhs));
+  }
+  return sum.result;
+}
+
+// Computes the delay of `node` including any additional input, output, or
+// channel delays configured in `options`.
+absl::StatusOr<int64_t> AddAdditionalIoDelay(
+    Node* node, int64_t base_delay, const SchedulingOptions& options,
+    absl::optional_ref<const ProcElaboration> elab) {
+  if (IsUntimed(node)) {
+    return int64_t{0};
+  }
+  int64_t input_delay = options.additional_input_delay_ps().value_or(0);
+  int64_t output_delay = options.additional_output_delay_ps().value_or(0);
+  // Sends and receives each have inputs and outputs from the flow control
+  // signals, so the max of input and output delays is the amount needed for
+  // each channel.
+  int64_t max_io_delay = std::max(input_delay, output_delay);
+
+  if (node->Is<ChannelNode>()) {
+    ChannelNode* channel_node = node->As<ChannelNode>();
+    std::string_view channel_name = channel_node->channel_name();
+    std::string channel_op = absl::StrCat(
+        channel_name, ":",
+        channel_node->direction() == ChannelDirection::kSend ? "send" : "recv");
+    int64_t channel_delay_ps = 0;
+    if (std::optional<int64_t> op_delay =
+            options.additional_channel_delay_ps(channel_op);
+        op_delay.has_value()) {
+      channel_delay_ps = *op_delay;
+    } else if (std::optional<int64_t> channel_delay =
+                   options.additional_channel_delay_ps(channel_name);
+               channel_delay.has_value()) {
+      channel_delay_ps = *channel_delay;
+    }
+
+    if (IsExternalIoNode(channel_node, elab)) {
+      XLS_ASSIGN_OR_RETURN(int64_t with_io_delay,
+                           CheckedAddDelay(base_delay, max_io_delay));
+      return CheckedAddDelay(with_io_delay, channel_delay_ps);
+    }
+
+    return CheckedAddDelay(base_delay, channel_delay_ps);
+  }
+  if (node->function_base()->IsFunction()) {
+    if (node->Is<Param>()) {
+      return CheckedAddDelay(base_delay, input_delay);
+    }
+    if (node->function_base()->AsFunctionOrDie()->return_value() == node) {
+      return CheckedAddDelay(base_delay, output_delay);
+    }
+  }
+  return base_delay;
 }
 
 absl::StatusOr<int64_t> ApplyClockMargin(const SchedulingOptions& options,
@@ -464,58 +527,29 @@ absl::StatusOr<PipelineSchedule> RunPipelineScheduleInternal(
                   ? absl::StrCat(*worst_case_throughput)
                   : "unconstrained");
 
-  int64_t input_delay = options.additional_input_delay_ps().value_or(0);
-  int64_t output_delay = options.additional_output_delay_ps().value_or(0);
-  // Sends and receives each have inputs and outputs from the flow control
-  // signals, so the max of input and output delays is the amount needed for
-  // each channel.
-  int64_t max_io_delay = std::max(input_delay, output_delay);
-
   DecoratingDelayEstimator io_delay_added(
-      "io_delay_added", delay_estimator, [&](Node* node, int64_t base_delay) {
-        if (IsUntimed(node)) {
-          return int64_t{0};
-        }
-        if (node->Is<ChannelNode>()) {
-          std::string_view channel_name =
-              node->As<ChannelNode>()->channel_name();
-          std::string channel_op = absl::StrCat(
-              channel_name, ":",
-              node->As<ChannelNode>()->direction() == ChannelDirection::kSend
-                  ? "send"
-                  : "recv");
-          int64_t channel_delay_ps = 0;
-          if (std::optional<int64_t> op_delay =
-                  options.additional_channel_delay_ps(channel_op);
-              op_delay.has_value()) {
-            channel_delay_ps = *op_delay;
-          } else if (std::optional<int64_t> channel_delay =
-                         options.additional_channel_delay_ps(channel_name);
-                     channel_delay.has_value()) {
-            channel_delay_ps = *channel_delay;
-          }
-
-          if (IsExternalIoNode(node->As<ChannelNode>(), elab)) {
-            return base_delay + max_io_delay + channel_delay_ps;
-          }
-
-          return base_delay + channel_delay_ps;
-        }
-        if (node->function_base()->IsFunction()) {
-          if (node->Is<Param>()) {
-            return base_delay + input_delay;
-          }
-          if (node->function_base()->AsFunctionOrDie()->return_value() ==
-              node) {
-            return base_delay + output_delay;
-          }
-        }
-        return base_delay;
+      "io_delay_added", delay_estimator,
+      [&](Node* node, int64_t base_delay) -> absl::StatusOr<int64_t> {
+        return AddAdditionalIoDelay(node, base_delay, options, elab);
       });
 
   if (worst_case_throughput == 0) {
     VLOG(4) << "Worst case throughput explicitly set to 0 (unbounded).";
     worst_case_throughput = std::nullopt;
+  }
+
+  XLS_ASSIGN_OR_RETURN(absl::flat_hash_set<Node*> dead_after_synthesis,
+                       GetDeadAfterSynthesisNodes(f));
+  XLS_ASSIGN_OR_RETURN(ScheduleGraph graph,
+                       ScheduleGraph::Create(f, dead_after_synthesis));
+  // Validate node delays upfront so estimator or overflow errors are returned
+  // directly rather than being rewritten as scheduling infeasibility (e.g., by
+  // ASAPScheduler::GenerateHelpfulError).
+  for (const ScheduleNode& sn : graph.nodes()) {
+    if (!sn.is_dead_after_synthesis && !IsUntimed(sn.node)) {
+      XLS_RETURN_IF_ERROR(
+          io_delay_added.GetOperationDelayInPs(sn.node).status());
+    }
   }
 
   if (options.pipeline_stages() == 1 &&
@@ -529,10 +563,6 @@ absl::StatusOr<PipelineSchedule> RunPipelineScheduleInternal(
         cycle_map[node] = 0;
       }
     }
-    XLS_ASSIGN_OR_RETURN(absl::flat_hash_set<Node*> dead_after_synthesis,
-                         GetDeadAfterSynthesisNodes(f));
-    XLS_ASSIGN_OR_RETURN(ScheduleGraph graph,
-                         ScheduleGraph::Create(f, dead_after_synthesis));
     XLS_ASSIGN_OR_RETURN(int64_t min_clock_period_ps,
                          ComputeCriticalPath(graph, io_delay_added));
     XLS_ASSIGN_OR_RETURN(
@@ -556,11 +586,6 @@ absl::StatusOr<PipelineSchedule> RunPipelineScheduleInternal(
     // If we do need to explain the infeasibility, fall through to the normal
     // scheduling code to let it attempt to explain.
   }
-
-  XLS_ASSIGN_OR_RETURN(absl::flat_hash_set<Node*> dead_after_synthesis,
-                       GetDeadAfterSynthesisNodes(f));
-  XLS_ASSIGN_OR_RETURN(ScheduleGraph graph,
-                       ScheduleGraph::Create(f, dead_after_synthesis));
 
   // std::unique_ptr<SDCScheduler> sdc_scheduler;
   std::unique_ptr<Scheduler> scheduler;
