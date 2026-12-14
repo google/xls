@@ -28,6 +28,7 @@
 #include "absl/status/status_matchers.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
+#include "bitwuzla/cpp/bitwuzla.h"
 #include "xls/common/status/matchers.h"
 #include "xls/data_structures/leaf_type_tree.h"
 #include "xls/ir/bits.h"
@@ -36,6 +37,7 @@
 #include "xls/ir/function_builder.h"
 #include "xls/ir/ir_test_base.h"
 #include "xls/ir/lsb_or_msb.h"
+#include "xls/ir/node.h"
 #include "xls/ir/package.h"
 #include "xls/ir/ternary.h"
 #include "xls/ir/type.h"
@@ -48,6 +50,7 @@ namespace {
 
 using ::absl_testing::IsOkAndHolds;
 using ::absl_testing::StatusIs;
+using ::testing::HasSubstr;
 using ::xls::solvers::IsProvenFalse;
 using ::xls::solvers::IsProvenTrue;
 
@@ -1110,6 +1113,253 @@ TEST_F(BitwuzlaIrTranslatorTest, MultidimArrayOobAndZeroIndexUpdate) {
       solver_->TryProve(f, upd_zero_idx.node(),
                         Predicate::IsEqualTo(other.node()), SolverLimit()),
       IsOkAndHolds(IsProvenTrue()));
+}
+
+TEST_F(BitwuzlaIrTranslatorTest, ZeroBitParamSDivAndUDiv) {
+  auto package = CreatePackage();
+  FunctionBuilder fb("f", package.get());
+  BValue x0 = fb.Param("x0", package->GetBitsType(0));
+  BValue zero0 = fb.Literal(UBits(0, 0));
+  BValue sdiv0 = fb.SDiv(x0, zero0);
+  BValue udiv0 = fb.UDiv(x0, zero0);
+  BValue x_param = fb.Param("xp0", package->GetBitsType(0));
+  BValue sdiv_p = fb.SDiv(x_param, zero0);
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Function * f, fb.BuildWithReturnValue(fb.Tuple({sdiv0, udiv0, sdiv_p})));
+  EXPECT_THAT(solver_->TryProve(f, sdiv0.node(), Predicate::EqualToZero(),
+                                SolverLimit()),
+              IsOkAndHolds(IsProvenTrue()));
+  EXPECT_THAT(solver_->TryProve(f, udiv0.node(), Predicate::EqualToZero(),
+                                SolverLimit()),
+              IsOkAndHolds(IsProvenTrue()));
+  EXPECT_THAT(solver_->TryProve(f, sdiv_p.node(), Predicate::EqualToZero(),
+                                SolverLimit()),
+              IsOkAndHolds(IsProvenTrue()));
+  EXPECT_THAT(solver_->TryProve(f, x_param.node(), Predicate::EqualToZero(),
+                                SolverLimit()),
+              IsOkAndHolds(IsProvenTrue()));
+}
+
+TEST_F(BitwuzlaIrTranslatorTest, ZeroBitComputedIndexAndOps) {
+  auto package = CreatePackage();
+  FunctionBuilder fb("f", package.get());
+  Type* u8 = package->GetBitsType(8);
+  BValue p0 = fb.Param("p0", package->GetBitsType(0));
+  BValue inv0 = fb.Not(p0);
+  BValue a2 = fb.Param("a2", package->GetArrayType(2, u8));
+  BValue a1 = fb.Param("a1", package->GetArrayType(1, u8));
+  BValue val = fb.Param("val", u8);
+
+  BValue idx0 = fb.Literal(UBits(0, 1));
+  BValue one1 = fb.Literal(UBits(1, 1));
+  BValue a2_0 = fb.ArrayIndex(a2, {idx0});
+  BValue upd_a1 = fb.ArrayUpdate(a1, val, {inv0});
+  BValue exp_a1 = fb.Array({val}, u8);
+  BValue slice_a2 = fb.ArraySlice(a2, inv0, 1);
+  BValue exp_slice = fb.Array({a2_0}, u8);
+  BValue prop = fb.And({
+      fb.Eq(fb.ArrayIndex(a2, {inv0}), a2_0),
+      fb.Eq(fb.AndReduce(inv0), one1),
+      fb.Eq(fb.OneHot(inv0, LsbOrMsb::kLsb), one1),
+      fb.Eq(fb.OneHot(inv0, LsbOrMsb::kMsb), one1),
+  });
+
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(prop));
+  EXPECT_THAT(solver_->TryProve(f, prop.node(), Predicate::NotEqualToZero(),
+                                SolverLimit()),
+              IsOkAndHolds(IsProvenTrue()));
+  EXPECT_THAT(
+      solver_->TryProve(f, upd_a1.node(), Predicate::IsEqualTo(exp_a1.node()),
+                        SolverLimit()),
+      IsOkAndHolds(IsProvenTrue()));
+  EXPECT_THAT(
+      solver_->TryProve(f, slice_a2.node(),
+                        Predicate::IsEqualTo(exp_slice.node()), SolverLimit()),
+      IsOkAndHolds(IsProvenTrue()));
+}
+
+TEST_F(BitwuzlaIrTranslatorTest, ZeroBitBitSliceUpdateIsNoOp) {
+  auto package = CreatePackage();
+  FunctionBuilder fb("f", package.get());
+  BValue to_upd = fb.Param("to_upd", package->GetBitsType(8));
+  BValue sym_start = fb.Param("start", package->GetBitsType(4));
+  BValue val0 = fb.Not(fb.Param("p0", package->GetBitsType(0)));
+  BValue upd_c0 = fb.BitSliceUpdate(to_upd, fb.Literal(UBits(0, 4)), val0);
+  BValue upd_c3 = fb.BitSliceUpdate(to_upd, fb.Literal(UBits(3, 4)), val0);
+  BValue upd_sym = fb.BitSliceUpdate(to_upd, sym_start, val0);
+  BValue upd_s0 = fb.BitSliceUpdate(to_upd, val0, fb.Literal(UBits(0xA, 4)));
+  BValue exp_s0 =
+      fb.Concat({fb.BitSlice(to_upd, 4, 4), fb.Literal(UBits(0xA, 4))});
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Function * f, fb.BuildWithReturnValue(
+                        fb.Tuple({upd_c0, upd_c3, upd_sym, upd_s0, exp_s0})));
+  EXPECT_THAT(
+      solver_->TryProve(f, upd_c0.node(), Predicate::IsEqualTo(to_upd.node()),
+                        SolverLimit()),
+      IsOkAndHolds(IsProvenTrue()));
+  EXPECT_THAT(
+      solver_->TryProve(f, upd_c3.node(), Predicate::IsEqualTo(to_upd.node()),
+                        SolverLimit()),
+      IsOkAndHolds(IsProvenTrue()));
+  EXPECT_THAT(
+      solver_->TryProve(f, upd_sym.node(), Predicate::IsEqualTo(to_upd.node()),
+                        SolverLimit()),
+      IsOkAndHolds(IsProvenTrue()));
+  EXPECT_THAT(
+      solver_->TryProve(f, upd_s0.node(), Predicate::IsEqualTo(exp_s0.node()),
+                        SolverLimit()),
+      IsOkAndHolds(IsProvenTrue()));
+}
+
+TEST_F(BitwuzlaIrTranslatorTest, ZeroBitPartialProductOps) {
+  auto package = CreatePackage();
+  FunctionBuilder fb("f", package.get());
+  BValue x0 = fb.Param("x0", package->GetBitsType(0));
+  BValue inv0 = fb.Not(x0);
+  BValue x4 = fb.Param("x4", package->GetBitsType(4));
+  BValue u_w0 = fb.UMulp(inv0, x4, /*result_width=*/0);
+  BValue s_w0 = fb.SMulp(x4, inv0, /*result_width=*/0);
+  BValue u_w8_l = fb.UMulp(inv0, x4, /*result_width=*/8);
+  BValue s_w8_r = fb.SMulp(x4, inv0, /*result_width=*/8);
+  BValue u_w8_0 = fb.UMulp(inv0, x0, /*result_width=*/8);
+  BValue sum = fb.Add(fb.TupleIndex(u_w8_l, 0), fb.TupleIndex(u_w8_l, 1));
+  BValue prop = fb.And({
+      fb.Eq(sum, fb.Literal(UBits(0, 8))),
+      fb.Eq(fb.Add(fb.TupleIndex(s_w8_r, 0), fb.TupleIndex(s_w8_r, 1)),
+            fb.Literal(UBits(0, 8))),
+      fb.Eq(fb.Add(fb.TupleIndex(u_w8_0, 0), fb.TupleIndex(u_w8_0, 1)),
+            fb.Literal(UBits(0, 8))),
+      fb.Eq(u_w0, s_w0),
+  });
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(prop));
+  EXPECT_THAT(solver_->TryProve(f, prop.node(), Predicate::NotEqualToZero(),
+                                SolverLimit()),
+              IsOkAndHolds(IsProvenTrue()));
+}
+
+TEST_F(BitwuzlaIrTranslatorTest, ZeroBitPrioritySelectAndSel) {
+  auto package = CreatePackage();
+  FunctionBuilder fb("f", package.get());
+  BValue sel0 = fb.Not(fb.Param("p0", package->GetBitsType(0)));
+  BValue def_v = fb.Param("def_v", package->GetBitsType(8));
+  BValue psel = fb.PrioritySelect(sel0, {}, def_v);
+  BValue sel_empty = fb.Select(sel0, std::vector<BValue>{}, def_v);
+  BValue sel_one = fb.Select(sel0, {def_v});
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Function * f,
+      fb.BuildWithReturnValue(fb.Tuple({psel, sel_empty, sel_one})));
+  EXPECT_THAT(
+      solver_->TryProve(f, psel.node(), Predicate::IsEqualTo(def_v.node()),
+                        SolverLimit()),
+      IsOkAndHolds(IsProvenTrue()));
+  EXPECT_THAT(
+      solver_->TryProve(f, sel_empty.node(), Predicate::IsEqualTo(def_v.node()),
+                        SolverLimit()),
+      IsOkAndHolds(IsProvenTrue()));
+  EXPECT_THAT(
+      solver_->TryProve(f, sel_one.node(), Predicate::IsEqualTo(def_v.node()),
+                        SolverLimit()),
+      IsOkAndHolds(IsProvenTrue()));
+}
+
+TEST_F(BitwuzlaIrTranslatorTest, ZeroBitDecodeEncodeAndZeroExtend) {
+  auto package = CreatePackage();
+  FunctionBuilder fb("f", package.get());
+  BValue p0 = fb.Param("p0", package->GetBitsType(0));
+  BValue inv0 = fb.Not(p0);
+  BValue x8 = fb.Param("x8", package->GetBitsType(8));
+  BValue zero1 = fb.Literal(UBits(0, 1));
+  BValue one1 = fb.Literal(UBits(1, 1));
+
+  BValue dec_w0 = fb.Decode(x8, 0);
+  BValue enc0 = fb.Encode(inv0);
+  BValue enc1 = fb.Encode(fb.Param("b1", package->GetBitsType(1)));
+  BValue zext0 = fb.ZeroExtend(inv0, 0);
+  BValue dbs0 = fb.DynamicBitSlice(inv0, x8, 0);
+  BValue dbs4 = fb.DynamicBitSlice(x8, inv0, 4);
+
+  BValue prop = fb.And({
+      fb.Eq(fb.Decode(inv0, 1), one1),
+      fb.Eq(fb.ZeroExtend(inv0, 8), fb.Literal(UBits(0, 8))),
+      fb.Eq(fb.OrReduce(inv0), zero1),
+      fb.Eq(fb.XorReduce(inv0), zero1),
+      fb.Eq(fb.AndReduce(inv0), one1),
+      fb.Eq(dbs4, fb.BitSlice(x8, 0, 4)),
+      fb.Eq(fb.Shll(x8, inv0), x8),
+      fb.Eq(fb.Shrl(x8, inv0), x8),
+      fb.Eq(fb.Shra(x8, inv0), x8),
+      fb.Eq(dec_w0, zext0),
+      fb.Eq(enc0, dbs0),
+      fb.Eq(enc1, p0),
+  });
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(prop));
+  EXPECT_THAT(solver_->TryProve(f, prop.node(), Predicate::NotEqualToZero(),
+                                SolverLimit()),
+              IsOkAndHolds(IsProvenTrue()));
+}
+
+TEST_F(BitwuzlaIrTranslatorTest, ZeroBitUnsupportedOpsStillRejected) {
+  auto pkg1 = CreatePackage();
+  FunctionBuilder fb_assert("f_assert", pkg1.get());
+  BValue c1 = fb_assert.Param("c", pkg1->GetBitsType(1));
+  BValue a = fb_assert.Assert(fb_assert.Literal(Value::Token()), c1, "fail");
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f_assert,
+                           fb_assert.BuildWithReturnValue(a));
+  EXPECT_THAT(IrTranslator::CreateAndTranslate(f_assert),
+              absl_testing::StatusIs(absl::StatusCode::kUnimplemented));
+
+  auto pkg2 = CreatePackage();
+  FunctionBuilder fb_cover("f_cover", pkg2.get());
+  BValue c2 = fb_cover.Param("c", pkg2->GetBitsType(1));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f_cover, fb_cover.BuildWithReturnValue(
+                                                   fb_cover.Cover(c2, "k")));
+  EXPECT_THAT(IrTranslator::CreateAndTranslate(f_cover),
+              absl_testing::StatusIs(absl::StatusCode::kUnimplemented));
+
+  auto pkg3 = CreatePackage();
+  FunctionBuilder fb_trace("f_trace", pkg3.get());
+  BValue c3 = fb_trace.Param("c", pkg3->GetBitsType(1));
+  BValue tr = fb_trace.Trace(fb_trace.Literal(Value::Token()), c3, {}, "hi");
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f_trace,
+                           fb_trace.BuildWithReturnValue(tr));
+  EXPECT_THAT(IrTranslator::CreateAndTranslate(f_trace),
+              absl_testing::StatusIs(absl::StatusCode::kUnimplemented));
+
+  auto pkg4 = CreatePackage();
+  FunctionBuilder callee_fb("callee", pkg4.get());
+  BValue cc = callee_fb.Param("c", pkg4->GetBitsType(1));
+  BValue ca =
+      callee_fb.Assert(callee_fb.Literal(Value::Token()), cc, "in_callee");
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Function * callee,
+      callee_fb.BuildWithReturnValue(callee_fb.TupleIndex(
+          callee_fb.Tuple({callee_fb.Literal(UBits(0, 0)), ca}), 0)));
+  FunctionBuilder caller_fb("caller", pkg4.get());
+  BValue inv =
+      caller_fb.Invoke({caller_fb.Param("c", pkg4->GetBitsType(1))}, callee);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * caller,
+                           caller_fb.BuildWithReturnValue(inv));
+  EXPECT_THAT(IrTranslator::CreateAndTranslate(caller),
+              absl_testing::StatusIs(absl::StatusCode::kUnimplemented));
+}
+
+TEST_F(BitwuzlaIrTranslatorTest, TranslateNodeConeRejectsCyclicIr) {
+  Package pkg("cyclic_pkg");
+  FunctionBuilder fb("f", &pkg);
+  BValue p = fb.Param("p", pkg.GetBitsType(1));
+  BValue n1 = fb.Not(p);
+  BValue n2 = fb.Not(n1);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(n2));
+  ASSERT_NE(f, nullptr);
+  XLS_ASSERT_OK(n1.node()->ReplaceOperandNumber(0, n2.node()));
+
+  ::bitwuzla::TermManager tm;
+  EXPECT_THAT(IrTranslator::CreateAndTranslate(tm, n2.node()),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Cycle detected")));
 }
 
 // Microbenchmarks comparing Bitwuzla against Z3 on representative IR operations

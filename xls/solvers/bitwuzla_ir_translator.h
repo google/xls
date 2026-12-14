@@ -160,6 +160,10 @@ class IrTranslator : public DfsVisitorWithDefault {
   IrTranslator(::bitwuzla::TermManager& tm, FunctionBase* source,
                bool allow_unsupported);
 
+  absl::Status TranslateFunction(FunctionBase* source);
+  absl::Status TranslateNodeCone(Node* root);
+  absl::Status TranslateNode(Node* node);
+
   ::bitwuzla::Sort TypeToSort(const Type* type);
   ::bitwuzla::Sort GetArrayIndexSort(const ArrayType* type);
   ::bitwuzla::Term GetAsFormattedArrayIndex(int64_t index,

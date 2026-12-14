@@ -15,6 +15,7 @@
 #include "xls/solvers/bitwuzla_ir_translator.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -25,6 +26,7 @@
 #include <vector>
 
 #include "absl/container/flat_hash_map.h"
+#include "absl/container/flat_hash_set.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/status/status.h"
@@ -52,6 +54,7 @@
 #include "xls/ir/number_parser.h"
 #include "xls/ir/op.h"
 #include "xls/ir/ternary.h"
+#include "xls/ir/topo_sort.h"
 #include "xls/ir/type.h"
 #include "xls/ir/value.h"
 #include "xls/ir/value_utils.h"
@@ -157,6 +160,61 @@ absl::Status RequireBitVectorSort(const Term& t) {
   return absl::OkStatus();
 }
 
+// Supported ops that can produce a 0-flat-bit output and short-circuit directly
+// to `MakeZeroTerm`. Excludes `Op::kInvoke` (whose callee must still be
+// translated) and unsupported/side-effecting ops so `!allow_unsupported_` still
+// rejects them.
+inline constexpr std::array kSupportedZeroFlatBitShortCircuitOps = {
+    // Always 0 flat bits (token / empty tuple).
+    Op::kAfterAll,
+    Op::kMinDelay,
+    Op::kNext,
+    // Polymorphic / compound ops whose result type can carry 0 flat bits.
+    Op::kParam,
+    Op::kLiteral,
+    Op::kIdentity,
+    Op::kGate,
+    Op::kSel,
+    Op::kOneHotSel,
+    Op::kPrioritySel,
+    Op::kTuple,
+    Op::kTupleIndex,
+    Op::kArray,
+    Op::kArrayIndex,
+    Op::kArrayUpdate,
+    Op::kArrayConcat,
+    Op::kArraySlice,
+    // Bit-vector / partial-product ops whose verifier permits 0-bit results.
+    Op::kAdd,
+    Op::kSub,
+    Op::kNeg,
+    Op::kNot,
+    Op::kAnd,
+    Op::kOr,
+    Op::kXor,
+    Op::kNand,
+    Op::kNor,
+    Op::kReverse,
+    Op::kSDiv,
+    Op::kUDiv,
+    Op::kSMod,
+    Op::kUMod,
+    Op::kSMul,
+    Op::kUMul,
+    Op::kSMulp,
+    Op::kUMulp,
+    Op::kShll,
+    Op::kShrl,
+    Op::kShra,
+    Op::kZeroExt,
+    Op::kConcat,
+    Op::kBitSlice,
+    Op::kDynamicBitSlice,
+    Op::kBitSliceUpdate,
+    Op::kDecode,
+    Op::kEncode,
+};
+
 }  // namespace
 
 IrTranslator::IrTranslator(std::unique_ptr<TermManager> owned_tm,
@@ -177,7 +235,7 @@ absl::StatusOr<std::unique_ptr<IrTranslator>> IrTranslator::CreateAndTranslate(
   auto owned_tm = std::make_unique<TermManager>();
   auto translator = std::unique_ptr<IrTranslator>(
       new IrTranslator(std::move(owned_tm), source, allow_unsupported));
-  XLS_RETURN_IF_ERROR(source->Accept(translator.get()));
+  XLS_RETURN_IF_ERROR(translator->TranslateFunction(source));
   return translator;
 }
 
@@ -191,7 +249,7 @@ absl::StatusOr<std::unique_ptr<IrTranslator>> IrTranslator::CreateAndTranslate(
   for (int64_t i = 0; i < params.size(); ++i) {
     translator->NoteTranslation(params[i], imported_params[i]);
   }
-  XLS_RETURN_IF_ERROR(source->Accept(translator.get()));
+  XLS_RETURN_IF_ERROR(translator->TranslateFunction(source));
   return translator;
 }
 
@@ -199,7 +257,7 @@ absl::StatusOr<std::unique_ptr<IrTranslator>> IrTranslator::CreateAndTranslate(
     TermManager& tm, Node* source, bool allow_unsupported) {
   auto translator = std::unique_ptr<IrTranslator>(
       new IrTranslator(tm, source->function_base(), allow_unsupported));
-  XLS_RETURN_IF_ERROR(source->Accept(translator.get()));
+  XLS_RETURN_IF_ERROR(translator->TranslateNodeCone(source));
   return translator;
 }
 
@@ -235,9 +293,8 @@ Term IrTranslator::GetReturnNode() {
 
 absl::Status IrTranslator::Retranslate(
     const absl::flat_hash_map<const Node*, Term>& replacements) {
-  ResetVisitedState();
   translations_ = replacements;
-  return xls_function_->Accept(this);
+  return TranslateFunction(xls_function_);
 }
 
 std::string IrTranslator::GetNewSymbol(std::string_view prefix) {
@@ -563,10 +620,6 @@ Term IrTranslator::ComputeNe(Term lhs, Term rhs, const Type* type) {
   }
   Term flat_l = FlattenToBv(lhs, type);
   Term flat_r = FlattenToBv(rhs, type);
-  uint64_t w = flat_l.sort().bv_size();
-  if (w == 0) {
-    return tm_.mk_bv_value_uint64(tm_.mk_bv_sort(1), 0);
-  }
   Term eq = tm_.mk_term(Kind::EQUAL, {flat_l, flat_r});
   return tm_.mk_term(Kind::ITE,
                      {eq, tm_.mk_bv_value_uint64(tm_.mk_bv_sort(1), 0),
@@ -576,9 +629,6 @@ Term IrTranslator::ComputeNe(Term lhs, Term rhs, const Type* type) {
 ::bitwuzla::Term IrTranslator::CoerceShiftAmount(::bitwuzla::Term val,
                                                  Node* shamt_node) {
   uint64_t val_width = val.sort().bv_size();
-  if (shamt_node->GetType()->GetFlatBitCount() == 0) {
-    return tm_.mk_bv_value_uint64(val.sort(), 0);
-  }
   Term shamt = GetTranslation(shamt_node);
   uint64_t shamt_width = shamt.sort().bv_size();
   if (val_width == shamt_width) {
@@ -798,7 +848,79 @@ void IrTranslator::NoteTranslation(Node* node, Term term) {
   if (translations_.contains(node)) {
     return;
   }
+  if (node->GetType()->GetFlatBitCount() == 0) {
+    translations_[node] = MakeZeroTerm(node->GetType());
+    return;
+  }
   translations_[node] = term;
+}
+
+absl::Status IrTranslator::TranslateFunction(FunctionBase* source) {
+  XLS_ASSIGN_OR_RETURN(std::vector<Node*> topo_nodes, TopoSort(source));
+  for (Node* node : topo_nodes) {
+    XLS_RETURN_IF_ERROR(TranslateNode(node));
+  }
+  return absl::OkStatus();
+}
+
+absl::Status IrTranslator::TranslateNodeCone(Node* root) {
+  std::vector<std::pair<Node*, bool>> stack = {{root, false}};
+  absl::flat_hash_set<Node*> visited;
+  absl::flat_hash_set<Node*> traversing;
+  while (!stack.empty()) {
+    auto [node, expanded] = stack.back();
+    stack.pop_back();
+    if (translations_.contains(node)) {
+      continue;
+    }
+    if (expanded) {
+      traversing.erase(node);
+      XLS_RETURN_IF_ERROR(TranslateNode(node));
+      continue;
+    }
+    if (!visited.insert(node).second) {
+      continue;
+    }
+    traversing.insert(node);
+    stack.push_back({node, true});
+    for (Node* operand : node->operands()) {
+      if (traversing.contains(operand)) {
+        return absl::InvalidArgumentError(absl::StrCat(
+            "Cycle detected in IR graph at node: ", operand->GetName()));
+      }
+      if (!translations_.contains(operand) && !visited.contains(operand)) {
+        stack.push_back({operand, false});
+      }
+    }
+  }
+  return absl::OkStatus();
+}
+
+absl::Status IrTranslator::TranslateNode(Node* node) {
+  if (translations_.contains(node)) {
+    return absl::OkStatus();
+  }
+  if (node->GetType()->GetFlatBitCount() == 0 &&
+      node->OpIn(kSupportedZeroFlatBitShortCircuitOps)) {
+    NoteTranslation(node, MakeZeroTerm(node->GetType()));
+    return absl::OkStatus();
+  }
+  // Zero-flat-bit types translate as a canonical `bv1(0)` (numeric 0, sign
+  // bit 0), so all other >0-bit scalar handlers evaluate accurately once
+  // `HandlePrioritySel` bounds on `cases().size()` and `Concat`/`Tuple` skip
+  // 0-bit fields. Only these three ops diverge on a `bits[0]` input.
+  if (node->op() == Op::kBitSliceUpdate &&
+      node->As<BitSliceUpdate>()->update_value()->BitCountOrDie() == 0) {
+    NoteTranslation(node,
+                    GetTranslation(node->As<BitSliceUpdate>()->to_update()));
+    return absl::OkStatus();
+  }
+  if ((node->op() == Op::kAndReduce || node->op() == Op::kOneHot) &&
+      node->operand(0)->BitCountOrDie() == 0) {
+    NoteTranslation(node, tm_.mk_bv_value_uint64(tm_.mk_bv_sort(1), 1));
+    return absl::OkStatus();
+  }
+  return node->VisitSingleNode(this);
 }
 
 absl::Status IrTranslator::DefaultHandler(Node* node) {
@@ -821,9 +943,6 @@ absl::Status IrTranslator::HandleLiteral(Literal* literal) {
 }
 
 absl::Status IrTranslator::HandleParam(Param* param) {
-  if (translations_.contains(param)) {
-    return absl::OkStatus();
-  }
   Term c = tm_.mk_const(TypeToSort(param->GetType()), param->GetName());
   NoteTranslation(param, c);
   return absl::OkStatus();
@@ -845,12 +964,6 @@ absl::Status IrTranslator::HandleSub(BinOp* sub) {
 
 ::bitwuzla::Term IrTranslator::ExtendOrTruncate(Node* operand, int64_t width,
                                                 bool is_signed) {
-  if (width == 0) {
-    width = 1;
-  }
-  if (operand->GetType()->GetFlatBitCount() == 0) {
-    return tm_.mk_bv_value_uint64(tm_.mk_bv_sort(width), 0);
-  }
   Term val = GetTranslation(operand);
   int64_t current_width = val.sort().bv_size();
   if (current_width == width) {
@@ -1201,11 +1314,6 @@ absl::Status IrTranslator::HandleShra(BinOp* shra) {
 
 absl::Status IrTranslator::HandleSignExtend(ExtendOp* sign_ext) {
   uint64_t w = sign_ext->new_bit_count();
-  if (sign_ext->operand(0)->GetType()->GetFlatBitCount() == 0) {
-    NoteTranslation(sign_ext, tm_.mk_bv_value_uint64(tm_.mk_bv_sort(w), 0));
-    return absl::OkStatus();
-  }
-
   Term val = GetTranslation(sign_ext->operand(0));
   uint64_t old_w = val.sort().bv_size();
   if (w == old_w) {
@@ -1219,11 +1327,6 @@ absl::Status IrTranslator::HandleSignExtend(ExtendOp* sign_ext) {
 
 absl::Status IrTranslator::HandleZeroExtend(ExtendOp* zero_ext) {
   uint64_t w = zero_ext->new_bit_count();
-  if (zero_ext->operand(0)->GetType()->GetFlatBitCount() == 0) {
-    NoteTranslation(zero_ext, tm_.mk_bv_value_uint64(tm_.mk_bv_sort(w), 0));
-    return absl::OkStatus();
-  }
-
   Term val = GetTranslation(zero_ext->operand(0));
   uint64_t old_w = val.sort().bv_size();
   if (w == old_w) {
@@ -1236,10 +1339,6 @@ absl::Status IrTranslator::HandleZeroExtend(ExtendOp* zero_ext) {
 }
 
 absl::Status IrTranslator::HandleConcat(Concat* concat) {
-  if (concat->GetType()->GetFlatBitCount() == 0) {
-    NoteTranslation(concat, tm_.mk_bv_value_uint64(tm_.mk_bv_sort(1), 0));
-    return absl::OkStatus();
-  }
   std::vector<Term> args;
   for (Node* n : concat->operands()) {
     if (n->GetType()->GetFlatBitCount() == 0) {
@@ -1255,21 +1354,13 @@ absl::Status IrTranslator::HandleBitSlice(BitSlice* bit_slice) {
   Term val = GetTranslation(bit_slice->operand(0));
   uint64_t start = bit_slice->start();
   uint64_t w = bit_slice->width();
-  if (w == 0) {
-    NoteTranslation(bit_slice, tm_.mk_bv_value_uint64(tm_.mk_bv_sort(1), 0));
-  } else {
-    NoteTranslation(bit_slice, tm_.mk_term(Kind::BV_EXTRACT, {val},
-                                           {start + w - 1, start}));
-  }
+  NoteTranslation(bit_slice,
+                  tm_.mk_term(Kind::BV_EXTRACT, {val}, {start + w - 1, start}));
   return absl::OkStatus();
 }
 
 absl::Status IrTranslator::HandleDynamicBitSlice(DynamicBitSlice* bit_slice) {
   uint64_t w = bit_slice->width();
-  if (w == 0) {
-    NoteTranslation(bit_slice, tm_.mk_bv_value_uint64(tm_.mk_bv_sort(1), 0));
-    return absl::OkStatus();
-  }
   Term val = GetTranslation(bit_slice->operand(0));
   Term start = GetTranslation(bit_slice->operand(1));
   uint64_t vw = val.sort().bv_size();
@@ -1340,13 +1431,9 @@ absl::Status IrTranslator::HandleSel(Select* sel) {
 
 absl::Status IrTranslator::HandleOneHot(OneHot* one_hot) {
   Term x = GetTranslation(one_hot->operand(0));
-  uint64_t w = x.sort().bv_size();
+  uint64_t w = one_hot->operand(0)->BitCountOrDie();
   Term zero_1b = tm_.mk_bv_value_uint64(tm_.mk_bv_sort(1), 0);
   Term one_1b = tm_.mk_bv_value_uint64(tm_.mk_bv_sort(1), 1);
-  if (w == 0) {
-    NoteTranslation(one_hot, one_1b);
-    return absl::OkStatus();
-  }
   Term is_zero =
       tm_.mk_term(Kind::EQUAL, {x, tm_.mk_bv_value_uint64(x.sort(), 0)});
   Term msb = tm_.mk_term(Kind::ITE, {is_zero, one_1b, zero_1b});
@@ -1442,7 +1529,7 @@ absl::Status IrTranslator::HandleOneHotSel(OneHotSelect* one_hot_sel) {
 
 absl::Status IrTranslator::HandlePrioritySel(PrioritySelect* priority_sel) {
   Term sel = GetTranslation(priority_sel->selector());
-  uint64_t w = sel.sort().bv_size();
+  uint64_t w = priority_sel->cases().size();
   Term res = GetTranslation(priority_sel->default_value());
   for (int64_t i = w - 1; i >= 0; --i) {
     Term bit =
@@ -1458,10 +1545,6 @@ absl::Status IrTranslator::HandlePrioritySel(PrioritySelect* priority_sel) {
 }
 
 absl::Status IrTranslator::HandleTuple(Tuple* tuple) {
-  if (tuple->GetType()->GetFlatBitCount() == 0) {
-    NoteTranslation(tuple, tm_.mk_bv_value_uint64(tm_.mk_bv_sort(1), 0));
-    return absl::OkStatus();
-  }
   std::vector<Term> elems;
   for (Node* n : tuple->operands()) {
     if (n->GetType()->GetFlatBitCount() == 0) {
@@ -1482,10 +1565,6 @@ absl::Status IrTranslator::HandleTupleIndex(TupleIndex* tuple_index) {
     low += tt->element_type(j)->GetFlatBitCount();
   }
   int64_t fb = tt->element_type(idx)->GetFlatBitCount();
-  if (fb == 0) {
-    NoteTranslation(tuple_index, MakeZeroTerm(tuple_index->GetType()));
-    return absl::OkStatus();
-  }
   Term slice = tm_.mk_term(
       Kind::BV_EXTRACT, {val},
       {static_cast<uint64_t>(low + fb - 1), static_cast<uint64_t>(low)});
