@@ -1821,6 +1821,332 @@ fn pass(a: Source<u32>, b: Source<u32>) { a.forward(b) }
                   HasSubstr("`forward` can only be called in a proc impl.")));
 }
 
+TEST(TypecheckV2ProcTest, SetNameBeforeBindRecordsName) {
+  XLS_ASSERT_OK_AND_ASSIGN(TypecheckResult result,
+                           TypecheckV2(absl::StrCat(kLoopbackProc, R"(
+proc Top { to_child: Sink<u32> }
+impl Top {
+  fn new() -> Self {
+    let top = Top {};
+    let c = Loopback::new();
+    top.to_child.set_name("req");
+    top.to_child.bind(c.input);
+    c.spawn();
+    top
+  }
+}
+)")));
+  XLS_ASSERT_OK_AND_ASSIGN(ProcDef * top,
+                           result.tm.module->GetMemberOrError<ProcDef>("Top"));
+  XLS_ASSERT_OK_AND_ASSIGN(InterpValue top_init,
+                           GetCanonicalInitializer(result.tm, "Top"));
+  XLS_ASSERT_OK_AND_ASSIGN(InterpValue to_child,
+                           GetMemberValue(top_init, "to_child"));
+
+  const ChannelManager& manager = result.tm.type_info->channel_manager();
+  std::optional<const ImplicitChannelDecl*> to_child_decl =
+      manager.GetImplicitChannelDecl(top, to_child);
+  ASSERT_TRUE(to_child_decl.has_value());
+  ASSERT_TRUE((*to_child_decl)->name.has_value());
+  EXPECT_EQ((*to_child_decl)->name->name, "req");
+}
+
+TEST(TypecheckV2ProcTest, SetNameAfterBindRecordsName) {
+  XLS_ASSERT_OK_AND_ASSIGN(TypecheckResult result,
+                           TypecheckV2(absl::StrCat(kLoopbackProc, R"(
+proc Top { from_child: Source<u32> }
+impl Top {
+  fn new() -> Self {
+    let top = Top {};
+    let c = Loopback::new();
+    c.output.bind(top.from_child);
+    c.output.set_name("resp");
+    c.spawn();
+    top
+  }
+}
+)")));
+  XLS_ASSERT_OK_AND_ASSIGN(ProcDef * top,
+                           result.tm.module->GetMemberOrError<ProcDef>("Top"));
+  XLS_ASSERT_OK_AND_ASSIGN(InterpValue top_init,
+                           GetCanonicalInitializer(result.tm, "Top"));
+  XLS_ASSERT_OK_AND_ASSIGN(InterpValue from_child,
+                           GetMemberValue(top_init, "from_child"));
+
+  const ChannelManager& manager = result.tm.type_info->channel_manager();
+  std::optional<const ImplicitChannelDecl*> from_child_decl =
+      manager.GetImplicitChannelDecl(top, from_child);
+  ASSERT_TRUE(from_child_decl.has_value());
+  ASSERT_TRUE((*from_child_decl)->name.has_value());
+  EXPECT_EQ((*from_child_decl)->name->name, "resp");
+}
+
+TEST(TypecheckV2ProcTest, SetNameTwiceWithDifferentNamesIsRejected) {
+  EXPECT_THAT(absl::StrCat(kLoopbackProc, R"(
+proc Top { to_child: Sink<u32> }
+impl Top {
+  fn new() -> Self {
+    let top = Top {};
+    let c = Loopback::new();
+    top.to_child.bind(c.input);
+    top.to_child.set_name("req");
+    top.to_child.set_name("ack");
+    c.spawn();
+    top
+  }
+}
+)"),
+              TypecheckFails(HasSubstr("`top.to_child` is already named "
+                                       "`req`, so it can't be named `ack`.")));
+}
+
+TEST(TypecheckV2ProcTest, SetNameSameEndTwiceWithSameNameIsAllowed) {
+  XLS_EXPECT_OK(TypecheckV2(absl::StrCat(kLoopbackProc, R"(
+proc Top { to_child: Sink<u32> }
+impl Top {
+  fn new() -> Self {
+    let top = Top {};
+    let c = Loopback::new();
+    top.to_child.bind(c.input);
+    top.to_child.set_name("req");
+    top.to_child.set_name("req");
+    c.spawn();
+    top
+  }
+}
+)")));
+}
+
+TEST(TypecheckV2ProcTest, SetNameBothEndsAfterBindWithSameNameIsAllowed) {
+  XLS_EXPECT_OK(TypecheckV2(absl::StrCat(kLoopbackProc, R"(
+proc Top { to_child: Sink<u32> }
+impl Top {
+  fn new() -> Self {
+    let top = Top {};
+    let c = Loopback::new();
+    top.to_child.bind(c.input);
+    top.to_child.set_name("req");
+    c.input.set_name("req");
+    c.spawn();
+    top
+  }
+}
+)")));
+}
+
+TEST(TypecheckV2ProcTest, SetNameBothEndsBeforeBindWithSameNameIsAllowed) {
+  XLS_EXPECT_OK(TypecheckV2(absl::StrCat(kLoopbackProc, R"(
+proc Top { to_child: Sink<u32> }
+impl Top {
+  fn new() -> Self {
+    let top = Top {};
+    let c = Loopback::new();
+    top.to_child.set_name("req");
+    c.input.set_name("req");
+    top.to_child.bind(c.input);
+    c.spawn();
+    top
+  }
+}
+)")));
+}
+
+TEST(TypecheckV2ProcTest,
+     SetNameOnBothEndsAfterBindWithDifferentNamesIsRejected) {
+  EXPECT_THAT(
+      absl::StrCat(kLoopbackProc, R"(
+proc Top { to_child: Sink<u32> }
+impl Top {
+  fn new() -> Self {
+    let top = Top {};
+    let c = Loopback::new();
+    top.to_child.bind(c.input);
+    top.to_child.set_name("a");
+    c.input.set_name("b");
+    c.spawn();
+    top
+  }
+}
+)"),
+      TypecheckFails(HasSubstr(
+          "The channel of `c.input` is already named `a` by `top.to_child`.")));
+}
+
+TEST(TypecheckV2ProcTest,
+     SetNameOnBothEndsBeforeBindWithDifferentNamesIsRejected) {
+  EXPECT_THAT(
+      absl::StrCat(kLoopbackProc, R"(
+proc Top { to_child: Sink<u32> }
+impl Top {
+  fn new() -> Self {
+    let top = Top {};
+    let c = Loopback::new();
+    top.to_child.set_name("a");
+    c.input.set_name("b");
+    top.to_child.bind(c.input);
+    c.spawn();
+    top
+  }
+}
+)"),
+      TypecheckFails(HasSubstr(
+          "`top.to_child.bind(c.input)` joins `top.to_child` and `c.input`, "
+          "which are named by `top.to_child.set_name(\"a\")` and "
+          "`c.input.set_name(\"b\")`; a channel can only have one name.")));
+}
+
+TEST(TypecheckV2ProcTest, SetNameAfterForwardOnChildEndIsRejected) {
+  EXPECT_THAT(absl::StrCat(kLoopbackProc, R"(
+proc Top { input: Source<u32> }
+impl Top {
+  fn new() -> Self {
+    let top = Top {};
+    let c = Loopback::new();
+    top.input.forward(c.input);
+    c.input.set_name("x");
+    c.spawn();
+    top
+  }
+}
+)"),
+              TypecheckFails(HasSubstr(
+                  "`c.input` is forwarded by `top.input.forward(c.input)`, "
+                  "so `Top` can't name it; only the proc that creates a "
+                  "channel can name it.")));
+}
+
+TEST(TypecheckV2ProcTest, ForwardAfterSetNameOnChildEndIsRejected) {
+  EXPECT_THAT(absl::StrCat(kLoopbackProc, R"(
+proc Top { input: Source<u32> }
+impl Top {
+  fn new() -> Self {
+    let top = Top {};
+    let c = Loopback::new();
+    c.input.set_name("x");
+    top.input.forward(c.input);
+    c.spawn();
+    top
+  }
+}
+)"),
+              TypecheckFails(HasSubstr(
+                  "`c.input` is named by `c.input.set_name(\"x\")`, so `Top` "
+                  "can't forward it; only the proc that creates a channel "
+                  "can name it.")));
+}
+
+// The parser rejects `""`, so the empty name is an empty array.
+TEST(TypecheckV2ProcTest, SetNameWithEmptyNameIsRejected) {
+  EXPECT_THAT(
+      absl::StrCat(kLoopbackProc, R"(
+proc Top { to_child: Sink<u32> }
+impl Top {
+  fn new() -> Self {
+    let top = Top {};
+    let c = Loopback::new();
+    top.to_child.bind(c.input);
+    top.to_child.set_name(u8[0]:[]);
+    c.spawn();
+    top
+  }
+}
+)"),
+      TypecheckFails(HasSubstr("Channel name `` is not a valid identifier.")));
+}
+
+TEST(TypecheckV2ProcTest, SetNameWithNonIdentifierNameIsRejected) {
+  EXPECT_THAT(absl::StrCat(kLoopbackProc, R"(
+proc Top { to_child: Sink<u32> }
+impl Top {
+  fn new() -> Self {
+    let top = Top {};
+    let c = Loopback::new();
+    top.to_child.bind(c.input);
+    top.to_child.set_name("a b");
+    c.spawn();
+    top
+  }
+}
+)"),
+              TypecheckFails(
+                  HasSubstr("Channel name `a b` is not a valid identifier.")));
+}
+
+TEST(TypecheckV2ProcTest, SetNameWithDoubleUnderscoreNameIsRejected) {
+  EXPECT_THAT(absl::StrCat(kLoopbackProc, R"(
+proc Top { to_child: Sink<u32> }
+impl Top {
+  fn new() -> Self {
+    let top = Top {};
+    let c = Loopback::new();
+    top.to_child.bind(c.input);
+    top.to_child.set_name("x__0");
+    c.spawn();
+    top
+  }
+}
+)"),
+              TypecheckFails(HasSubstr("Channel name `x__0` contains `__`, "
+                                       "which is not allowed in channel "
+                                       "names.")));
+}
+
+TEST(TypecheckV2ProcTest, SetNameToMemberNameIsRejected) {
+  EXPECT_THAT(absl::StrCat(kLoopbackProc, R"(
+proc Top { a: Sink<u32>, output: Sink<u32> }
+impl Top {
+  fn new() -> Self {
+    let top = Top {};
+    let c = Loopback::new();
+    top.a.bind(c.input);
+    top.a.set_name("output");
+    c.output.forward(top.output);
+    c.spawn();
+    top
+  }
+}
+)"),
+              TypecheckFails(HasSubstr("`output` is the name of a member of "
+                                       "`Top`; choose a different channel "
+                                       "name.")));
+}
+
+// A constructor channel parameter that is only passed to a child becomes a
+// port named after the parameter, so its name can't be taken by `set_name`.
+TEST(TypecheckV2ProcTest, SetNameToConstructorParamNameIsRejected) {
+  EXPECT_THAT(R"(
+#![feature(io_objects)]
+proc Reader { input: chan<u32> in }
+impl Reader { fn new(input: chan<u32> in) -> Self { Reader { input } } }
+proc Sinker { input: Source<u32> }
+impl Sinker { fn new() -> Self { Sinker {} } }
+proc Top { to_child: Sink<u32> }
+impl Top {
+  fn new(data: chan<u32> in) -> Self {
+    let top = Top {};
+    Reader::new(data).spawn();
+    let s = Sinker::new();
+    top.to_child.bind(s.input);
+    top.to_child.set_name("data");
+    s.spawn();
+    top
+  }
+}
+)",
+              TypecheckFails(HasSubstr("`data` is the name of a parameter of "
+                                       "`new`; choose a different channel "
+                                       "name.")));
+}
+
+TEST(TypecheckV2ProcTest, SetNameOutsideProcImplIsRejected) {
+  EXPECT_THAT(R"(
+#![feature(io_objects)]
+fn name(s: Sink<u32>) { s.set_name("x") }
+)",
+              TypecheckFails(
+                  HasSubstr("`set_name` can only be called in a proc impl.")));
+}
+
 TEST(TypecheckV2ProcTest, ProcDefWithArrayTypeAliasState) {
   EXPECT_THAT(R"(
 #![feature(explicit_state_access)]

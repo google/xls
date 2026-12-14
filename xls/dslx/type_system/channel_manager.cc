@@ -14,14 +14,19 @@
 
 #include "xls/dslx/type_system/channel_manager.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <string>
 #include <utility>
+#include <vector>
 
 #include "absl/base/casts.h"
+#include "absl/container/flat_hash_set.h"
 #include "absl/status/status.h"
 #include "absl/strings/substitute.h"
+#include "absl/types/optional_ref.h"
 #include "xls/common/status/status_macros.h"
 #include "xls/dslx/channel_direction.h"
 #include "xls/dslx/errors.h"
@@ -89,11 +94,36 @@ absl::Status ChannelManager::Bind(const ProcDef* caller,
         CheckEndpointAvailable(caller, id, expr, origin, file_table));
   }
 
+  // A channel can only have one name, so both ends may only be named if they
+  // are named the same.
+  const auto out_name = endpoint_to_name_.find(std::make_pair(caller, out_id));
+  const auto in_name = endpoint_to_name_.find(std::make_pair(caller, in_id));
+  if (out_name != endpoint_to_name_.end() &&
+      in_name != endpoint_to_name_.end() &&
+      out_name->second.name != in_name->second.name) {
+    return TypeInferenceErrorStatus(
+        origin->span(), nullptr,
+        absl::Substitute("`$0` joins `$1` and `$2`, which are named by `$3` "
+                         "and `$4`; a channel can only have one name.",
+                         origin->ToString(), out_expr->ToString(),
+                         in_expr->ToString(),
+                         out_name->second.origin->ToString(),
+                         in_name->second.origin->ToString()),
+        file_table);
+  }
+  std::optional<IoObjectName> name;
+  if (out_name != endpoint_to_name_.end()) {
+    name = out_name->second;
+  } else if (in_name != endpoint_to_name_.end()) {
+    name = in_name->second;
+  }
+
   auto decl = std::make_shared<ImplicitChannelDecl>(
       ImplicitChannelDecl{.out_end = out_end,
                           .in_end = in_end,
                           .caller = caller,
-                          .origin = origin});
+                          .origin = origin,
+                          .name = std::move(name)});
   endpoint_to_decl_.emplace(std::make_pair(caller, out_id), decl);
   endpoint_to_decl_.emplace(std::make_pair(caller, in_id), std::move(decl));
   return absl::OkStatus();
@@ -147,12 +177,94 @@ absl::Status ChannelManager::Forward(const ProcDef* caller,
         CheckEndpointAvailable(caller, id, expr, origin, file_table));
   }
 
+  // Reject `set_name`-then-`forward` on a child endpoint; only the proc that
+  // creates a channel can name it.
+  const auto [child_id, child_expr] = is_source
+                                          ? std::make_pair(to_id, to_expr)
+                                          : std::make_pair(from_id, from_expr);
+  if (auto it = endpoint_to_name_.find(std::make_pair(caller, child_id));
+      it != endpoint_to_name_.end()) {
+    return TypeInferenceErrorStatus(
+        origin->span(), nullptr,
+        absl::Substitute("`$0` is named by `$1`, so `$2` can't forward it; "
+                         "only the proc that creates a channel can name it.",
+                         child_expr->ToString(), it->second.origin->ToString(),
+                         caller->identifier()),
+        file_table);
+  }
+
   auto forwarded = std::make_shared<ForwardedChannel>(ForwardedChannel{
       .from_end = from_end, .to_end = to_end, .origin = origin});
   endpoint_to_forward_.emplace(std::make_pair(caller, from_id), forwarded);
   endpoint_to_forward_.emplace(std::make_pair(caller, to_id),
                                std::move(forwarded));
   return absl::OkStatus();
+}
+
+absl::Status ChannelManager::SetName(const ProcDef* caller,
+                                     const InterpValue& endpoint,
+                                     std::string name, const Expr* expr,
+                                     const Invocation* origin,
+                                     const FileTable& file_table) {
+  int64_t id = GetChannelOrArrayId(endpoint);
+  const auto key = std::make_pair(caller, id);
+  if (auto it = endpoint_to_name_.find(key); it != endpoint_to_name_.end()) {
+    if (it->second.name == name) {
+      return absl::OkStatus();
+    }
+    return TypeInferenceErrorStatus(
+        origin->span(), nullptr,
+        absl::Substitute("`$0` is already named `$1`, so it can't be named "
+                         "`$2`.",
+                         expr->ToString(), it->second.name, name),
+        file_table);
+  }
+
+  // Reject `forward`-then-`set_name` on a child endpoint; only the proc that
+  // creates a channel can name it.
+  if (auto it = endpoint_to_forward_.find(key);
+      it != endpoint_to_forward_.end() &&
+      GetChannelOrArrayId(it->second->GetCallerEnd()) != id) {
+    return TypeInferenceErrorStatus(
+        origin->span(), nullptr,
+        absl::Substitute("`$0` is forwarded by `$1`, so `$2` can't name it; "
+                         "only the proc that creates a channel can name it.",
+                         expr->ToString(), it->second->origin->ToString(),
+                         caller->identifier()),
+        file_table);
+  }
+
+  IoObjectName io_object_name{
+      .name = std::move(name), .expr = expr, .origin = origin};
+  if (auto it = endpoint_to_decl_.find(key); it != endpoint_to_decl_.end()) {
+    ImplicitChannelDecl& decl = *it->second;
+    if (decl.name.has_value() && decl.name->name != io_object_name.name) {
+      return TypeInferenceErrorStatus(
+          origin->span(), nullptr,
+          absl::Substitute("The channel of `$0` is already named `$1` by `$2`.",
+                           expr->ToString(), decl.name->name,
+                           decl.name->expr->ToString()),
+          file_table);
+    }
+    if (!decl.name.has_value()) {
+      decl.name = io_object_name;
+    }
+  }
+  endpoint_to_name_.emplace(key, std::move(io_object_name));
+  return absl::OkStatus();
+}
+
+absl::optional_ref<const IoObjectName> ChannelManager::GetName(
+    const ProcDef* caller, const InterpValue& endpoint) const {
+  if (!endpoint.IsChannelReference()) {
+    return std::nullopt;
+  }
+  int64_t channel_id = GetChannelOrArrayId(endpoint);
+  const auto it = endpoint_to_name_.find(std::make_pair(caller, channel_id));
+  if (it == endpoint_to_name_.end()) {
+    return std::nullopt;
+  }
+  return it->second;
 }
 
 std::optional<const ImplicitChannelDecl*>
@@ -167,6 +279,24 @@ ChannelManager::GetImplicitChannelDecl(const ProcDef* caller,
     return std::nullopt;
   }
   return it->second.get();
+}
+
+std::vector<const ImplicitChannelDecl*>
+ChannelManager::GetNamedImplicitChannelDecls(const ProcDef* caller) const {
+  absl::flat_hash_set<const ImplicitChannelDecl*> seen;
+  std::vector<const ImplicitChannelDecl*> result;
+  for (const auto& [key, decl] : endpoint_to_decl_) {
+    if (key.first == caller && decl->name.has_value() &&
+        seen.insert(decl.get()).second) {
+      result.push_back(decl.get());
+    }
+  }
+  std::sort(result.begin(), result.end(),
+            [](const ImplicitChannelDecl* a, const ImplicitChannelDecl* b) {
+              return a->name->origin->span().start() <
+                     b->name->origin->span().start();
+            });
+  return result;
 }
 
 std::optional<const ForwardedChannel*> ChannelManager::GetForwardedChannel(
