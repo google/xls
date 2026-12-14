@@ -191,7 +191,8 @@ int64_t PartialInformation::KnownLeadingSignBits() const {
   if (IsUnconstrained()) {
     return 1;
   }
-  if (ternary_ && ternary_->back() != TernaryValue::kUnknown) {
+  if (ternary_ && !ternary_->empty() &&
+      ternary_->back() != TernaryValue::kUnknown) {
     // Count from ternary.
     return std::find_if_not(
                ternary_->rbegin(), ternary_->rend(),
@@ -534,6 +535,9 @@ std::optional<TernaryVector> ShiftTernary(TernaryVector original,
                                           ShiftDirection direction,
                                           TernaryValue fill_value) {
   const int64_t width = original.size();
+  if (width == 0) {
+    return original;
+  }
 
   bool can_overshift = false;
   if (Bits::MinBitCountUnsigned(width) <= shift_range.BitCount()) {
@@ -585,6 +589,13 @@ std::optional<TernaryVector> ShiftTernary(TernaryVector original,
 }  // namespace
 
 PartialInformation& PartialInformation::Shll(const PartialInformation& other) {
+  if (IsImpossible()) {
+    return *this;
+  }
+  if (other.IsImpossible()) {
+    this->MarkImpossible();
+    return *this;
+  }
   IntervalSet shift_range = other.RangeOrMaximal();
 
   if (range_.has_value()) {
@@ -606,6 +617,13 @@ PartialInformation& PartialInformation::Shll(const PartialInformation& other) {
 }
 
 PartialInformation& PartialInformation::Shrl(const PartialInformation& other) {
+  if (IsImpossible()) {
+    return *this;
+  }
+  if (other.IsImpossible()) {
+    this->MarkImpossible();
+    return *this;
+  }
   IntervalSet shift_range = other.RangeOrMaximal();
 
   if (range_.has_value()) {
@@ -627,13 +645,20 @@ PartialInformation& PartialInformation::Shrl(const PartialInformation& other) {
 }
 
 PartialInformation& PartialInformation::Shra(const PartialInformation& other) {
+  if (IsImpossible()) {
+    return *this;
+  }
+  if (other.IsImpossible()) {
+    this->MarkImpossible();
+    return *this;
+  }
   IntervalSet shift_range = other.RangeOrMaximal();
 
   if (range_.has_value()) {
     range_ = interval_ops::Shra(*range_, shift_range);
   }
 
-  if (ternary_.has_value()) {
+  if (ternary_.has_value() && !ternary_->empty()) {
     // The leading bits will be filled with the sign bit, if it happens to be
     // known.
     ternary_ = ShiftTernary(*ternary_, shift_range, ShiftDirection::kRight,

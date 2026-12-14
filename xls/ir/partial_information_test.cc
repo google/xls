@@ -364,5 +364,72 @@ void PopCountCompatibleWithValue(const PartiallyDescribedBits& p) {
 FUZZ_TEST(PartialInformationFuzzTest, PopCountCompatibleWithValue)
     .WithDomains(ArbitraryPartiallyDescribedBits(8));
 
+TEST(PartialInformationTest, ZeroBitShraDoesNotCrash) {
+  PartialInformation zero_bit_val(TernaryVector{});
+  PartialInformation shift_amt(
+      IntervalSet::Of({Interval::Closed(UBits(0, 4), UBits(3, 4))}));
+  PartialInformation shll_zero = zero_bit_val;
+  shll_zero.Shll(shift_amt);
+  EXPECT_EQ(shll_zero.BitCount(), 0);
+  EXPECT_FALSE(shll_zero.IsImpossible());
+  PartialInformation shrl_zero = zero_bit_val;
+  shrl_zero.Shrl(shift_amt);
+  EXPECT_EQ(shrl_zero.BitCount(), 0);
+  EXPECT_FALSE(shrl_zero.IsImpossible());
+  PartialInformation shra_zero = zero_bit_val;
+  shra_zero.Shra(shift_amt);
+  EXPECT_EQ(shra_zero.BitCount(), 0);
+  EXPECT_FALSE(shra_zero.IsImpossible());
+}
+
+void ExpectAllShiftsByImpossibleAreImpossible(const PartialInformation& val) {
+  PartialInformation impossible_shift = PartialInformation::Impossible(4);
+
+  PartialInformation r_shll = val;
+  r_shll.Shll(impossible_shift);
+  EXPECT_TRUE(r_shll.IsImpossible());
+
+  PartialInformation r_shrl = val;
+  r_shrl.Shrl(impossible_shift);
+  EXPECT_TRUE(r_shrl.IsImpossible());
+
+  PartialInformation r_shra = val;
+  r_shra.Shra(impossible_shift);
+  EXPECT_TRUE(r_shra.IsImpossible());
+}
+
+TEST(PartialInformationTest, UnconstrainedShiftByImpossibleIsImpossible) {
+  ExpectAllShiftsByImpossibleAreImpossible(
+      PartialInformation::Unconstrained(8));
+}
+
+TEST(PartialInformationTest, TernaryShiftByImpossibleIsImpossible) {
+  ExpectAllShiftsByImpossibleAreImpossible(
+      PartialInformation(*StringToTernaryVector("0b10XX0110")));
+}
+
+TEST(PartialInformationTest, PreciseShiftByImpossibleIsImpossible) {
+  ExpectAllShiftsByImpossibleAreImpossible(
+      PartialInformation::Precise(UBits(42, 8)));
+}
+
+TEST(PartialInformationTest, ImpossibleShiftedIsImpossible) {
+  PartialInformation shift_amt(
+      IntervalSet::Of({Interval::Closed(UBits(0, 4), UBits(3, 4))}));
+  PartialInformation impossible_val = PartialInformation::Impossible(8);
+
+  PartialInformation r_shll = impossible_val;
+  r_shll.Shll(shift_amt);
+  EXPECT_TRUE(r_shll.IsImpossible());
+
+  PartialInformation r_shrl = impossible_val;
+  r_shrl.Shrl(shift_amt);
+  EXPECT_TRUE(r_shrl.IsImpossible());
+
+  PartialInformation r_shra = impossible_val;
+  r_shra.Shra(shift_amt);
+  EXPECT_TRUE(r_shra.IsImpossible());
+}
+
 }  // namespace
 }  // namespace xls
