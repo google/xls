@@ -491,6 +491,24 @@ TEST_P(RamRewritePassTest, ModuleSignatureUpdated) {
     absl::flat_hash_set<std::string> channel_names;
     if (std::holds_alternative<Ram1RWConfiguration>(config)) {
       auto ram1rw_config = std::get<Ram1RWConfiguration>(config);
+      XLS_ASSERT_OK_AND_ASSIGN(
+          Channel * req_channel,
+          package->GetChannel(
+              ram1rw_config.rw_port_configuration().request_channel_name));
+      // req is (addr, wr_data, wr_mask, rd_mask, we, re), so wr_mask_idx=2 and
+      // rd_mask_idx=3.
+      // If a mask is an empty tuple, expect to see it 0 times (i.e. be absent)
+      // in the signature, otherwise expect it present once.
+      int write_mask_times =
+          req_channel->type()->AsTupleOrDie()->element_type(2)->IsEqualTo(
+              package->GetTupleType({}))
+              ? 0
+              : 1;
+      int read_mask_times =
+          req_channel->type()->AsTupleOrDie()->element_type(3)->IsEqualTo(
+              package->GetTupleType({}))
+              ? 0
+              : 1;
       bool found = false;
       for (auto& ram : signature.rams()) {
         if (ram.ram_oneof_case() != RamProto::RamOneofCase::kRam1Rw) {
@@ -501,6 +519,20 @@ TEST_P(RamRewritePassTest, ModuleSignatureUpdated) {
             ram.ram_1rw().rw_port().response().name() ==
                 ram1rw_config.rw_port_configuration().response_channel_name) {
           found = true;
+          EXPECT_EQ(ram.ram_1rw().rw_port().request().has_write_mask(),
+                    write_mask_times == 1);
+          EXPECT_EQ(ram.ram_1rw().rw_port().request().has_read_mask(),
+                    read_mask_times == 1);
+          if (write_mask_times == 1) {
+            EXPECT_THAT(signature.proto().data_ports(),
+                        Contains(EqualsProto(
+                            ram.ram_1rw().rw_port().request().write_mask())));
+          }
+          if (read_mask_times == 1) {
+            EXPECT_THAT(signature.proto().data_ports(),
+                        Contains(EqualsProto(
+                            ram.ram_1rw().rw_port().request().read_mask())));
+          }
         }
         // Check the port information matches.
         EXPECT_THAT(
@@ -521,24 +553,6 @@ TEST_P(RamRewritePassTest, ModuleSignatureUpdated) {
           ram1rw_config.rw_port_configuration().response_channel_name);
       channel_names.insert(
           ram1rw_config.rw_port_configuration().write_completion_channel_name);
-      XLS_ASSERT_OK_AND_ASSIGN(
-          Channel * req_channel,
-          package->GetChannel(
-              ram1rw_config.rw_port_configuration().request_channel_name));
-      // req is (addr, wr_data, wr_mask, rd_mask, we, re), so wr_mask_idx=2 and
-      // rd_mask_idx=3.
-      // If a mask is an empty tuple, expect to see it 0 times (i.e. be absent)
-      // in the signature, otherwise expect it present once.
-      int write_mask_times =
-          req_channel->type()->AsTupleOrDie()->element_type(2)->IsEqualTo(
-              package->GetTupleType({}))
-              ? 0
-              : 1;
-      int read_mask_times =
-          req_channel->type()->AsTupleOrDie()->element_type(3)->IsEqualTo(
-              package->GetTupleType({}))
-              ? 0
-              : 1;
       EXPECT_THAT(signature.data_outputs(),
                   AllOf(Contains(PortProtoByName(
                             absl::StrCat(ram1rw_config.ram_name(), "_addr"))),
