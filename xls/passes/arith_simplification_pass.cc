@@ -1492,6 +1492,73 @@ std::optional<LeadingZerosTrailingOnes> LsbConstantMask(const Bits& bits) {
   };
 }
 
+// Handles zero-width (`bits[0]`) nodes and operands up front so subsequent
+// pattern rules in `MatchArithPatterns` can assume non-zero widths on results,
+// comparison operands, multiply operands, shift amounts, and decode inputs.
+// Returns `std::nullopt` if `n` has no zero-width case to intercept, or
+// `true`/`false` if `MatchArithPatterns` should return immediately.
+absl::StatusOr<std::optional<bool>> SimplifyZeroWidthOps(Node* n) {
+  // Any zero-width bits node has only one possible value (0). Fold arithmetic,
+  // shift, and decode ops directly to a zero literal, and bail out on all other
+  // zero-width nodes so downstream patterns never see a 0-bit result.
+  if (n->GetType()->IsBits() && n->BitCountOrDie() == 0) {
+    if (n->OpIn({Op::kAdd, Op::kSub, Op::kNeg, Op::kUMul, Op::kSMul, Op::kUDiv,
+                 Op::kSDiv, Op::kUMod, Op::kSMod, Op::kShll, Op::kShrl,
+                 Op::kShra, Op::kDecode})) {
+      VLOG(2) << "FOUND: zero-width " << OpToString(n->op());
+      XLS_RETURN_IF_ERROR(
+          n->ReplaceUsesWithNew<Literal>(ZeroOfType(n->GetType())).status());
+      return true;
+    }
+    return false;
+  }
+
+  // If either x or y is zero width:
+  //   [US]Mul(x, y) => 0
+  //   [US]Mulp(x, y) => 0
+  // This can arise due to narrowing of multiplies.
+  if (n->OpIn({Op::kUMul, Op::kSMul, Op::kUMulp, Op::kSMulp}) &&
+      absl::c_any_of(n->operands(),
+                     [](Node* op) { return op->BitCountOrDie() == 0; })) {
+    VLOG(2) << "FOUND: replace " << OpToString(n->op())
+            << "(bits[0], ...) with 0";
+    XLS_RETURN_IF_ERROR(
+        n->ReplaceUsesWithNew<Literal>(ZeroOfType(n->GetType())).status());
+    return true;
+  }
+
+  // Comparisons on zero-width operands are compile-time constants: the only
+  // `bits[0]` value is 0, so equality / non-strict inequalities are true and
+  // inequality / strict inequalities are false.
+  if (IsBitsCompare(n) && n->operand(0)->BitCountOrDie() == 0) {
+    VLOG(2) << "FOUND: zero-width compare " << OpToString(n->op());
+    bool result = n->OpIn({Op::kEq, Op::kULe, Op::kUGe, Op::kSLe, Op::kSGe});
+    XLS_RETURN_IF_ERROR(
+        n->ReplaceUsesWithNew<Literal>(Value(UBits(result ? 1 : 0, 1)))
+            .status());
+    return true;
+  }
+
+  // Shifting by a zero-width amount shifts by 0 (identity).
+  if (n->OpIn({Op::kShll, Op::kShrl, Op::kShra}) &&
+      n->operand(1)->BitCountOrDie() == 0) {
+    VLOG(2) << "FOUND: shift by zero-width amount";
+    XLS_RETURN_IF_ERROR(n->ReplaceUsesWith(n->operand(0)));
+    return true;
+  }
+
+  // Decoding a zero-width input (always 0) into width > 0 yields 1.
+  if (n->op() == Op::kDecode && n->operand(0)->BitCountOrDie() == 0) {
+    VLOG(2) << "FOUND: decode of zero-width input";
+    XLS_RETURN_IF_ERROR(
+        n->ReplaceUsesWithNew<Literal>(Value(UBits(1, n->BitCountOrDie())))
+            .status());
+    return true;
+  }
+
+  return std::nullopt;
+}
+
 // MatchArithPatterns matches simple tree patterns to find opportunities
 // for simplification, such as adding a zero, multiplying by 1, etc.
 //
@@ -1499,6 +1566,12 @@ std::optional<LeadingZerosTrailingOnes> LsbConstantMask(const Bits& bits) {
 // different expression).
 absl::StatusOr<bool> MatchArithPatterns(int64_t opt_level, Node* n,
                                         const QueryEngine& query_engine) {
+  XLS_ASSIGN_OR_RETURN(std::optional<bool> zero_width_result,
+                       SimplifyZeroWidthOps(n));
+  if (zero_width_result.has_value()) {
+    return *zero_width_result;
+  }
+
   // Pattern: Add(Not(x), 1) => Neg(x)
   //
   // In two's complement arithmetic: ~x + 1 == -x (mod 2^N).
@@ -2213,23 +2286,6 @@ absl::StatusOr<bool> MatchArithPatterns(int64_t opt_level, Node* n,
         user->ReplaceOperand(n, narrowed_mul);
       }
       return true;
-    }
-  }
-
-  // If either x or y is zero width:
-  //   [US]Mul(x, y) => 0
-  //   [US]Mulp(x, y) => 0
-  // This can arise due to narrowing of multiplies.
-  if (n->op() == Op::kUMul || n->op() == Op::kSMul || n->op() == Op::kUMulp ||
-      n->op() == Op::kSMulp) {
-    for (Node* operand : n->operands()) {
-      if (operand->BitCountOrDie() == 0) {
-        VLOG(2) << "FOUND: replace " << OpToString(n->op())
-                << "(bits[0], ...) with 0";
-        XLS_RETURN_IF_ERROR(
-            n->ReplaceUsesWithNew<Literal>(ZeroOfType(n->GetType())).status());
-        return true;
-      }
     }
   }
 

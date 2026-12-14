@@ -3306,6 +3306,93 @@ TEST_F(ArithSimplificationPassTest, Int64MinDividendSDiv) {
   EXPECT_THAT(f->return_value(), m::SDiv());
 }
 
+TEST_F(ArithSimplificationPassTest, ShiftByEmptyConcatDoesNotCrash) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(8));
+  fb.Shll(x, fb.Concat({}));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  // Note: ScopedVerifyEquivalence (Z3) is skipped because
+  // `IrTranslator::HandleShift` does not support shifting a non-zero-width
+  // value by a `bits[0]` amount.
+  EXPECT_THAT(Run(p.get()), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(), m::Param("x"));
+}
+
+TEST_F(ArithSimplificationPassTest, DecodeEmptyConcatDoesNotCrash) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue empty = fb.Concat({});
+  BValue d1 = fb.Decode(empty, /*width=*/1);
+  // width=0 previously bypassed the 1-wide/2-wide decode rules and hit the
+  // decode({0, b}) concat check directly.
+  BValue d0 = fb.Decode(empty, /*width=*/0);
+  fb.Tuple({d1, d0});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  ScopedVerifyEquivalence sve(f);
+  EXPECT_THAT(Run(p.get()), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(),
+              m::Tuple(m::Literal(UBits(1, 1)), m::Literal(UBits(0, 0))));
+}
+
+TEST_F(ArithSimplificationPassTest, ZeroBitShraByNonZeroLiteralDoesNotCrash) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(0));
+  fb.Shra(x, fb.Literal(UBits(1, 1)));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  ScopedVerifyEquivalence sve(f);
+  EXPECT_THAT(Run(p.get()), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(), m::Literal(UBits(0, 0)));
+}
+
+TEST_F(ArithSimplificationPassTest, ZeroBitSignedCompareZeroDoesNotCrash) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(0));
+  BValue z = fb.Literal(UBits(0, 0));
+  BValue lt = fb.SLt(x, z);
+  BValue ge = fb.SGe(x, z);
+  fb.Tuple({lt, ge});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  ScopedVerifyEquivalence sve(f);
+  EXPECT_THAT(Run(p.get()), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(),
+              m::Tuple(m::Literal(UBits(0, 1)), m::Literal(UBits(1, 1))));
+}
+
+TEST_F(ArithSimplificationPassTest, ZeroBitSignedCompareOfNegDoesNotCrash) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(0));
+  BValue y = fb.Param("y", p->GetBitsType(0));
+  BValue nx = fb.Negate(x);
+  BValue ny = fb.Negate(y);
+  BValue c1 = fb.SLt(nx, ny);
+  BValue c2 = fb.SLt(fb.Negate(fb.Param("w", p->GetBitsType(0))),
+                     fb.Literal(UBits(0, 0)));
+  fb.Tuple({c1, c2});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  ScopedVerifyEquivalence sve(f);
+  EXPECT_THAT(Run(p.get()), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(),
+              m::Tuple(m::Literal(UBits(0, 1)), m::Literal(UBits(0, 1))));
+}
+
+TEST_F(ArithSimplificationPassTest, ZeroBitUDivByShiftedDoesNotCrash) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(0));
+  BValue y = fb.Param("y", p->GetBitsType(0));
+  BValue k = fb.Param("k", p->GetBitsType(0));
+  fb.UDiv(x, fb.Shll(y, k));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  ScopedVerifyEquivalence sve(f);
+  EXPECT_THAT(Run(p.get()), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(), m::Literal(UBits(0, 0)));
+}
+
 void IrFuzzArithSimplification(FuzzPackageWithArgs fuzz_package_with_args) {
   ArithSimplificationPass pass;
   OptimizationPassChangesOutputs(std::move(fuzz_package_with_args), pass);
