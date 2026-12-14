@@ -1537,4 +1537,56 @@ fn f(s0: bits[0]) -> bits[8] {
               StatusIs(absl::StatusCode::kInvalidArgument));
 }
 
+TEST(IrParserTest, ProcNextValuesAreSortedByParsedId) {
+  // The parser adds each node before setting its id to the one in the text, so
+  // next_value.20 is added before next_value.10 but must sort after it.
+  std::string program = R"(
+package test
+
+proc foo(st: bits[32], init={0}) {
+  st_read: bits[32] = state_read(state_element=st, id=1)
+  lit: bits[1] = literal(value=1, id=2)
+  not_lit: bits[1] = not(lit, id=3)
+  next_value.20: () = next_value(state_element=st, value=st_read, predicate=lit, id=20)
+  next_value.10: () = next_value(state_element=st, value=st_read, predicate=not_lit, id=10)
+}
+)";
+  XLS_ASSERT_OK_AND_ASSIGN(auto package, Parser::ParsePackage(program));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, package->GetProc("foo"));
+  XLS_ASSERT_OK_AND_ASSIGN(StateElement * st,
+                           proc->GetStateElementByName("st"));
+  XLS_ASSERT_OK_AND_ASSIGN(Node * next_10, proc->GetNode("next_value.10"));
+  XLS_ASSERT_OK_AND_ASSIGN(Node * next_20, proc->GetNode("next_value.20"));
+  ASSERT_THAT(proc->next_values(st), ElementsAre(next_10, next_20));
+
+  // RemoveNode finds the node in the set by its id.
+  XLS_ASSERT_OK(proc->RemoveNode(next_10));
+  EXPECT_THAT(proc->next_values(st), ElementsAre(next_20));
+}
+
+TEST(IrParserTest, StagesAreSortedByAssignedId) {
+  // `unused` has no id in the text, so the parser assigns it one after adding
+  // it to its stage.
+  std::string program = R"(
+package test
+
+scheduled_fn f(x: bits[32] id=1) -> bits[32] {
+  stage {
+    unused: bits[32] = not(x)
+    ret neg.2: bits[32] = neg(x, id=2)
+  }
+}
+)";
+  XLS_ASSERT_OK_AND_ASSIGN(auto package, Parser::ParsePackage(program));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, package->GetFunction("f"));
+  XLS_ASSERT_OK_AND_ASSIGN(Node * unused, f->GetNode("unused"));
+  Node* neg = f->return_value();
+  ASSERT_GT(unused->id(), neg->id());
+  ASSERT_THAT(f->stages()[0].logic(), ElementsAre(neg, unused));
+
+  // RemoveNode finds the node in its stage by its id.
+  XLS_ASSERT_OK(f->RemoveNode(unused));
+  EXPECT_THAT(f->stages()[0].logic(), ElementsAre(neg));
+}
+
 }  // namespace xls

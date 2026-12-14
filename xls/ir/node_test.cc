@@ -32,7 +32,10 @@
 #include "xls/ir/ir_test_base.h"
 #include "xls/ir/nodes.h"
 #include "xls/ir/op.h"
+#include "xls/ir/proc.h"
+#include "xls/ir/scheduled_builder.h"
 #include "xls/ir/source_location.h"
+#include "xls/ir/state_element.h"
 #include "xls/ir/value.h"
 #include "xls/ir/verifier.h"
 #include "xls/ir/verify_node.h"
@@ -44,6 +47,7 @@ namespace {
 
 using ::absl_testing::IsOkAndHolds;
 using ::absl_testing::StatusIs;
+using ::testing::ElementsAre;
 using ::testing::HasSubstr;
 using ::testing::UnorderedElementsAre;
 
@@ -711,6 +715,75 @@ TEST_F(NodeTest, CloneArrayUpdatePreservesAssumedInBounds) {
 
   EXPECT_TRUE(cloned_assumed->As<ArrayUpdate>()->assumed_in_bounds());
   EXPECT_FALSE(cloned_checked->As<ArrayUpdate>()->assumed_in_bounds());
+}
+
+TEST_F(NodeTest, SetIdMaintainsNextValuesByStateElementOrder) {
+  auto p = CreatePackage();
+  ProcBuilder pb(TestName(), p.get());
+  BValue st = pb.ReadStateElement("st", Value(UBits(0, 8)));
+  BValue pred0 = pb.Literal(UBits(1, 1));
+  BValue pred1 = pb.Literal(UBits(0, 1));
+  BValue next_a = pb.Next(st, st, pred0);
+  BValue next_b = pb.Next(st, st, pred1);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+
+  StateElement* state = proc->GetStateElement(0);
+  Next* na = next_a.node()->As<Next>();
+  Next* nb = next_b.node()->As<Next>();
+  na->SetId(20);
+  nb->SetId(10);
+
+  EXPECT_THAT(proc->next_values(state), ElementsAre(nb, na));
+  XLS_ASSERT_OK(proc->RemoveNode(nb));
+  EXPECT_THAT(proc->next_values(state), ElementsAre(na));
+}
+
+TEST_F(NodeTest, SetIdMaintainsStageOrder) {
+  auto p = CreatePackage();
+  ScheduledProcBuilder spb(TestName(), p.get());
+  spb.SetCurrentStage(0);
+  BValue st_a = spb.ReadStateElement("st_a", Value(UBits(0, 8)));
+  BValue st_b = spb.ReadStateElement("st_b", Value(UBits(0, 8)));
+  BValue dead_a = spb.Literal(UBits(1, 8));
+  BValue dead_b = spb.Literal(UBits(2, 8));
+  BValue pred0 = spb.Literal(UBits(1, 1));
+  BValue pred1 = spb.Literal(UBits(0, 1));
+  BValue keep = spb.Negate(st_b);
+  BValue next_a = spb.Next(st_b, keep, pred0);
+  BValue next_b = spb.Next(st_b, keep, pred1);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, spb.Build());
+
+  // Reorder active_inputs (StateRead), logic, and active_outputs (Next).
+  st_a.node()->SetId(120);
+  st_b.node()->SetId(110);
+  dead_a.node()->SetId(30);
+  dead_b.node()->SetId(20);
+  pred0.node()->SetId(15);
+  pred1.node()->SetId(12);
+  keep.node()->SetId(10);
+  next_a.node()->SetId(220);
+  next_b.node()->SetId(210);
+
+  StateElement* state_b = proc->GetStateElement(1);
+  EXPECT_THAT(proc->stages()[0].active_inputs(),
+              ElementsAre(st_b.node(), st_a.node()));
+  EXPECT_THAT(proc->stages()[0].logic(),
+              ElementsAre(keep.node(), pred1.node(), pred0.node(),
+                          dead_b.node(), dead_a.node()));
+  EXPECT_THAT(proc->stages()[0].active_outputs(),
+              ElementsAre(next_b.node(), next_a.node()));
+  EXPECT_THAT(proc->next_values(state_b),
+              ElementsAre(next_b.node(), next_a.node()));
+
+  XLS_ASSERT_OK(proc->RemoveNode(st_a.node()));
+  EXPECT_THAT(proc->stages()[0].active_inputs(), ElementsAre(st_b.node()));
+  XLS_ASSERT_OK(proc->RemoveNode(dead_b.node()));
+  XLS_ASSERT_OK(proc->RemoveNode(dead_a.node()));
+  EXPECT_THAT(proc->stages()[0].logic(),
+              ElementsAre(keep.node(), pred1.node(), pred0.node()));
+  XLS_ASSERT_OK(proc->RemoveNode(next_b.node()));
+  EXPECT_THAT(proc->stages()[0].active_outputs(), ElementsAre(next_a.node()));
+  EXPECT_THAT(proc->next_values(state_b), ElementsAre(next_a.node()));
 }
 
 }  // namespace
