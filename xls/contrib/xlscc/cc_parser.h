@@ -15,6 +15,7 @@
 #ifndef XLS_CONTRIB_XLSCC_PARSE_CPP_H_
 #define XLS_CONTRIB_XLSCC_PARSE_CPP_H_
 
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <string>
@@ -148,6 +149,14 @@ class CCParser {
 
   // For source location
   absl::flat_hash_map<std::string, int> file_numbers_;
+  // Maps raw `PresumedLoc::getFilename()` contents (queried by `string_view`,
+  // never pointer identity) to IDs in `file_numbers_`, preserving `#line`
+  // directives.
+  absl::flat_hash_map<std::string, int> raw_filename_to_fileno_;
+  // Lazily populated once on the first `GetLoc` miss (assumes cwd does not
+  // change while `CCParser` is live); falls back to `"__UNKNOWN_CWD__/"` on
+  // failure so errors are not retried.
+  std::filesystem::path cached_cwd_;
   int next_file_number_ = 1;
 };
 
