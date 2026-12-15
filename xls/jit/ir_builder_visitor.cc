@@ -2630,7 +2630,8 @@ absl::StatusOr<llvm::Value*> HandleMulp(PartialProductOp* mul,
                                   b.CreateIntCast(rhs, llvm_result_element_type,
                                                   /*isSigned=*/is_signed)),
                       llvm_result_element_type, /*isSigned=*/false);
-  llvm::Value* product_minus_offset = b.CreateSub(product, offset);
+  llvm::Value* product_minus_offset = type_converter->ClearPaddingBits(
+      b.CreateSub(product, offset), result_element_type, b);
 
   llvm::Value* output_buffer = node_context->GetOutputPtr(0);
   llvm::Value* output_element0 =

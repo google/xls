@@ -244,6 +244,46 @@ TEST(FunctionJitTest, ReverseZeroWidthDoesNotProducePoison) {
   EXPECT_EQ(jit_result, Value::Tuple({Value(UBits(1, 1)), Value(UBits(0, 1))}));
 }
 
+TEST(FunctionJitTest, UMulpClearsPaddingBitsOnSecondElement) {
+  Package p("UMulpClearsPaddingBitsOnSecondElement");
+  FunctionBuilder fb("f", &p);
+  BValue a = fb.Param("a", p.GetBitsType(4));
+  BValue b = fb.Param("b", p.GetBitsType(4));
+  BValue mulp = fb.UMulp(a, b, /*output_bitwidth=*/4);
+  BValue elem1 = fb.TupleIndex(mulp, 1);
+  fb.ZeroExtend(elem1, /*new_bit_count=*/8);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  XLS_ASSERT_OK_AND_ASSIGN(std::unique_ptr<FunctionJit> jit,
+                           FunctionJit::Create(f));
+  std::vector<Value> args = {Value(UBits(1, 4)), Value(UBits(1, 4))};
+  XLS_ASSERT_OK_AND_ASSIGN(Value jit_result,
+                           DropInterpreterEvents(jit->Run(args)));
+  // Zero-extending a 4-bit element to 8 bits must never leak upper padding
+  // bits into [7:4].
+  EXPECT_EQ(jit_result.bits().Slice(4, 4), UBits(0, 4))
+      << "got " << jit_result.ToString();
+}
+
+TEST(FunctionJitTest, SMulpClearsPaddingBitsOnSecondElement) {
+  Package p("SMulpClearsPaddingBitsOnSecondElement");
+  FunctionBuilder fb("f", &p);
+  BValue a = fb.Param("a", p.GetBitsType(4));
+  BValue b = fb.Param("b", p.GetBitsType(4));
+  BValue mulp = fb.SMulp(a, b, /*output_bitwidth=*/4);
+  BValue elem1 = fb.TupleIndex(mulp, 1);
+  fb.ZeroExtend(elem1, /*new_bit_count=*/8);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  XLS_ASSERT_OK_AND_ASSIGN(std::unique_ptr<FunctionJit> jit,
+                           FunctionJit::Create(f));
+  std::vector<Value> args = {Value(UBits(1, 4)), Value(UBits(1, 4))};
+  XLS_ASSERT_OK_AND_ASSIGN(Value jit_result,
+                           DropInterpreterEvents(jit->Run(args)));
+  EXPECT_EQ(jit_result.bits().Slice(4, 4), UBits(0, 4))
+      << "got " << jit_result.ToString();
+}
+
 TEST(FunctionJitTest, TraceFmtNoArgsTest) {
   Package package("my_package");
   std::string ir_text = R"(
