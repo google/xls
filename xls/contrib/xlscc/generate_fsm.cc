@@ -917,6 +917,15 @@ absl::Status NewFSMGenerator::LayoutValuesToSaveForNewFSMStates(
         successors_by_state_index.at(i).push_back(
             Successor{.state_index = i + 1});
       }
+      // A transition from a slice to itself, as is taken while a shared
+      // procedure call is in progress, invokes the slice again in the next
+      // activation. The slices before it are not active then, so the values
+      // that it uses must also be saved by this state.
+      if (found_transition != layout.transition_by_slice_from_index.end() &&
+          found_transition->second.to_slice ==
+              found_transition->second.from_slice) {
+        successors_by_state_index.at(i).push_back(Successor{.state_index = i});
+      }
       continue;
     }
 
@@ -1241,7 +1250,177 @@ void NewFSMGenerator::AddToAfterConditionalActivationTransition(
         absl::StrFormat("after_%li_after_conditional_activation_transition",
                         slice_index));
   }
-};
+}
+
+absl::flat_hash_set<const IOOp*> NewFSMGenerator::FindMutexElseBeginOps(
+    const GeneratedFunction& func, const NewFSMLayout& layout,
+    const xls::SourceInfo& body_loc) {
+  absl::flat_hash_set<const IOOp*> mutex_else_begin_ops;
+  for (const IOOp& op : func.io_ops) {
+    if (op.mutex_branch_marker != MutexBranchMarker::kElseEnd) {
+      continue;
+    }
+    const IOOp* else_begin_op = op.mutex_branch_paired_op;
+    if (else_begin_op == nullptr ||
+        else_begin_op->mutex_branch_paired_op == nullptr) {
+      continue;
+    }
+    XLSCC_CHECK(
+        else_begin_op->mutex_branch_marker == MutexBranchMarker::kElseBegin,
+        body_loc);
+    if (!layout.slice_index_by_after_op.contains(&op) ||
+        !layout.slice_index_by_after_op.contains(else_begin_op) ||
+        !layout.slice_index_by_after_op.contains(
+            else_begin_op->mutex_branch_paired_op)) {
+      continue;
+    }
+    mutex_else_begin_ops.insert(else_begin_op);
+  }
+  return mutex_else_begin_ops;
+}
+
+void NewFSMGenerator::PopConditionalBarrierScopeOnEnd(
+    int64_t slice_index, const GeneratedFunctionSlice& slice,
+    const NewFSMLayout& layout,
+    const absl::flat_hash_map<int64_t, TrackedBValue>&
+        jump_conditions_by_begin_slice_index,
+    std::vector<ConditionalBarrierScope>& conditional_barrier_scope_stack,
+    xls::ProcBuilder& pb, const xls::SourceInfo& body_loc) {
+  if (slice.after_op == nullptr ||
+      slice.after_op->op != OpType::kActivationBarrier ||
+      slice.after_op->activation_barrier_type !=
+          ActivationBarrierType::kConditionalEnd) {
+    return;
+  }
+
+  // Should never pop the base context
+  XLSCC_CHECK_GT(conditional_barrier_scope_stack.size(), 1L, body_loc);
+  // Mutually exclusive branch scopes should be properly nested
+  XLSCC_CHECK(!conditional_barrier_scope_stack.back().mutex_branch, body_loc);
+  // Pop the continuation value reference stack
+  // State elements should be popped before end slice invoke, as it contains
+  // the phi selects for the end of the scope.
+  conditional_barrier_scope_stack.pop_back();
+
+  const int64_t begin_slice_index =
+      layout.slice_index_by_after_op.at(slice.after_op->barrier_begin_op);
+  XLSCC_CHECK_GT(begin_slice_index, 0, body_loc);
+
+  // Transition is from the slice before.
+  // Need to also consider transitions in inner scopes.
+  AddToAfterConditionalActivationTransition(
+      jump_conditions_by_begin_slice_index.at(begin_slice_index - 1), body_loc,
+      slice_index, conditional_barrier_scope_stack, pb);
+
+  if (debug_ir_trace_flags_ & DebugIrTraceFlags_ActivationBarriers) {
+    TrackedBValue token = pb.Literal(xls::Value::Token(), body_loc,
+                                     /*name=*/"token");
+    pb.Trace(token, pb.Literal(xls::UBits(1, 1)),
+             /*args=*/
+             {conditional_barrier_scope_stack.back()
+                  .after_conditional_activation_transition},
+             absl::StrFormat("end_scope[%li]: after_act {:b}", slice_index));
+  }
+}
+
+void NewFSMGenerator::UpdateScopeStackForMutexElseBranch(
+    int64_t slice_index, const GeneratedFunctionSlice& slice,
+    const NewFSMLayout& layout,
+    const absl::flat_hash_set<const IOOp*>& mutex_else_begin_ops,
+    absl::Span<const TrackedBValue>
+        after_conditional_activation_transition_by_slice,
+    int64_t last_unconditional_transition_from_slice,
+    std::vector<ConditionalBarrierScope>& conditional_barrier_scope_stack,
+    xls::ProcBuilder& pb, const xls::SourceInfo& body_loc) {
+  if (slice.after_op == nullptr) {
+    return;
+  }
+
+  // End of a mutually exclusive else branch.
+  if (slice.after_op->mutex_branch_marker == MutexBranchMarker::kElseEnd &&
+      mutex_else_begin_ops.contains(slice.after_op->mutex_branch_paired_op)) {
+    XLSCC_CHECK_GT(conditional_barrier_scope_stack.size(), 1L, body_loc);
+    XLSCC_CHECK(conditional_barrier_scope_stack.back().mutex_branch, body_loc);
+    // Transitions from within the else branch have already been added to
+    // the enclosing scopes by AddToAfterConditionalActivationTransition(),
+    // so the slices after the if statement are disabled by transitions from
+    // either branch.
+    conditional_barrier_scope_stack.pop_back();
+  }
+
+  // Beginning of a mutually exclusive else branch.
+  //
+  // The slices in the else branch are not disabled by activation transitions
+  // from the then branch, as the branches are mutually exclusive. This
+  // prevents IR cycles when shared functions are called in both branches
+  // (transitions taken while a shared procedure called from the then branch
+  // continues would otherwise disable the calls from the else branch) and
+  // prevents spurious dependencies when conditional transitions (such as
+  // pipelined loops or conditional activation barriers) occur in the then
+  // branch.
+  if (mutex_else_begin_ops.contains(slice.after_op)) {
+    // The slice in which the then branch begins.
+    int64_t then_begin_slice_index =
+        layout.slice_index_by_after_op.at(
+            slice.after_op->mutex_branch_paired_op) -
+        1;
+    // Skip back over the slice before the first IO op in the then branch.
+    if (then_begin_slice_index > 0 &&
+        layout.slice_by_index.at(then_begin_slice_index)->is_slice_before) {
+      --then_begin_slice_index;
+    }
+    XLSCC_CHECK_GE(then_begin_slice_index, 0, body_loc);
+    XLSCC_CHECK_LT(then_begin_slice_index, slice_index, body_loc);
+
+    // Use the value from before any transitions from the then branch were
+    // added. If there was an unconditional transition in the then branch,
+    // then the value from before is no longer relevant.
+    TrackedBValue after_transition_before_then =
+        after_conditional_activation_transition_by_slice.at(
+            then_begin_slice_index);
+    if (last_unconditional_transition_from_slice >= then_begin_slice_index) {
+      after_transition_before_then = pb.Literal(xls::UBits(0, 1), body_loc);
+    }
+    XLSCC_CHECK(after_transition_before_then.valid(), body_loc);
+
+    conditional_barrier_scope_stack.push_back(ConditionalBarrierScope{
+        .value_by_continuation_value =
+            conditional_barrier_scope_stack.back().value_by_continuation_value,
+        .after_conditional_activation_transition = after_transition_before_then,
+        .mutex_branch = true,
+    });
+  }
+}
+
+TrackedBValue NewFSMGenerator::ComputeSliceActiveForUnconditionalTransition(
+    int64_t slice_index, TrackedBValue slice_active,
+    TrackedBValue slice_is_current, TrackedBValue slice_barrier_mask,
+    const NewFSMLayout& layout,
+    absl::Span<const ConditionalBarrierScope> conditional_barrier_scope_stack,
+    xls::ProcBuilder& pb, const xls::SourceInfo& body_loc) {
+  // Unconditional transitions are taken regardless of the condition for
+  // the branch they are in, so they must still be disabled by transitions
+  // from mutually exclusive branches.
+  if (!conditional_barrier_scope_stack.back().mutex_branch ||
+      !layout.transition_by_slice_from_index.contains(slice_index) ||
+      layout.transition_by_slice_from_index.at(slice_index).conditional) {
+    return slice_active;
+  }
+  auto non_mutex_scope_it = std::find_if(
+      conditional_barrier_scope_stack.rbegin(),
+      conditional_barrier_scope_stack.rend(),
+      [](const ConditionalBarrierScope& scope) { return !scope.mutex_branch; });
+  XLSCC_CHECK(non_mutex_scope_it != conditional_barrier_scope_stack.rend(),
+              body_loc);
+  return pb.And(
+      {slice_is_current, slice_barrier_mask,
+       pb.Not(non_mutex_scope_it->after_conditional_activation_transition,
+              body_loc)},
+      body_loc,
+      /*name=*/
+      absl::StrFormat("slice_%li_active_for_unconditional_transition",
+                      slice_index));
+}
 
 absl::StatusOr<GenerateFSMInvocationReturn>
 NewFSMGenerator::GenerateNewFSMInvocation(
@@ -1448,6 +1627,17 @@ NewFSMGenerator::GenerateNewFSMInvocation(
       continue_bit_by_shared_function;
   std::vector<SharedFunctionCall> shared_function_calls;
 
+  // Else branches which are mutually exclusive with their then branches.
+  // Only those with all markers present are handled.
+  absl::flat_hash_set<const IOOp*> mutex_else_begin_ops =
+      FindMutexElseBeginOps(func, layout, body_loc);
+
+  // The value of after_conditional_activation_transition used to calculate
+  // each slice's activity.
+  std::vector<TrackedBValue> after_conditional_activation_transition_by_slice;
+  after_conditional_activation_transition_by_slice.resize(func.slices.size());
+  int64_t last_unconditional_transition_from_slice = -1;
+
   auto get_continue_bit_for_shared_function =
       [&continue_bit_by_shared_function, &pb,
        &body_loc](const GeneratedFunction* shared_call_func) -> TrackedBValue {
@@ -1471,38 +1661,15 @@ NewFSMGenerator::GenerateNewFSMInvocation(
 
     // Pop the value reference stack before preparing inputs for the end
     // barrier slice.
-    if (slice.after_op != nullptr &&
-        slice.after_op->op == OpType::kActivationBarrier &&
-        slice.after_op->activation_barrier_type ==
-            ActivationBarrierType::kConditionalEnd) {
-      // Should never pop the base context
-      XLSCC_CHECK_GT(conditional_barrier_scope_stack.size(), 1L, body_loc);
-      // Pop the continuation value reference stack
-      // State elements should be popped before end slice invoke, as it contains
-      // the phi selects for the end of the scope.
-      conditional_barrier_scope_stack.pop_back();
+    PopConditionalBarrierScopeOnEnd(
+        slice_index, slice, layout, jump_conditions_by_begin_slice_index,
+        conditional_barrier_scope_stack, pb, body_loc);
 
-      const int64_t begin_slice_index =
-          layout.slice_index_by_after_op.at(slice.after_op->barrier_begin_op);
-      XLSCC_CHECK_GT(begin_slice_index, 0, body_loc);
-
-      // Transition is from the slice before.
-      // Need to also consider transitions in inner scopes.
-      AddToAfterConditionalActivationTransition(
-          jump_conditions_by_begin_slice_index.at(begin_slice_index - 1),
-          body_loc, slice_index, conditional_barrier_scope_stack, pb);
-
-      if (debug_ir_trace_flags_ & DebugIrTraceFlags_ActivationBarriers) {
-        TrackedBValue token = pb.Literal(xls::Value::Token(), body_loc,
-                                         /*name=*/"token");
-        pb.Trace(
-            token, pb.Literal(xls::UBits(1, 1)),
-            /*args=*/
-            {conditional_barrier_scope_stack.back()
-                 .after_conditional_activation_transition},
-            absl::StrFormat("end_scope[%li]: after_act {:b}", slice_index));
-      }
-    }
+    UpdateScopeStackForMutexElseBranch(
+        slice_index, slice, layout, mutex_else_begin_ops,
+        after_conditional_activation_transition_by_slice,
+        last_unconditional_transition_from_slice,
+        conditional_barrier_scope_stack, pb, body_loc);
 
     const bool is_last_slice = (slice_index == func.slices.size() - 1);
 
@@ -1556,6 +1723,10 @@ NewFSMGenerator::GenerateNewFSMInvocation(
         GenerateBarrierSliceMask(slice_index, scopes_by_start_op, func, layout,
                                  pb, body_loc));
 
+    after_conditional_activation_transition_by_slice.at(slice_index) =
+        conditional_barrier_scope_stack.back()
+            .after_conditional_activation_transition;
+
     TrackedBValue slice_active = pb.And(
         {slice_is_current, slice_barrier_mask,
          pb.Not(conditional_barrier_scope_stack.back()
@@ -1566,6 +1737,11 @@ NewFSMGenerator::GenerateNewFSMInvocation(
                     slice_index))},
         body_loc,
         /*name=*/absl::StrFormat("slice_%li_active", slice_index));
+
+    TrackedBValue slice_active_for_unconditional_transition =
+        ComputeSliceActiveForUnconditionalTransition(
+            slice_index, slice_active, slice_is_current, slice_barrier_mask,
+            layout, conditional_barrier_scope_stack, pb, body_loc);
 
     if (debug_ir_trace_flags_ & DebugIrTraceFlags_ActivationBarriers) {
       TrackedBValue token = pb.Literal(xls::Value::Token(), body_loc,
@@ -1775,13 +1951,33 @@ NewFSMGenerator::GenerateNewFSMInvocation(
           const GeneratedFunction* shared_call_func =
               next_slice.after_op->shared_call_func;
 
-          io_condition = get_continue_bit_for_shared_function(shared_call_func);
+          // The sub-FSM is shared by all calls to the function, so only
+          // remain in this slice if this call is the one in progress. Other
+          // calls may be generated in the same activation, for example in
+          // mutually exclusive branches.
+          XLSCC_CHECK(op_out_value.valid(), body_loc);
+          TrackedBValue call_condition = pb.TupleIndex(
+              op_out_value, 1, body_loc,
+              /*name=*/
+              absl::StrFormat("%s_this_call_condition",
+                              Debug_OpName(*next_slice.after_op)));
+          io_condition =
+              pb.And(get_continue_bit_for_shared_function(shared_call_func),
+                     call_condition, body_loc,
+                     /*name=*/
+                     absl::StrFormat("%s_this_call_continue",
+                                     Debug_OpName(*next_slice.after_op)));
         }
+      }
+
+      if (!layout.transition_by_slice_from_index.at(slice_index).conditional) {
+        last_unconditional_transition_from_slice = slice_index;
       }
 
       XLS_RETURN_IF_ERROR(GenerateTransitionFromThisSlice(
           /*from_slice_index=*/slice_index, num_slice_index_bits, slice_active,
-          io_condition, next_activation_slice_index, layout, slice,
+          slice_active_for_unconditional_transition, io_condition,
+          next_activation_slice_index, layout, slice,
           state_element_by_jump_slice_index,
           state_element_by_continuation_value, extra_next_state_values,
           jump_conditions_by_begin_slice_index, conditional_barrier_scope_stack,
@@ -2077,9 +2273,10 @@ absl::Status NewFSMGenerator::GenerateSharedCalls(
 
 absl::Status NewFSMGenerator::GenerateTransitionFromThisSlice(
     const int64_t from_slice_index, const int64_t num_slice_index_bits,
-    TrackedBValue slice_active, TrackedBValue io_op_condition,
-    TrackedBValue next_activation_slice_index, const NewFSMLayout& layout,
-    const GeneratedFunctionSlice& slice,
+    TrackedBValue slice_active,
+    TrackedBValue slice_active_for_unconditional_transition,
+    TrackedBValue io_op_condition, TrackedBValue next_activation_slice_index,
+    const NewFSMLayout& layout, const GeneratedFunctionSlice& slice,
     const absl::flat_hash_map<int64_t, TrackedBValue>&
         state_element_by_jump_slice_index,
     const absl::flat_hash_map<const ContinuationValue*, TrackedBValue>&
@@ -2155,12 +2352,24 @@ absl::Status NewFSMGenerator::GenerateTransitionFromThisSlice(
     }
   } else {
     // Can't unmask from slice as it could drive an IO op..
-    if (conditional_barrier_scope_stack.size() > 1) {
+    // (Mutually exclusive branch scopes are not conditional transitions.)
+    const int64_t num_barrier_scopes =
+        absl::c_count_if(conditional_barrier_scope_stack,
+                         [](const ConditionalBarrierScope& scope) {
+                           return !scope.mutex_branch;
+                         });
+    if (num_barrier_scopes > 1) {
       return absl::UnimplementedError(
           absl::StrFormat("Unconditional transition from slice %li within "
                           "scope of conditional transition",
                           from_slice_index));
     }
+
+    // Unconditional transitions are taken even if the condition for the
+    // branch they are in is false, so they must still be disabled by
+    // transitions from mutually exclusive branches.
+    XLSCC_CHECK(slice_active_for_unconditional_transition.valid(), body_loc);
+    jump_condition = slice_active_for_unconditional_transition;
 
     TrackedBValue zero_cond = pb.Literal(xls::UBits(0, 1), body_loc);
     for (ConditionalBarrierScope& scope : conditional_barrier_scope_stack) {
@@ -2176,8 +2385,15 @@ absl::Status NewFSMGenerator::GenerateTransitionFromThisSlice(
     //
     // This makes it clear to the optimizer that dependencies don't exist
     // across the unconditional transition.
-    ResetValuesToStateElements(state_element_by_continuation_value,
-                               conditional_barrier_scope_stack);
+    //
+    // All scopes are reset, as the enclosing scopes of mutually exclusive
+    // branches will be used after the branches end.
+    for (ConditionalBarrierScope& scope : conditional_barrier_scope_stack) {
+      for (const auto& [value, state_element] :
+           state_element_by_continuation_value) {
+        scope.value_by_continuation_value[value] = state_element;
+      }
+    }
   }
 
   TrackedBValue jump_to_slice_index = pb.Literal(

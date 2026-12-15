@@ -3737,6 +3737,71 @@ absl::Status Translator::InsertActivationBarrier(
   return absl::OkStatus();
 }
 
+absl::StatusOr<const IOOp*> Translator::InsertMutexElseBeginIfNeeded(
+    int64_t then_first_op_index, const xls::SourceInfo& loc) {
+  if (!generate_new_fsm_ || context().sf == nullptr) {
+    return nullptr;
+  }
+
+  std::list<IOOp>& io_ops = context().sf->io_ops;
+  XLSCC_CHECK_GE(then_first_op_index, 0, loc);
+  XLSCC_CHECK_LE(then_first_op_index, static_cast<int64_t>(io_ops.size()), loc);
+
+  auto then_first_op_it = std::next(io_ops.begin(), then_first_op_index);
+  const bool then_has_conditional_transition =
+      std::any_of(then_first_op_it, io_ops.end(), [](const IOOp& op) {
+        return op.op == OpType::kSharedCall || op.op == OpType::kLoopEndJump ||
+               (op.op == OpType::kActivationBarrier &&
+                (op.activation_barrier_type ==
+                     ActivationBarrierType::kConditionalBegin ||
+                 op.activation_barrier_type ==
+                     ActivationBarrierType::kConditionalEnd));
+      });
+
+  // Conditional activation transitions in the then branch (shared calls,
+  // pipelined loops, or conditional activation barriers) add to
+  // after_conditional_activation_transition, which would otherwise leak into
+  // the mutually exclusive else branch and create spurious data/token
+  // dependencies (or cycles for shared function calls).
+  if (!then_has_conditional_transition) {
+    return nullptr;
+  }
+
+  // Inserting the op also creates a new slice, so that no slice contains
+  // both code from the then branch and code from the else branch. Otherwise
+  // values in the else branch, such as arguments to a shared function, would
+  // structurally depend on the outputs of shared function calls in the then
+  // branch.
+  IOOp op;
+  op.op = OpType::kNoOp;
+  op.mutex_branch_marker = MutexBranchMarker::kElseBegin;
+  op.mutex_branch_paired_op = &*then_first_op_it;
+  // Condition is not necessary, don't increase critical path by adding it.
+  op.ret_value = context().fb->Literal(xls::UBits(1, 1), loc);
+
+  XLS_ASSIGN_OR_RETURN(IOOp * op_ptr,
+                       AddOpToChannel(op, /*channel=*/nullptr, loc));
+
+  // May be nullptr if masked
+  return op_ptr;
+}
+
+absl::Status Translator::InsertMutexElseEnd(const IOOp* else_begin_op,
+                                            const xls::SourceInfo& loc) {
+  XLSCC_CHECK_NE(else_begin_op, nullptr, loc);
+  XLSCC_CHECK(
+      else_begin_op->mutex_branch_marker == MutexBranchMarker::kElseBegin, loc);
+
+  IOOp op;
+  op.op = OpType::kNoOp;
+  op.mutex_branch_marker = MutexBranchMarker::kElseEnd;
+  op.mutex_branch_paired_op = else_begin_op;
+  // Condition is not necessary, don't increase critical path by adding it.
+  op.ret_value = context().fb->Literal(xls::UBits(1, 1), loc);
+
+  return AddOpToChannel(op, /*channel=*/nullptr, loc).status();
+}
+
 absl::StatusOr<CValue> Translator::GenerateIR_Call(const clang::CallExpr* call,
                                                    const xls::SourceInfo& loc) {
   // __xlscc_... functions
@@ -5093,6 +5158,15 @@ absl::Status Translator::AddIOOpForSliceForCall(
   }
   caller_op.shared_call_param_type = callee_op.shared_call_param_type;
   caller_op.shared_call_func = callee_op.shared_call_func;
+  caller_op.mutex_branch_marker = callee_op.mutex_branch_marker;
+  if (callee_op.mutex_branch_paired_op != nullptr) {
+    // The paired op always comes before, so it has already been translated.
+    // It may be nullptr if it was masked.
+    auto found_paired_op =
+        caller_ops_by_callee_op.find(callee_op.mutex_branch_paired_op);
+    XLSCC_CHECK(found_paired_op != caller_ops_by_callee_op.end(), loc);
+    caller_op.mutex_branch_paired_op = found_paired_op->second;
+  }
 
   XLSCC_CHECK(last_slice_ret.valid(), loc);
 
@@ -6796,11 +6870,20 @@ absl::Status Translator::GenerateIR_Stmt(const clang::Stmt* stmt,
             ErrorMessage(loc, "Unimplemented C++17 if initializers"));
       }
       auto orig_vars = context().variables;
+      const int64_t then_first_op_index =
+          (context().sf != nullptr) ? context().sf->io_ops.size() : 0;
       if (ifst->getThen() != nullptr) {
         PushContextGuard context_guard(*this, cond.rvalue(), loc);
         XLS_RETURN_IF_ERROR(GenerateIR_Compound(ifst->getThen(), ctx));
       }
+      const IOOp* mutex_else_begin_op = nullptr;
       if (ifst->getElse() != nullptr) {
+        // This must be done before anything is generated for the else branch,
+        // including its condition, so that the else branch doesn't share a
+        // slice with the then branch.
+        XLS_ASSIGN_OR_RETURN(
+            mutex_else_begin_op,
+            InsertMutexElseBeginIfNeeded(then_first_op_index, loc));
         PushContextGuard context_guard(*this, context().fb->Not(cond.rvalue()),
                                        loc);
         // Avoid complexifying expressions on variables set in previous
@@ -6812,6 +6895,11 @@ absl::Status Translator::GenerateIR_Stmt(const clang::Stmt* stmt,
           context().variables[name] = orig_vars.at(name);
         }
         XLS_RETURN_IF_ERROR(GenerateIR_Compound(ifst->getElse(), ctx));
+      }
+      // This must be done after the else branch's context is popped, so that
+      // variables assigned in the branch are merged before the end marker.
+      if (mutex_else_begin_op != nullptr) {
+        XLS_RETURN_IF_ERROR(InsertMutexElseEnd(mutex_else_begin_op, loc));
       }
     }
   } else if (auto forst = clang::dyn_cast<const clang::ForStmt>(stmt)) {

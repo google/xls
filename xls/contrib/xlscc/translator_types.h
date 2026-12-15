@@ -493,6 +493,15 @@ enum class ActivationBarrierType {
   kConditionalBegin = 2,
   kConditionalEnd = 3
 };
+// No-op markers delimiting the else branch of an if statement whose then
+// branch contains conditional activation transitions (shared function calls,
+// pipelined loops, or conditional activation barriers). The slices strictly
+// within the else branch are mutually exclusive with those in the then branch,
+// so the new FSM does not disable them on activation transitions from the then
+// branch. This avoids IR cycles between mutually exclusive calls to the same
+// shared function and prevents spurious cross-branch data/token dependencies
+// between mutually exclusive channel operations.
+enum class MutexBranchMarker { kNone = 0, kElseBegin = 1, kElseEnd = 2 };
 
 // __xls_channel in C/C++
 class CChannelType : public CType {
@@ -978,6 +987,12 @@ struct IOOp {
   std::shared_ptr<CType> shared_call_param_type = nullptr;
   // Lifetime is managed by Translator's shared_function_impls_
   const GeneratedFunction* shared_call_func = nullptr;
+
+  // For OpType::kNoOp ops marking mutually exclusive branches.
+  // For kElseBegin, the paired op is the first op in the then branch.
+  // For kElseEnd, the paired op is the corresponding kElseBegin op.
+  MutexBranchMarker mutex_branch_marker = MutexBranchMarker::kNone;
+  const IOOp* mutex_branch_paired_op = nullptr;
 
   // --- Not preserved across calls ---
 
