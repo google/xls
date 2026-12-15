@@ -1312,6 +1312,7 @@ xls_benchmark_ir(
     name = "literals_block_header_dec_opt_ir_benchmark",
     src = ":literals_block_header_dec_verilog.opt.ir",
     benchmark_ir_args = {
+        "delay_model": "asap7",
         "top": "__literals_block_header_dec__LiteralsHeaderDecoder_0__16_64_next",
         "pipeline_stages": "10",
     },
@@ -1349,6 +1350,7 @@ xls_benchmark_ir(
     name = "sequence_conf_dec_opt_ir_benchmark",
     src = ":sequence_conf_dec_verilog.opt.ir",
     benchmark_ir_args = {
+        "delay_model": "asap7",
         "top": "__sequence_conf_dec__SequenceConfDecoder_0__16_64_next",
         "pipeline_stages": "10",
     },

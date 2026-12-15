@@ -80,6 +80,14 @@ bzl_library(
     name = "xls_oss_config_rules_bzl",
     srcs = ["xls_oss_config_rules.bzl"],
     visibility = ["//visibility:private"],
+    # Includes transitive loads of rules_hdl's synthesis bzl_library, which
+    # omits its own deps.
+    deps = [
+        "@bazel_skylib//lib:dicts",
+        "@rules_hdl//pdk:build_defs.bzl",
+        "@rules_hdl//synthesis:bzl",
+        "@rules_hdl//verilog:providers_bzl",
+    ],
 )
 
 bzl_library(
@@ -238,7 +246,6 @@ bzl_library(
         "@bazel_skylib//rules:build_test",
         "@bazel_skylib//rules:diff_test",
         "@rules_cc//cc:core_rules",
-        "@rules_hdl//synthesis:bzl",
         "@rules_hdl//verilog:providers_bzl",
     ],
 )

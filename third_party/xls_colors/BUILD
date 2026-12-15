@@ -80,4 +80,7 @@ xls_dslx_opt_ir(
 xls_benchmark_ir(
     name = "hsv2rgb_benchmark_ir",
     src = ":hsv2rgb.ir",
+    benchmark_ir_args = {
+        "delay_model": "asap7",
+    },
 )

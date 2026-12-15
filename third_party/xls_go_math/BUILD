@@ -261,6 +261,9 @@ xls_eval_ir_test(
 xls_benchmark_ir(
     name = "fpsqrt_32_benchmark_ir",
     src = ":fpsqrt_32.ir",
+    benchmark_ir_args = {
+        "delay_model": "asap7",
+    },
 )
 
 cc_xls_ir_wrapper(
