@@ -434,8 +434,8 @@ TEST_F(ProcTest, CloneProcScopedChannel) {
             R"IR(package CloneProcScopedChannel
 
 proc cloned<input_chan: bits[32] in, chan: bits[32] out>(tkn: token, state: bits[32], init={token, 42}) {
-  chan_interface input_chan(direction=receive, kind=streaming, strictness=proven_mutually_exclusive, flow_control=ready_valid, flop_kind=none)
-  chan_interface chan(direction=send, kind=streaming, strictness=proven_mutually_exclusive, flow_control=ready_valid, flop_kind=none)
+  chan_interface input_chan(direction=receive, kind=streaming, strictness=proven_mutually_exclusive, flow_control=ready_valid)
+  chan_interface chan(direction=send, kind=streaming, strictness=proven_mutually_exclusive, flow_control=ready_valid)
   tkn: token = state_read(state_element=tkn, id=1)
   literal.2: bits[32] = literal(value=1, id=2)
   state: bits[32] = state_read(state_element=state, id=3)
@@ -480,11 +480,11 @@ TEST_F(ProcTest, CloneNewStyle) {
   EXPECT_EQ(
       clone->DumpIr(),
       R"(proc cloned<foo: bits[32] in, bar: bits[32] out>(state: bits[32], init={42}) {
-  chan_interface foo(direction=receive, kind=streaming, strictness=proven_mutually_exclusive, flow_control=ready_valid, flop_kind=none)
-  chan_interface bar(direction=send, kind=streaming, strictness=proven_mutually_exclusive, flow_control=ready_valid, flop_kind=none)
+  chan_interface foo(direction=receive, kind=streaming, strictness=proven_mutually_exclusive, flow_control=ready_valid)
+  chan_interface bar(direction=send, kind=streaming, strictness=proven_mutually_exclusive, flow_control=ready_valid)
   chan baz(bits[32], id=0, kind=streaming, ops=send_receive, flow_control=ready_valid, strictness=proven_mutually_exclusive)
-  chan_interface baz(direction=send, kind=streaming, strictness=proven_mutually_exclusive, flow_control=ready_valid, flop_kind=none)
-  chan_interface baz(direction=receive, kind=streaming, strictness=proven_mutually_exclusive, flow_control=ready_valid, flop_kind=none)
+  chan_interface baz(direction=send, kind=streaming, strictness=proven_mutually_exclusive, flow_control=ready_valid)
+  chan_interface baz(direction=receive, kind=streaming, strictness=proven_mutually_exclusive, flow_control=ready_valid)
   tkn: token = literal(value=token, id=13)
   receive_3: (token, bits[32]) = receive(tkn, channel=foo, id=14)
   tuple_index.15: token = tuple_index(receive_3, index=0, id=15)

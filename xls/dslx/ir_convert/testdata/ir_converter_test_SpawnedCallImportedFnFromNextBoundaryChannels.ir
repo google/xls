@@ -18,7 +18,7 @@ proc __test_module__Spawned_0_next<>(__state: bits[32], init={1}) {
 }
 
 top proc __test_module__Main_0_next<_ic: bits[32] in>(__state: (), init={()}) {
-  chan_interface _ic(direction=receive, kind=streaming, strictness=proven_mutually_exclusive, flow_control=ready_valid, flop_kind=none)
+  chan_interface _ic(direction=receive, kind=streaming, strictness=proven_mutually_exclusive, flow_control=ready_valid)
   proc_instantiation __test_module__Spawned_0_next_inst(proc=__test_module__Spawned_0_next)
   tuple.13: () = tuple(id=13)
   __token: token = literal(value=token, id=9)

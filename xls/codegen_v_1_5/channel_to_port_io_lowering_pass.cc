@@ -330,7 +330,8 @@ absl::StatusOr<FlopKind> GetFlopKind(
     return absl::InternalError(
         absl::StrFormat("Unknown channel direction %d", direction));
   } else {
-    return std::get<ChannelInterface*>(channel)->flop_kind();
+    return std::get<ChannelInterface*>(channel)->flop_kind().value_or(
+        FlopKind::kNone);
   }
 }
 

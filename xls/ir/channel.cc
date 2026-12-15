@@ -435,8 +435,10 @@ std::string ChannelInterface::ToString() const {
   }
   keyword_strs.push_back(
       absl::StrCat("flow_control=", FlowControlToString(flow_control())));
-  keyword_strs.push_back(
-      absl::StrCat("flop_kind=", FlopKindToString(flop_kind())));
+  if (flop_kind_.has_value()) {
+    keyword_strs.push_back(
+        absl::StrCat("flop_kind=", FlopKindToString(flop_kind_.value())));
+  }
   return absl::StrFormat("chan_interface %s(%s)", name(),
                          absl::StrJoin(keyword_strs, ", "));
 }

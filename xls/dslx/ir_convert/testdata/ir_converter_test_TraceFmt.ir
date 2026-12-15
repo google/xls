@@ -40,7 +40,7 @@ fn __itok__test_module__assert_trace_and_add(__token: token id=18, __activated: 
 }
 
 top proc __test_module__main_0_next<_input_c: bits[32] out>(__state: bits[32], init={0}) {
-  chan_interface _input_c(direction=send, kind=streaming, strictness=proven_mutually_exclusive, flow_control=ready_valid, flop_kind=none)
+  chan_interface _input_c(direction=send, kind=streaming, strictness=proven_mutually_exclusive, flow_control=ready_valid)
   __token: token = literal(value=token, id=39)
   literal.41: bits[1] = literal(value=1, id=41)
   __state: bits[32] = state_read(state_element=__state, id=40)

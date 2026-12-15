@@ -3067,9 +3067,7 @@ absl::StatusOr<ChannelInterface*> Parser::ParseChannelInterface(
   if (flow_control.has_value()) {
     interface->SetFlowControl(flow_control.value());
   }
-  if (flop_kind.has_value()) {
-    interface->SetFlopKind(flop_kind.value());
-  }
+  interface->SetFlopKind(flop_kind);
   return interface;
 }
 

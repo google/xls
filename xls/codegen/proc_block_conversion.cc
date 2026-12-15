@@ -1346,7 +1346,9 @@ static absl::Status AddInputOutputFlops(
             << "No input flop kind";
         kind = channel->channel_config().input_flop_kind().value();
       } else {
-        kind = std::get<ChannelInterface*>(input.GetChannel())->flop_kind();
+        kind = std::get<ChannelInterface*>(input.GetChannel())
+                   ->flop_kind()
+                   .value_or(FlopKind::kNone);
       }
       XLS_RETURN_IF_ERROR(
           AddRegisterAfterStreamingInput(input, kind, block, valid_nodes));
@@ -1383,7 +1385,9 @@ static absl::Status AddInputOutputFlops(
             << "No output flop kind";
         kind = channel->channel_config().output_flop_kind().value();
       } else {
-        kind = std::get<ChannelInterface*>(output.GetChannel())->flop_kind();
+        kind = std::get<ChannelInterface*>(output.GetChannel())
+                   ->flop_kind()
+                   .value_or(FlopKind::kNone);
       }
       XLS_RETURN_IF_ERROR(
           AddRegisterBeforeStreamingOutput(output, kind, block, valid_nodes));

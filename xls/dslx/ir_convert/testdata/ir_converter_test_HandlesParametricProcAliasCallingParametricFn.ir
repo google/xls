@@ -8,7 +8,7 @@ fn __test_module__bar__16(i: bits[16] id=1) -> bits[16] {
 }
 
 top proc __test_module__FooAlias_next<_output_c: bits[16] out>(__state: bits[16], init={1}) {
-  chan_interface _output_c(direction=send, kind=streaming, strictness=proven_mutually_exclusive, flow_control=ready_valid, flop_kind=none)
+  chan_interface _output_c(direction=send, kind=streaming, strictness=proven_mutually_exclusive, flow_control=ready_valid)
   __state: bits[16] = state_read(state_element=__state, id=5)
   result: bits[16] = invoke(__state, to_apply=__test_module__bar__16, id=9)
   literal.12: bits[16] = literal(value=1, id=12)

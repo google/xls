@@ -1501,7 +1501,8 @@ absl::Status Block::AddChannelPortMetadata(
       flop_kind = FlopKind::kNone;
     }
   } else {
-    flop_kind = std::get<ChannelInterface*>(channel)->flop_kind();
+    flop_kind = std::get<ChannelInterface*>(channel)->flop_kind().value_or(
+        FlopKind::kNone);
   }
   return AddChannelPortMetadata(
       ChannelPortMetadata{.channel_name = std::string{ChannelRefName(channel)},
