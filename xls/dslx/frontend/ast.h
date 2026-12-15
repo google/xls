@@ -684,7 +684,8 @@ class MemberTypeAnnotation : public TypeAnnotation {
   MemberTypeAnnotation(Module* owner, Span span,
                        const TypeAnnotation* struct_type,
                        std::string_view member_name,
-                       bool use_wrapped_type_if_proc_state = true);
+                       bool use_wrapped_type_if_proc_state = true,
+                       bool is_colon_ref = false);
 
   absl::Status Accept(AstNodeVisitor* v) const override {
     return v->HandleMemberTypeAnnotation(this);
@@ -701,6 +702,8 @@ class MemberTypeAnnotation : public TypeAnnotation {
     return use_wrapped_type_if_proc_state_;
   }
 
+  bool is_colon_ref() const { return is_colon_ref_; }
+
   std::vector<AstNode*> GetChildren(bool want_types) const override {
     return std::vector<AstNode*>{const_cast<TypeAnnotation*>(struct_type_)};
   }
@@ -711,6 +714,7 @@ class MemberTypeAnnotation : public TypeAnnotation {
   const TypeAnnotation* struct_type_;
   const std::string member_name_;
   const bool use_wrapped_type_if_proc_state_;
+  const bool is_colon_ref_;
 };
 
 // Represents the type of an element of an array or tuple, expressed in terms of

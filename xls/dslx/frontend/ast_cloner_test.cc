@@ -3166,6 +3166,23 @@ struct Point {
   XLS_ASSERT_OK_AND_ASSIGN(AstNode * clone, CloneAst(annotation));
   auto* cloned_annotation = absl::down_cast<const MemberTypeAnnotation*>(clone);
   EXPECT_FALSE(cloned_annotation->use_wrapped_type_if_proc_state());
+  EXPECT_FALSE(cloned_annotation->is_colon_ref());
+
+  const MemberTypeAnnotation* colon_ref_annotation =
+      module->Make<MemberTypeAnnotation>(
+          Span::Fake(),
+          module->Make<TypeRefTypeAnnotation>(
+              Span::Fake(), module->Make<TypeRef>(Span::Fake(), point),
+              /*parametrics=*/std::vector<ExprOrType>()),
+          "x",
+          /*use_wrapped_type_if_proc_state=*/true,
+          /*is_colon_ref=*/true);
+  XLS_ASSERT_OK_AND_ASSIGN(AstNode * colon_ref_clone,
+                           CloneAst(colon_ref_annotation));
+  auto* cloned_colon_ref =
+      absl::down_cast<const MemberTypeAnnotation*>(colon_ref_clone);
+  EXPECT_TRUE(cloned_colon_ref->use_wrapped_type_if_proc_state());
+  EXPECT_TRUE(cloned_colon_ref->is_colon_ref());
 }
 
 // Verifies that CloneModuleRemovingMembers does not clone AST nodes that belong

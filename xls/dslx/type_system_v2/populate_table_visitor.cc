@@ -317,7 +317,9 @@ class PopulateInferenceTableVisitor : public PopulateTableVisitor,
                       struct_ref->parametrics, std::nullopt);
         return table_.SetTypeAnnotation(
             node, module_.Make<MemberTypeAnnotation>(
-                      AttrSpan(node), subject_annotation, node->attr()));
+                      AttrSpan(node), subject_annotation, node->attr(),
+                      /*use_wrapped_type_if_proc_state=*/true,
+                      /*is_colon_ref=*/true));
       }
 
       // Built-in member of a built-in type case, like `u32::ZERO`.
@@ -328,7 +330,9 @@ class PopulateInferenceTableVisitor : public PopulateTableVisitor,
                                  module_, builtin_name_def, node->span()));
         return table_.SetTypeAnnotation(
             node, module_.Make<MemberTypeAnnotation>(
-                      AttrSpan(node), builtin_type_annotation, node->attr()));
+                      AttrSpan(node), builtin_type_annotation, node->attr(),
+                      /*use_wrapped_type_if_proc_state=*/true,
+                      /*is_colon_ref=*/true));
       }
 
       // Built-in member of a built-in type being accessed via a type alias.
@@ -342,7 +346,9 @@ class PopulateInferenceTableVisitor : public PopulateTableVisitor,
             ToAstNode(node->subject()), &alias->type_annotation()));
         return table_.SetTypeAnnotation(
             node, module_.Make<MemberTypeAnnotation>(
-                      AttrSpan(node), &alias->type_annotation(), node->attr()));
+                      AttrSpan(node), &alias->type_annotation(), node->attr(),
+                      /*use_wrapped_type_if_proc_state=*/true,
+                      /*is_colon_ref=*/true));
       }
     }
 
@@ -371,7 +377,9 @@ class PopulateInferenceTableVisitor : public PopulateTableVisitor,
                       struct_ref->parametrics, std::nullopt);
         return table_.SetTypeAnnotation(
             node, module_.Make<MemberTypeAnnotation>(
-                      AttrSpan(node), subject_annotation, node->attr()));
+                      AttrSpan(node), subject_annotation, node->attr(),
+                      /*use_wrapped_type_if_proc_state=*/true,
+                      /*is_colon_ref=*/true));
       }
       XLS_ASSIGN_OR_RETURN(ModuleMember member,
                            GetPublicModuleMember(import_module->module(),
@@ -386,16 +394,20 @@ class PopulateInferenceTableVisitor : public PopulateTableVisitor,
           std::get<TypeRefTypeAnnotation*>(node->subject());
       XLS_RETURN_IF_ERROR(annotation->Accept(this));
       return table_.SetTypeAnnotation(
-          node, module_.Make<MemberTypeAnnotation>(AttrSpan(node), annotation,
-                                                   node->attr()));
+          node, module_.Make<MemberTypeAnnotation>(
+                    AttrSpan(node), annotation, node->attr(),
+                    /*use_wrapped_type_if_proc_state=*/true,
+                    /*is_colon_ref=*/true));
     }
 
     if (std::holds_alternative<SelfTypeAnnotation*>(node->subject())) {
       const auto* annotation = std::get<SelfTypeAnnotation*>(node->subject());
       XLS_RETURN_IF_ERROR(annotation->Accept(this));
       return table_.SetTypeAnnotation(
-          node, module_.Make<MemberTypeAnnotation>(AttrSpan(node), annotation,
-                                                   node->attr()));
+          node, module_.Make<MemberTypeAnnotation>(
+                    AttrSpan(node), annotation, node->attr(),
+                    /*use_wrapped_type_if_proc_state=*/true,
+                    /*is_colon_ref=*/true));
     }
 
     // `T::CONSTANT` or `T::static_fn` where `T` is a parametric. We call the
@@ -412,7 +424,9 @@ class PopulateInferenceTableVisitor : public PopulateTableVisitor,
           module_.Make<MemberTypeAnnotation>(
               AttrSpan(node),
               absl::down_cast<TypeVariableTypeAnnotation*>(cloned_annotation),
-              node->attr()));
+              node->attr(),
+              /*use_wrapped_type_if_proc_state=*/true,
+              /*is_colon_ref=*/true));
     }
 
     // Any imported_module::entity case not covered above.

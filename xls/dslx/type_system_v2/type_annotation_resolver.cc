@@ -684,8 +684,12 @@ class StatefulResolver : public TypeAnnotationResolver {
       }
       return false;
     };
+    // A `ColonRef` (`Foo::name`) accesses `impl` members (static functions,
+    // constants, type aliases), never instance fields of `Foo`.
     std::optional<StructMemberNode*> member =
-        struct_def->GetMemberByName(member_type->member_name());
+        member_type->is_colon_ref()
+            ? std::nullopt
+            : struct_def->GetMemberByName(member_type->member_name());
     if (!member.has_value() && struct_def->impl().has_value()) {
       // If the member is not in the struct itself, it may be in the impl.
       std::optional<ImplMember> impl_member =
@@ -738,6 +742,14 @@ class StatefulResolver : public TypeAnnotationResolver {
                   CreateFunctionTypeAnnotation(
                       module_, *absl::down_cast<const Function*>(*resolved)));
         }
+        return TypeInferenceErrorStatus(
+            member_type->span(), nullptr,
+            absl::Substitute(
+                "Name '$0' is not defined by the impl for struct '$1'.",
+                member_type->member_name(), struct_def->identifier()),
+            file_table_);
+      }
+      if (member_type->is_colon_ref()) {
         return TypeInferenceErrorStatus(
             member_type->span(), nullptr,
             absl::Substitute(

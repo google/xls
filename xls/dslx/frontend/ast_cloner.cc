@@ -1396,7 +1396,8 @@ class AstCloner : public AstNodeVisitor {
     old_to_new_[n] = module(n)->Make<MemberTypeAnnotation>(
         n->span(),
         absl::down_cast<const TypeAnnotation*>(old_to_new_[n->struct_type()]),
-        n->member_name(), n->use_wrapped_type_if_proc_state());
+        n->member_name(), n->use_wrapped_type_if_proc_state(),
+        n->is_colon_ref());
     return absl::OkStatus();
   }
 

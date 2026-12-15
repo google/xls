@@ -2931,5 +2931,144 @@ fn test_attr_after_chain(x: u32) -> u32 {
 )"));
 }
 
+TEST(TypecheckV2StructTest, StaticImplFunctionWithSameNameAsStructField) {
+  EXPECT_THAT(R"(
+struct Foo {
+  a: u32,
+  b: bool,
+}
+
+impl Foo {
+  pub fn a(v: u32) -> Self {
+    Foo { a: v, b: true }
+  }
+}
+
+fn top(x: u32) -> u32 {
+  let f = Foo::a(x);
+  f.a
+}
+)",
+              TypecheckSucceeds(HasNodeWithType("top", "(uN[32]) -> uN[32]")));
+}
+
+TEST(TypecheckV2StructTest, StaticImplConstWithSameNameAsStructField) {
+  EXPECT_THAT(R"(
+struct Foo {
+  a: u32,
+}
+
+impl Foo {
+  pub const a = u8:7;
+}
+
+fn top(f: Foo) -> (u8, u32) {
+  (Foo::a, f.a)
+}
+)",
+              TypecheckSucceeds(HasNodeWithType(
+                  "top", "(Foo { a: uN[32] }) -> (uN[8], uN[32])")));
+}
+
+TEST(TypecheckV2StructTest, SelfColonRefImplFunctionWithSameNameAsStructField) {
+  EXPECT_THAT(R"(
+struct Foo {
+  a: u32,
+}
+
+impl Foo {
+  pub fn a(v: u32) -> Self {
+    Foo { a: v }
+  }
+
+  pub fn make(v: u32) -> Self {
+    Self::a(v)
+  }
+}
+
+fn top(x: u32) -> u32 {
+  Foo::make(x).a
+}
+)",
+              TypecheckSucceeds(HasNodeWithType("top", "(uN[32]) -> uN[32]")));
+}
+
+TEST(TypecheckV2StructTest, ParametricStaticImplFunctionSameNameAsField) {
+  EXPECT_THAT(R"(
+struct Foo<N: u32> {
+  a: uN[N],
+}
+
+impl Foo<N> {
+  pub fn a(v: uN[N]) -> Self {
+    Foo { a: v }
+  }
+}
+
+fn top(x: u16) -> u16 {
+  let f = Foo<16>::a(x);
+  f.a
+}
+)",
+              TypecheckSucceeds(HasNodeWithType("top", "(uN[16]) -> uN[16]")));
+}
+
+TEST(TypecheckV2StructTest,
+     TypeAliasToStructStaticImplFunctionSameNameAsField) {
+  EXPECT_THAT(R"(
+#![feature(generics)]
+struct Foo {
+  a: u32,
+}
+
+impl Foo {
+  pub fn a(v: u32) -> Self {
+    Foo { a: v }
+  }
+}
+
+type Bar = Foo;
+
+fn make_with_alias<T: type>(x: u32) -> T {
+  type Alias = T;
+  Alias::a(x)
+}
+
+fn top(x: u32) -> (u32, u32) {
+  (Bar::a(x).a, make_with_alias<Foo>(x).a)
+}
+)",
+              TypecheckSucceeds(
+                  HasNodeWithType("top", "(uN[32]) -> (uN[32], uN[32])")));
+}
+
+TEST(TypecheckV2StructTest, ColonRefToStructFieldOnlyFails) {
+  EXPECT_THAT(
+      R"(
+struct Foo {
+  a: u32,
+}
+
+fn top() -> u32 {
+  Foo::a
+}
+)",
+      TypecheckFails(HasSubstr("Struct 'Foo' has no impl defining 'a'")));
+  EXPECT_THAT(
+      R"(
+struct Foo {
+  a: u32,
+}
+
+impl Foo {}
+
+fn top() -> u32 {
+  Foo::a
+}
+)",
+      TypecheckFails(HasSubstr("Name 'a' is not defined by the impl for struct "
+                               "'Foo'.")));
+}
+
 }  // namespace
 }  // namespace xls::dslx

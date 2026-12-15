@@ -1235,11 +1235,13 @@ bool TypeVariableTypeAnnotation::IsGeneric() const {
 MemberTypeAnnotation::MemberTypeAnnotation(Module* owner, Span span,
                                            const TypeAnnotation* struct_type,
                                            std::string_view member_name,
-                                           bool use_wrapped_type_if_proc_state)
+                                           bool use_wrapped_type_if_proc_state,
+                                           bool is_colon_ref)
     : TypeAnnotation(owner, span, kAnnotationKind),
       struct_type_(struct_type),
       member_name_(member_name),
-      use_wrapped_type_if_proc_state_(use_wrapped_type_if_proc_state) {}
+      use_wrapped_type_if_proc_state_(use_wrapped_type_if_proc_state),
+      is_colon_ref_(is_colon_ref) {}
 
 std::string MemberTypeAnnotation::ToString() const {
   return absl::Substitute("MemberTypeAnnotation: $0.$1",
