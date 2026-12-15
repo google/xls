@@ -1040,6 +1040,12 @@ absl::Status UnpackValue(llvm::Value* packed_buffer,
                          llvm::IRBuilder<>* builder) {
   switch (xls_type->kind()) {
     case TypeKind::kBits: {
+      if (xls_type->GetFlatBitCount() == 0) {
+        builder->CreateStore(llvm::ConstantInt::get(
+                                 type_converter.ConvertToLlvmType(xls_type), 0),
+                             unpacked_buffer);
+        return absl::OkStatus();
+      }
       // Compute the byte offset into `packed_buffer` where first bit of data
       // for this Bits value lives.
       llvm::Type* byte_array_type =
@@ -1114,6 +1120,8 @@ absl::Status UnpackValue(llvm::Value* packed_buffer,
       }
       return absl::OkStatus();
     }
+    case TypeKind::kToken:
+      return absl::OkStatus();
     default:
       return absl::InvalidArgumentError(absl::StrCat(
           "Unhandled type kind: ", TypeKindToString(xls_type->kind())));
