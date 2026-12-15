@@ -13,7 +13,6 @@
 # limitations under the License.
 
 load("@rules_hdl//place_and_route:build_defs.bzl", "place_and_route")
-load("@rules_hdl//synthesis:build_defs.bzl", "benchmark_synth", "synthesize_rtl")
 load("@rules_hdl//verilog:providers.bzl", "verilog_library")
 load(
     "//xls/build_rules:xls_build_defs.bzl",
@@ -23,6 +22,7 @@ load(
     "xls_dslx_verilog",
 )
 load("//xls/common:openroad_warnings.bzl", "ASAP7_SUPPPRESSED_WARNINGS")
+load("//xls/modules/zstd:build_defs.bzl", "zstd_synthesize_and_benchmark")
 
 package(
     default_applicable_licenses = ["//:license"],
@@ -122,20 +122,15 @@ verilog_library(
     ],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "axi_reader_synth_asap7",
+    benchmark_name = "axi_reader_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "axi_reader",
     deps = [
         ":axi_reader_verilog_lib",
     ],
-)
-
-benchmark_synth(
-    name = "axi_reader_benchmark_synth",
-    synth_target = ":axi_reader_synth_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -180,20 +175,15 @@ verilog_library(
     ],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "axi_stream_remove_empty_synth_asap7",
+    benchmark_name = "axi_stream_remove_empty_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "axi_stream_remove_empty",
     deps = [
         ":axi_stream_remove_empty_verilog_lib",
     ],
-)
-
-benchmark_synth(
-    name = "axi_stream_remove_empty_benchmark_synth",
-    synth_target = ":axi_stream_remove_empty_synth_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -231,20 +221,15 @@ verilog_library(
     ],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "remove_empty_bytes_synth_asap7",
+    benchmark_name = "remove_empty_bytes_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "remove_empty_bytes",
     deps = [
         ":remove_empty_bytes_verilog_lib",
     ],
-)
-
-benchmark_synth(
-    name = "remove_empty_bytes_benchmark_synth",
-    synth_target = ":remove_empty_bytes_synth_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -297,20 +282,15 @@ verilog_library(
     ],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "axi_stream_downscaler_synth_asap7",
+    benchmark_name = "axi_stream_downscaler_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "axi_stream_downscaler",
     deps = [
         ":axi_stream_downscaler_verilog_lib",
     ],
-)
-
-benchmark_synth(
-    name = "axi_stream_downscaler_benchmark_synth",
-    synth_target = ":axi_stream_downscaler_synth_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -379,20 +359,15 @@ xls_benchmark_ir(
     benchmark_ir_args = AXI_RAM_READER_CODEGEN_ARGS,
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "axi_ram_reader_synth_asap7",
+    benchmark_name = "axi_ram_reader_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "axi_ram_reader",
     deps = [
         ":axi_ram_reader_verilog_lib",
     ],
-)
-
-benchmark_synth(
-    name = "axi_ram_reader_benchmark_synth",
-    synth_target = ":axi_ram_reader_synth_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -455,20 +430,15 @@ xls_benchmark_ir(
     benchmark_ir_args = mem_reader_codegen_args,
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "mem_reader_synth_asap7",
+    benchmark_name = "mem_reader_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "mem_reader",
     deps = [
         ":mem_reader_verilog_lib",
     ],
-)
-
-benchmark_synth(
-    name = "mem_reader_benchmark_synth",
-    synth_target = ":mem_reader_synth_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -506,20 +476,15 @@ verilog_library(
     ],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "mem_reader_adv_synth_asap7",
+    benchmark_name = "mem_reader_adv_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "mem_reader_adv",
     deps = [
         ":mem_reader_adv_verilog_lib",
     ],
-)
-
-benchmark_synth(
-    name = "mem_reader_adv_benchmark_synth",
-    synth_target = ":mem_reader_adv_synth_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -572,20 +537,15 @@ verilog_library(
     ],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "axi_writer_synth_asap7",
+    benchmark_name = "axi_writer_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "axi_writer",
     deps = [
         ":axi_writer_verilog_lib",
     ],
-)
-
-benchmark_synth(
-    name = "axi_writer_benchmark_synth",
-    synth_target = ":axi_writer_synth_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -645,20 +605,15 @@ verilog_library(
     ],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "axi_stream_add_empty_synth_asap7",
+    benchmark_name = "axi_stream_add_empty_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "axi_stream_add_empty",
     deps = [
         ":axi_stream_add_empty_verilog_lib",
     ],
-)
-
-benchmark_synth(
-    name = "axi_stream_add_empty_benchmark_synth",
-    synth_target = ":axi_stream_add_empty_synth_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -708,20 +663,15 @@ verilog_library(
     ],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "mem_writer_synth_asap7",
+    benchmark_name = "mem_writer_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "mem_writer",
     deps = [
         ":mem_writer_verilog_lib",
     ],
-)
-
-benchmark_synth(
-    name = "mem_writer_benchmark_synth",
-    synth_target = ":mem_writer_synth_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(

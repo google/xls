@@ -289,6 +289,9 @@ xls_benchmark_ir(
 xls_benchmark_ir(
     name = "aes_ghash_benchmark_ir",
     src = ":aes_ghash.ir",
+    benchmark_ir_args = {
+        "delay_model": "asap7",
+    },
 )
 
 cc_binary(
