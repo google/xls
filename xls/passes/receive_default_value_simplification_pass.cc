@@ -120,7 +120,8 @@ std::optional<ReceiveData> MatchUselessSelectAfterReceive(
 
   // Test for the non-blocking receive case.
   if (!receive_data->receive->is_blocking() &&
-      IsValidBitOfNonblockingReceive(selector)) {
+      IsValidBitOfNonblockingReceive(selector) &&
+      selector->operand(0) == receive_data->receive) {
     return receive_data;
   }
 

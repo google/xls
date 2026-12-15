@@ -270,6 +270,34 @@ TEST_F(ReceiveDefaultValueSimplificationPassTest,
   EXPECT_THAT(Run(proc), IsOkAndHolds(false));
 }
 
+TEST_F(ReceiveDefaultValueSimplificationPassTest,
+       NonBlockingReceiveWithDifferentValidBit) {
+  auto p = CreatePackage();
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * in0, p->CreateStreamingChannel("in0", ChannelOps::kReceiveOnly,
+                                               p->GetBitsType(32)));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * in1, p->CreateStreamingChannel("in1", ChannelOps::kReceiveOnly,
+                                               p->GetBitsType(32)));
+
+  TokenlessProcBuilder pb("p", "tkn", p.get());
+  pb.ReadStateElement("s", Value(UBits(42, 32)));
+  auto [data0, valid0] = pb.ReceiveNonBlocking(in0);
+  auto [data1, valid1] = pb.ReceiveNonBlocking(in1);
+  // Selector is the valid bit of `in1`, not `in0`, so this must not fold to
+  // `data0`.
+  BValue select = pb.Select(valid1, {pb.Literal(UBits(0, 32)), data0});
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build({select}));
+
+  EXPECT_THAT(Run(proc), IsOkAndHolds(false));
+  EXPECT_THAT(proc->next_values(proc->GetStateElement(0)),
+              ElementsAre(m::Next(
+                  proc->GetStateElement(0),
+                  m::Select(m::TupleIndex(m::Receive(), 2),
+                            {m::Literal(0), m::TupleIndex(m::Receive(), 1)}))));
+}
+
 void IrFuzzReceiveDefaultValueSimplification(
     FuzzPackageWithArgs fuzz_package_with_args) {
   ReceiveDefaultValueSimplificationPass pass;
