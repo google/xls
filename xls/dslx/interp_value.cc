@@ -798,7 +798,12 @@ std::optional<InterpValue> InterpValue::Decrement() const {
 absl::StatusOr<InterpValue> InterpValue::IncrementZeroExtendIfOverflow() const {
   XLS_ASSIGN_OR_RETURN(Bits bits, GetBits());
   if (*this == MakeMaxValue(IsSigned(), bits.bit_count())) {
-    XLS_ASSIGN_OR_RETURN(InterpValue extended, ZeroExt(bits.bit_count() + 1));
+    int64_t new_bit_count = bits.bit_count() + 1;
+    if (IsSigned() && bits.bit_count() == 0) {
+      // Signed 0-bit values need 2 bits so +1 does not become -1 in s1.
+      new_bit_count = 2;
+    }
+    XLS_ASSIGN_OR_RETURN(InterpValue extended, ZeroExt(new_bit_count));
     XLS_ASSIGN_OR_RETURN(bits, extended.GetBits());
   }
   return InterpValue(tag_, bits_ops::Increment(bits));

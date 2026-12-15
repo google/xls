@@ -576,5 +576,18 @@ TEST(InterpValueTest, ChannelArrayValidationMismatchedTypesDeathTest) {
                "ChannelReference");
 }
 
+TEST(InterpValueTest, IncrementZeroExtendIfOverflowZeroBitSigned) {
+  InterpValue zero_s0 = InterpValue::MakeSBits(/*bit_count=*/0, /*value=*/0);
+  XLS_ASSERT_OK_AND_ASSIGN(InterpValue inc_s0,
+                           zero_s0.IncrementZeroExtendIfOverflow());
+  EXPECT_EQ(inc_s0, InterpValue::MakeSBits(/*bit_count=*/2, /*value=*/1));
+  EXPECT_THAT(inc_s0.GetBitValueSigned(), IsOkAndHolds(1));
+
+  InterpValue zero_u0 = InterpValue::MakeUBits(/*bit_count=*/0, /*value=*/0);
+  XLS_ASSERT_OK_AND_ASSIGN(InterpValue inc_u0,
+                           zero_u0.IncrementZeroExtendIfOverflow());
+  EXPECT_EQ(inc_u0, InterpValue::MakeUBits(/*bit_count=*/1, /*value=*/1));
+}
+
 }  // namespace
 }  // namespace xls::dslx
