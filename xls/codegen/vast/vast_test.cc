@@ -2633,6 +2633,36 @@ TEST_P(VastTest, ConcurrentAssertionTest) {
 endmodule)");
 }
 
+TEST_P(VastTest, CoverTest) {
+  if (!UseSystemVerilog()) {
+    return;
+  }
+
+  VerilogFile f(GetFileType());
+  Module* m = f.AddModule("top", SourceInfo());
+  XLS_ASSERT_OK_AND_ASSIGN(
+      LogicRef * clk,
+      m->AddInput("clk", f.ScalarType(SourceInfo()), SourceInfo()));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      LogicRef * cond,
+      m->AddInput("cond", f.ScalarType(SourceInfo()), SourceInfo()));
+
+  m->Add<Cover>(SourceInfo(), clk, cond, /*label=*/std::nullopt);
+  m->Add<Cover>(SourceInfo(), clk, cond, /*label=*/"");
+  m->Add<Cover>(SourceInfo(), clk, cond, /*label=*/"my_cover");
+
+  LineInfo line_info;
+  EXPECT_EQ(m->Emit(&line_info),
+            R"(module top(
+  input wire clk,
+  input wire cond
+);
+  cover property (@(posedge clk) cond);
+  cover property (@(posedge clk) cond);
+  my_cover: cover property (@(posedge clk) cond);
+endmodule)");
+}
+
 TEST_P(VastTest, VerilogFunctionWithComplicatedTypes) {
   VerilogFile f(GetFileType());
   Module* m = f.AddModule("top", SourceInfo());

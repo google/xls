@@ -804,8 +804,9 @@ std::string Node::ToStringInternal(bool include_operand_types) const {
       break;
     }
     case Op::kCover:
-      args.push_back(
-          absl::StrFormat("label=\"%s\"", absl::CEscape(As<Cover>()->label())));
+      if (std::optional<std::string> label = As<Cover>()->label()) {
+        args.push_back(absl::StrFormat("label=\"%s\"", absl::CEscape(*label)));
+      }
       break;
     case Op::kInputPort:
     case Op::kOutputPort: {

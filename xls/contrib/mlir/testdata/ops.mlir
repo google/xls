@@ -768,3 +768,37 @@ xls.block @block_instantiate_multi(%a : i32, %b : i16) -> (%r : i32, %s : i16) {
   %p, %q = xls.block_instantiate "multi_inst" @child_multi(%a, %b) : (i32, i16) -> (i32, i16)
   xls.block_output %p, %q : i32, i16
 }
+
+// -----
+
+// Labels need not be valid SystemVerilog identifiers, only non-empty.
+// CHECK-LABEL: func.func @assert_and_cover(
+// CHECK-SAME:       %[[TKN:.*]]: !xls.token, %[[COND:.*]]: i1)
+// CHECK:         %[[T1:.*]] = xls.assert %[[TKN]], %[[COND]], "msg"{{$}}
+// CHECK:         %[[T2:.*]] = xls.assert %[[T1]], %[[COND]], "msg", "my assert"
+// CHECK:         xls.cover %[[COND]]{{$}}
+// CHECK:         xls.cover %[[COND]], "my cover"
+// CHECK:         return %[[T2]]
+func.func @assert_and_cover(%tkn: !xls.token, %cond: i1) -> !xls.token {
+  %0 = xls.assert %tkn, %cond, "msg"
+  %1 = xls.assert %0, %cond, "msg", "my assert"
+  xls.cover %cond
+  xls.cover %cond, "my cover"
+  return %1 : !xls.token
+}
+
+// -----
+
+func.func @assert_empty_label(%tkn: !xls.token, %cond: i1) -> !xls.token {
+  // expected-error@+1 {{'xls.assert' op label must not be empty}}
+  %0 = xls.assert %tkn, %cond, "msg", ""
+  return %0 : !xls.token
+}
+
+// -----
+
+func.func @cover_empty_label(%cond: i1) {
+  // expected-error@+1 {{'xls.cover' op label must not be empty; omit it instead}}
+  xls.cover %cond, ""
+  return
+}

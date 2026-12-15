@@ -483,6 +483,25 @@ TEST_P(VerilogConversionTest, RegisterWithoutClockPort) {
                        HasSubstr("Block has registers but no clock port")));
 }
 
+TEST_P(VerilogConversionTest, BlockWithCoverNoLabel) {
+  Package package(TestBaseName());
+  BlockBuilder b(TestBaseName(), &package);
+  BValue cond = b.InputPort("cond", package.GetBitsType(1));
+  b.Cover(cond);
+  XLS_ASSERT_OK(b.block()->AddClockPort("my_clk"));
+  XLS_ASSERT_OK_AND_ASSIGN(Block * block, b.Build());
+
+  XLS_ASSERT_OK_AND_ASSIGN(std::string verilog,
+                           GenerateVerilog(block, codegen_options("my_clk")));
+  if (UseSystemVerilog()) {
+    EXPECT_THAT(verilog,
+                HasSubstr("  cover property (@(posedge my_clk) cond);"));
+    EXPECT_THAT(verilog, Not(HasSubstr(": cover property")));
+  } else {
+    EXPECT_THAT(verilog, Not(HasSubstr("cover property")));
+  }
+}
+
 TEST_P(VerilogConversionTest, BlockWithAssertNoLabel) {
   Package package(TestBaseName());
   BlockBuilder b(TestBaseName(), &package);
@@ -745,9 +764,9 @@ TEST_P(VerilogConversionTest, BlockWithAssertInvalidAndKeywordLabels) {
     return;
   }
 
-  // Empty, keyword, and trailing-whitespace labels are rejected as invalid
-  // identifiers (not collisions), even when "foo__1" already exists.
-  for (std::string_view bad_label : {"", "assert", "module", "foo__1 "}) {
+  // Keyword and trailing-whitespace labels are rejected as invalid identifiers
+  // (not collisions), even when "foo__1" already exists.
+  for (std::string_view bad_label : {"assert", "module", "foo__1 "}) {
     SCOPED_TRACE(bad_label);
     Package package(TestBaseName());
     BlockBuilder b(TestBaseName(), &package);

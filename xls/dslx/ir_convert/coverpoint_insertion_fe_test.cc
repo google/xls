@@ -100,7 +100,11 @@ class FrontendCoverpointInsertionTest : public IrConverterTest {
     std::vector<std::string> labels;
     for (Node* node : f->nodes()) {
       if (node->Is<Cover>()) {
-        labels.push_back(node->As<Cover>()->label());
+        std::optional<std::string> label = node->As<Cover>()->label();
+        EXPECT_TRUE(label.has_value());
+        if (label.has_value()) {
+          labels.push_back(*label);
+        }
       }
     }
     return labels;
@@ -132,8 +136,11 @@ class FrontendCoverpointInsertionTest : public IrConverterTest {
     absl::flat_hash_map<Node*, std::string> label_by_condition;
     for (Node* node : f->nodes()) {
       if (node->Is<Cover>()) {
-        label_by_condition[node->As<Cover>()->condition()] =
-            node->As<Cover>()->label();
+        std::optional<std::string> label = node->As<Cover>()->label();
+        EXPECT_TRUE(label.has_value());
+        if (label.has_value()) {
+          label_by_condition[node->As<Cover>()->condition()] = *label;
+        }
       }
     }
 

@@ -2609,4 +2609,27 @@ scheduled_block b() {
                    "No 'active_inputs_valid' node found in controlled_stage")));
 }
 
+TEST(IrParserErrorTest, AssertWithEmptyLabel) {
+  constexpr std::string_view input = R"(package test
+fn f(tkn: token, cond: bits[1]) -> token {
+  ret assert.1: token = assert(tkn, cond, message="boom", label="")
+}
+)";
+  EXPECT_THAT(
+      Parser::ParsePackage(input).status(),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("The label of an assert node cannot be empty")));
+}
+
+TEST(IrParserErrorTest, CoverWithEmptyLabel) {
+  constexpr std::string_view input = R"(package test
+fn f(cond: bits[1]) -> () {
+  ret cover.1: () = cover(cond, label="")
+}
+)";
+  EXPECT_THAT(Parser::ParsePackage(input).status(),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("The label of a cover node cannot be empty")));
+}
+
 }  // namespace xls

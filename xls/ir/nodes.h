@@ -384,14 +384,15 @@ class Cover final : public Node {
   static constexpr std::array<Op, 1> kOps = {Op::kCover};
   static constexpr int64_t kConditionOperand = 0;
 
-  Cover(const SourceInfo& loc, Node* condition, std::string_view label,
+  Cover(const SourceInfo& loc, Node* condition,
+        std::optional<std::string> label,
         std::optional<std::string> original_label, std::string_view name,
         FunctionBase* function);
 
   absl::StatusOr<Node*> CloneInNewFunction(
       absl::Span<Node* const> new_operands,
       FunctionBase* new_function) const final;
-  const std::string& label() const { return label_; }
+  std::optional<std::string> label() const { return label_; }
 
   std::optional<std::string> original_label() const { return original_label_; }
 
@@ -402,7 +403,7 @@ class Cover final : public Node {
   bool IsDefinitelyEqualTo(const Node* other) const final;
 
  private:
-  std::string label_;
+  std::optional<std::string> label_;
   std::optional<std::string> original_label_;
 };
 

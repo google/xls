@@ -264,6 +264,10 @@ TEST(IrParserRoundTripTest, ParseCover) {
   ParsePackageAndCheckDump(TestName());
 }
 
+TEST(IrParserRoundTripTest, ParseCoverWithoutLabel) {
+  ParsePackageAndCheckDump(TestName());
+}
+
 TEST(IrParserRoundTripTest, ParseBitSliceUpdate) {
   ParsePackageAndCheckDump(TestName());
 }

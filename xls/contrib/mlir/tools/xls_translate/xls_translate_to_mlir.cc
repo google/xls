@@ -1306,6 +1306,15 @@ absl::StatusOr<Operation*> translateOp(::xls::Trace& node, OpBuilder& builder,
       builder.getI64IntegerAttr(node.verbosity()));
 }
 
+// `xls.assert` and `xls.cover` forbid empty labels. Unverified or older XLS IR
+// may still carry `label=""`, which (like an absent label) means the op is
+// unlabeled, so drop it rather than failing the import.
+StringAttr translateLabel(const std::optional<std::string>& label,
+                          OpBuilder& builder) {
+  return label.has_value() && !label->empty() ? builder.getStringAttr(*label)
+                                              : nullptr;
+}
+
 absl::StatusOr<Operation*> translateOp(::xls::Assert& node, OpBuilder& builder,
                                        TranslationState& state) {
   auto token = state.getMlirValue(node.token()->id());
@@ -1326,9 +1335,7 @@ absl::StatusOr<Operation*> translateOp(::xls::Assert& node, OpBuilder& builder,
 
   return xls::AssertOp::create(builder, *loc, result_type, *token, *condition,
                                builder.getStringAttr(node.message()),
-                               node.label().has_value()
-                                   ? builder.getStringAttr(*node.label())
-                                   : nullptr);
+                               translateLabel(node.label(), builder));
 }
 
 absl::StatusOr<Operation*> translateOp(::xls::Cover& node, OpBuilder& builder,
@@ -1344,7 +1351,7 @@ absl::StatusOr<Operation*> translateOp(::xls::Cover& node, OpBuilder& builder,
   }
 
   return CoverOp::create(builder, *loc, *condition,
-                         builder.getStringAttr(node.label()));
+                         translateLabel(node.label(), builder));
 }
 
 absl::StatusOr<Operation*> translateAnyOp(::xls::Node& xls_node,

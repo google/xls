@@ -240,9 +240,11 @@ class UnrollProcVisitor final : public DfsVisitorWithDefault {
   // IOActions.
   absl::Status HandleCover(Cover* c) override {
     XLS_RETURN_IF_ERROR(DefaultHandler(c));
-    Cover* new_cover = values_[c].node()->As<Cover>();
-    new_cover->set_label(
-        absl::StrFormat("%s_act%d_cover", c->GetName(), activation_));
+    if (c->label().has_value()) {
+      Cover* new_cover = values_[c].node()->As<Cover>();
+      new_cover->set_label(
+          absl::StrFormat("%s_act%d_cover", c->GetName(), activation_));
+    }
     return absl::OkStatus();
   }
 

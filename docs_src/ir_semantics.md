@@ -1389,10 +1389,10 @@ Value       | Type
 
 <!-- mdformat off(multiline table cells not supported in mkdocs) -->
 
-| Keyword   | Type              | Required | Default | Description                                                                   |
-| --------- | ----------------- | -------- | ------- | ----------------------------------------------------------------------------- |
-| `message` | `string`          | yes      |         | Message to include in raised error                                            |
-| `label`   | `optional string` | yes      |         | Label to associate with the assert statement in the generated (System)Verilog |
+| Keyword   | Type              | Required | Default | Description                                                                                                  |
+| --------- | ----------------- | -------- | ------- | ------------------------------------------------------------------------------------------------------------ |
+| `message` | `string`          | yes      |         | Message to include in raised error                                                                           |
+| `label`   | `optional string` | no       |         | Label to associate with the assert statement in the generated (System)Verilog. Must be non-empty if present. |
 
 <!-- mdformat on -->
 
@@ -1400,9 +1400,11 @@ Value       | Type
 
 Records the number of times the given condition evaluates to true. Just like
 `assert`, this is a software-only construct and is not emitted in a final
-hardware design.
+hardware design. The XLS interpreter and JIT do not report coverage events,
+whether or not a label is present.
 
 ```
+result = cover(condition)
 result = cover(condition, label=<string>)
 ```
 
@@ -1415,9 +1417,9 @@ Value       | Type
 
 **Keyword arguments**
 
-Keyword | Type     | Required | Default | Description
-------- | -------- | -------- | ------- | ---------------------------------
-`label` | `string` | yes      |         | Name associated with the counter.
+Keyword | Type              | Required | Default | Description
+------- | ----------------- | -------- | ------- | ---------------------------------------------------------------
+`label` | `optional string` | no       |         | Name associated with the counter. Must be non-empty if present.
 
 #### **`gate`**
 

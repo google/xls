@@ -406,12 +406,13 @@ bool Trace::IsDefinitelyEqualTo(const Node* other) const {
          verbosity_ == other->As<Trace>()->verbosity_;
 }
 
-Cover::Cover(const SourceInfo& loc, Node* condition, std::string_view label,
+Cover::Cover(const SourceInfo& loc, Node* condition,
+             std::optional<std::string> label,
              std::optional<std::string> original_label, std::string_view name,
              FunctionBase* function)
     : Node(Op::kCover, function->package()->GetTupleType({}), loc, name,
            function),
-      label_(label),
+      label_(std::move(label)),
       original_label_(std::move(original_label)) {
   CHECK(IsOpClass<Cover>(op_))
       << "Op `" << op_ << "` is not a valid op for Node class `Cover`.";

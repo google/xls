@@ -15,6 +15,7 @@
 #include "xls/passes/label_recovery_pass.h"
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -129,9 +130,10 @@ top fn caller(p: bits[1]) -> () {
   EXPECT_FALSE(recovery_changed);
   for (Node* node : package->GetTopAsFunction().value()->nodes()) {
     if (node->Is<Cover>()) {
-      EXPECT_THAT(node->As<Cover>()->label(),
-                  testing::AnyOf("caller_0_callee_cover_label",
-                                 "caller_1_callee_cover_label"));
+      EXPECT_THAT(
+          node->As<Cover>()->label(),
+          testing::Optional(testing::AnyOf("caller_0_callee_cover_label",
+                                           "caller_1_callee_cover_label")));
     }
   }
 }
@@ -164,9 +166,9 @@ top fn caller(p: bits[1]) -> () {
     if (node->Is<Cover>()) {
       EXPECT_THAT(
           node->As<Cover>()->label(),
-          testing::AnyOf(
+          testing::Optional(testing::AnyOf(
               "caller_1_callee_one_cover_label",
-              "caller_2_callee_two_callee_two_0_callee_one_cover_label"));
+              "caller_2_callee_two_callee_two_0_callee_one_cover_label")));
     }
   }
 }
@@ -218,6 +220,29 @@ top fn caller(the_token: token, p: bits[1]) -> token {
   Assert* asrt =
       package->GetTopAsFunction().value()->return_value()->As<Assert>();
   EXPECT_EQ(asrt->label(), "my_assert_label");
+}
+
+TEST(LabelRecoveryPassTest, UnlabeledCoverStaysUnlabeled) {
+  const std::string kProgram = R"(
+package p
+
+fn callee(p: bits[1]) -> () {
+  ret cover.10: () = cover(p)
+}
+
+top fn caller(p: bits[1]) -> () {
+  ret invoke.20: () = invoke(p, to_apply=callee)
+}
+)";
+  XLS_ASSERT_OK_AND_ASSIGN(std::unique_ptr<Package> package,
+                           Parser::ParsePackage(kProgram));
+  XLS_ASSERT_OK_AND_ASSIGN(bool recovery_changed,
+                           InlineAndRecover(package.get()));
+  EXPECT_FALSE(recovery_changed);
+  Cover* cover =
+      package->GetTopAsFunction().value()->return_value()->As<Cover>();
+  EXPECT_EQ(cover->label(), std::nullopt);
+  EXPECT_EQ(cover->original_label(), std::nullopt);
 }
 
 void IrFuzzLabelRecovery(FuzzPackageWithArgs fuzz_package_with_args) {
