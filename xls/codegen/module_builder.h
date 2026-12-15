@@ -63,6 +63,25 @@ class ModuleBuilder {
   // Returns the underlying module being constructed.
   Module* module() { return module_; }
 
+  // Kinds of identifiers which must appear verbatim in the emitted module.
+  enum class ExactNameKind {
+    kInputPort,
+    kOutputPort,
+    kAssertLabel,
+    kCoverLabel,
+  };
+
+  // Validates `name` as a non-keyword (System)Verilog simple identifier and
+  // reserves it verbatim for a later `AddInputPort` (kInputPort),
+  // `AddOutputPort` (kOutputPort), `EmitAssert` (kAssertLabel), or `EmitCover`
+  // (kCoverLabel) call, so that wires, registers, and other generated
+  // identifiers declared in the meantime are uniquified around it. Only the
+  // first subsequent claim of `name` by a call of the matching kind consumes
+  // the reservation; claims of a different kind are reported as collisions.
+  // Leaves the builder unchanged and returns InvalidArgumentError on invalid
+  // syntax, keyword, or collision.
+  absl::Status ReserveExactName(std::string_view name, ExactNameKind kind);
+
   // Add an input port of the given XLS type to the module.
   absl::StatusOr<LogicRef*> AddInputPort(
       std::string_view name, Type* type,
@@ -120,9 +139,10 @@ class ModuleBuilder {
   absl::StatusOr<Display*> EmitTrace(xls::Trace* trace, Expression* condition,
                                      absl::Span<Expression* const> trace_args);
 
-  // Emit an XLS cover statement as a SystemVerilog `cover property` statement.
-  // If SystemVerilog is not enabled, then this is a nop. Note that the emitted
-  // statement will have no effect unless a clock is present in the module.
+  // Emit an XLS cover statement as a SystemVerilog `cover property` statement
+  // labeled verbatim with the cover's label, which must be a valid, unique
+  // SystemVerilog identifier. If SystemVerilog is not enabled, then this is a
+  // nop. Returns an error if no clock is present in the module.
   absl::StatusOr<NodeRepresentation> EmitCover(xls::Cover* cover,
                                                Expression* condition);
 
@@ -350,6 +370,17 @@ class ModuleBuilder {
   std::string SanitizeAndUniquifyName(std::string_view name,
                                       bool remember_name = true);
 
+  // Validates `name` as a non-keyword (System)Verilog simple identifier and
+  // reserves it verbatim in `name_uniquer_`. Leaves `name_uniquer_` unchanged
+  // and returns InvalidArgumentError on invalid syntax, keyword, or collision.
+  absl::Status ValidateAndReserveExactName(std::string_view name,
+                                           ExactNameKind kind);
+
+  // Claims `name` verbatim for an identifier of the given kind. Consumes a
+  // matching reservation made by `ReserveExactName` if there is one; otherwise
+  // behaves like `ValidateAndReserveExactName`.
+  absl::Status ClaimExactName(std::string_view name, ExactNameKind kind);
+
   std::string module_name_;
   VerilogFile* file_;
 
@@ -387,6 +418,11 @@ class ModuleBuilder {
   // Uniquer used to ensure wires, regs, and other RTL constructs have unique
   // names.
   NameUniquer name_uniquer_;
+
+  // Names reserved in `name_uniquer_` by `ReserveExactName` which have not yet
+  // been claimed by `ClaimExactName`, mapped to the kind of identifier that may
+  // claim them.
+  absl::flat_hash_map<std::string, ExactNameKind> prereserved_names_;
 };
 
 }  // namespace verilog

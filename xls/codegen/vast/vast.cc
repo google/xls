@@ -210,6 +210,25 @@ static absl::Status NoteDefined(absl::flat_hash_set<std::string>* defined_names,
   return absl::OkStatus();
 }
 
+// Returns true if `name` matches the syntax of a (System)Verilog simple
+// identifier ([a-zA-Z_][a-zA-Z0-9_$]*, IEEE 1800-2017 5.6.1), without checking
+// whether `name` is a reserved keyword. Escaped identifiers are not accepted.
+bool IsSimpleIdentifierSyntax(std::string_view name) {
+  if (name.empty()) {
+    return false;
+  }
+  const char first = name.front();
+  if (!absl::ascii_isalpha(first) && first != '_') {
+    return false;
+  }
+  for (char ch : name.substr(1)) {
+    if (!absl::ascii_isalnum(ch) && ch != '_' && ch != '$') {
+      return false;
+    }
+  }
+  return true;
+}
+
 }  // namespace
 
 // Converts a `DataKind` to its SystemVerilog name, if any. Emitting a data type
@@ -433,6 +452,12 @@ std::string SanitizeVerilogIdentifier(std::string_view name,
     return sanitized + "_";
   }
   return sanitized;
+}
+
+bool IsValidVerilogIdentifier(std::string_view name, bool system_verilog) {
+  return IsSimpleIdentifierSyntax(name) &&
+         !(system_verilog ? SystemVerilogKeywords() : VerilogKeywords())
+              .contains(name);
 }
 
 std::string DataType::EmitWithIdentifier(LineInfo* line_info,
@@ -726,16 +751,7 @@ static bool IsDigitsOrIdentifier(std::string_view s) {
     return true;
   }
 
-  const char first = s.front();
-  if (!absl::ascii_isalpha(first) && first != '_') {
-    return false;
-  }
-  for (char ch : s.substr(1)) {
-    if (!absl::ascii_isalnum(ch) && ch != '_' && ch != '$') {
-      return false;
-    }
-  }
-  return true;
+  return IsSimpleIdentifierSyntax(s);
 }
 
 std::string WidthCast::Emit(LineInfo* line_info) const {
