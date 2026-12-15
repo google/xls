@@ -31,6 +31,8 @@
 #include "xls/dslx/channel_direction.h"
 #include "xls/dslx/create_import_data.h"
 #include "xls/dslx/frontend/ast.h"
+#include "xls/dslx/frontend/builtin_stubs_utils.h"
+#include "xls/dslx/frontend/module.h"
 #include "xls/dslx/frontend/pos.h"
 #include "xls/dslx/frontend/proc_id.h"
 #include "xls/dslx/frontend/proc_test_utils.h"
@@ -478,6 +480,56 @@ TEST_P(ChannelScopeTest, HandleSubarrayIndex) {
     EXPECT_EQ(std::get<Channel*>(channel_ref)->name(),
               "the_package__the_channel__4_1");
   }
+}
+
+// A subarray of a bound `Sink<u32>[2][2]` whose channels are named apart from
+// their positions, as by `set_name`, still finds its elements by index.
+TEST_P(ChannelScopeTest, HandleSubarrayIndexWithNamedElements) {
+  XLS_ASSERT_OK_AND_ASSIGN(std::unique_ptr<Module> stubs,
+                           LoadBuiltinStubs(import_data_->file_table()));
+  XLS_ASSERT_OK_AND_ASSIGN(StructDef * sink, stubs->GetMemberOrError<StructDef>(
+                                                 kBuiltinSinkStructName));
+  TypeAnnotation* type = module_->Make<TypeRefTypeAnnotation>(
+      Span::Fake(), module_->Make<TypeRef>(Span::Fake(), sink),
+      std::vector<ExprOrType>{GetU32TypeAnnotation()});
+  for (int i = 0; i < 2; ++i) {
+    type = module_->Make<ArrayTypeAnnotation>(Span::Fake(), type, MakeU32("2"));
+  }
+  NameDef* member_def = module_->Make<NameDef>(Span::Fake(), "x", nullptr);
+  auto* member = module_->Make<StructMemberNode>(Span::Fake(), member_def,
+                                                 Span::Fake(), type);
+  // The elements in scope order: `x[0][0]`, `x[1][0]`, `x[0][1]`, `x[1][1]`.
+  std::vector<ChannelRef> elements;
+  for (std::string_view name : {"a", "b", "c", "d"}) {
+    XLS_ASSERT_OK_AND_ASSIGN(
+        Channel * channel,
+        conv_.package->CreateStreamingChannel(name, ChannelOps::kSendReceive,
+                                              conv_.package->GetBitsType(32)));
+    elements.push_back(channel);
+  }
+  XLS_ASSERT_OK_AND_ASSIGN(ChannelArray * array,
+                           scope_->DefineChannelArray(member, elements));
+  NameDef* array_def = module_->Make<NameDef>(Span::Fake(), "arr", nullptr);
+  XLS_ASSERT_OK(
+      scope_->AssociateWithExistingChannelOrArray(ProcId{}, array_def, array));
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ChannelOrArray subarray,
+      scope_->GetChannelOrArrayForArrayIndex(
+          ProcId{},
+          CreateIndexOp(module_->Make<NameRef>(Span::Fake(), "arr", array_def),
+                        {"1"})));
+  ASSERT_TRUE(std::holds_alternative<ChannelArray*>(subarray));
+  NameDef* subarray_def = module_->Make<NameDef>(Span::Fake(), "ch", nullptr);
+  XLS_ASSERT_OK(scope_->AssociateWithExistingChannelOrArray(
+      ProcId{}, subarray_def, subarray));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ChannelRef channel_ref,
+      scope_->GetChannelForArrayIndex(
+          ProcId{}, CreateIndexOp(module_->Make<NameRef>(Span::Fake(), "ch",
+                                                         subarray_def),
+                                  {"0"})));
+  EXPECT_EQ(std::get<Channel*>(channel_ref)->name(), "b");
 }
 
 TEST_P(ChannelScopeTest, HandleChannelIndexWithOutOfRangeIndices) {

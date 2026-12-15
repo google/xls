@@ -61,9 +61,6 @@
 namespace xls::dslx {
 namespace {
 
-constexpr std::string_view kNameAndDimsSeparator = "__";
-constexpr std::string_view kBetweenDimsSeparator = "_";
-
 // Converts the annotation of a proc member declared as an io object, e.g.
 // `Source<u32>` or `Sink<u32>[4]`, into an equivalent `ChannelTypeAnnotation`.
 ChannelTypeAnnotation* IoObjectToChannelTypeAnnotation(TypeAnnotation* annot) {
@@ -184,27 +181,31 @@ absl::StatusOr<ChannelRef> ToChannelRef(ChannelOrArray ref) {
       ref);
 }
 
-absl::StatusOr<ChannelOrArray> ChannelScope::DefineChannelOrArrayInternal(
-    std::string_view short_name, ChannelOps ops, xls::Type* type,
-    std::optional<ChannelConfig> channel_config,
-    const std::optional<std::vector<Expr*>>& dims, bool interface_channel,
-    std::optional<ChannelStrictness> strictness,
-    std::optional<FlowControl> flow_control, bool is_reserved_name) {
-  std::string base_channel_name;
+absl::StatusOr<std::string> ChannelScope::CreateUniqueBaseChannelName(
+    std::string_view short_name, bool is_reserved_name) {
   if (convert_options_.lower_to_proc_scoped_channels) {
     // Proc-scoped channel names only need a leading underscore rather than
     // call-stack/module mangling. Reserved names skip the uniquer because
     // `ReserveSetName` already claimed them.
     if (is_reserved_name) {
       XLS_RET_CHECK(reserved_set_names_.contains(short_name));
-      base_channel_name = absl::StrCat("_", short_name);
-    } else {
-      base_channel_name =
-          "_" + channel_name_uniquer_.GetSanitizedUniqueName(short_name);
+      return absl::StrCat("_", short_name);
     }
-  } else {
-    XLS_ASSIGN_OR_RETURN(base_channel_name, CreateBaseChannelName(short_name));
+    return absl::StrCat(
+        "_", channel_name_uniquer_.GetSanitizedUniqueName(short_name));
   }
+  return CreateBaseChannelName(short_name);
+}
+
+absl::StatusOr<ChannelOrArray> ChannelScope::DefineChannelOrArrayInternal(
+    std::string_view short_name, ChannelOps ops, xls::Type* type,
+    std::optional<ChannelConfig> channel_config,
+    const std::optional<std::vector<Expr*>>& dims, bool interface_channel,
+    std::optional<ChannelStrictness> strictness,
+    std::optional<FlowControl> flow_control, bool is_reserved_name) {
+  XLS_ASSIGN_OR_RETURN(
+      std::string base_channel_name,
+      CreateUniqueBaseChannelName(short_name, is_reserved_name));
   std::vector<std::string> channel_names;
   if (!dims.has_value()) {
     XLS_ASSIGN_OR_RETURN(
@@ -229,22 +230,18 @@ absl::StatusOr<ChannelOrArray> ChannelScope::DefineChannelOrArrayInternal(
 }
 
 absl::StatusOr<Channel*> ChannelScope::DefineImplicitChannel(
-    std::string_view name, const StructMemberNode* member,
-    const TypeInfo* type_info, bool is_reserved_name) {
+    std::string_view channel_name, const StructMemberNode* member,
+    const TypeInfo* type_info) {
   XLS_RET_CHECK(function_context_.has_value());
-  VLOG(4) << "ChannelScope::DefineImplicitChannel: " << name;
+  VLOG(4) << "ChannelScope::DefineImplicitChannel: " << channel_name;
   XLS_ASSIGN_OR_RETURN(
       xls::Type * ir_type,
       GetPayloadIrType(IoObjectToChannelTypeAnnotation(member->type()),
                        type_info));
-  XLS_ASSIGN_OR_RETURN(ChannelOrArray channel,
-                       DefineChannelOrArrayInternal(
-                           name, ChannelOps::kSendReceive, ir_type,
-                           /*channel_config=*/std::nullopt,
-                           /*dims=*/std::nullopt,
-                           /*interface_channel=*/false,
-                           /*strictness=*/std::nullopt,
-                           /*flow_control=*/std::nullopt, is_reserved_name));
+  XLS_ASSIGN_OR_RETURN(
+      ChannelRef channel,
+      CreateChannel(channel_name, ChannelOps::kSendReceive, ir_type,
+                    /*channel_config=*/std::nullopt));
   XLS_RET_CHECK(std::holds_alternative<Channel*>(channel));
   return std::get<Channel*>(channel);
 }
@@ -273,7 +270,8 @@ absl::StatusOr<ChannelArray*> ChannelScope::DefineChannelArray(
   ChannelTypeAnnotation* annot =
       IoObjectToChannelTypeAnnotation(member->type());
   XLS_RET_CHECK(annot->dims().has_value());
-  std::string base_channel_name = absl::StrCat("_", member->name());
+  XLS_ASSIGN_OR_RETURN(std::string base_channel_name,
+                       CreateUniqueBaseChannelName(member->name()));
   ChannelArray* array = &arrays_.emplace_back(ChannelArray(base_channel_name));
   XLS_ASSIGN_OR_RETURN(std::vector<std::string> suffixes,
                        CreateAllArrayElementSuffixes(*annot->dims()));
@@ -638,8 +636,9 @@ absl::StatusOr<ChannelArray*> ChannelScope::GetOrDefineSubarray(
   VLOG(5) << "Searching for subarray elements with prefix " << subarray_prefix;
   for (const std::string& name : array->flattened_names_in_order()) {
     if (absl::StartsWith(name, subarray_prefix)) {
-      ChannelRef channel_ref = *array->FindChannel(name);
-      subarray->AddChannel(ChannelRefName(channel_ref), channel_ref);
+      // Elements are found by position, which can differ from the channel name
+      // when the channel was named by `set_name`.
+      subarray->AddChannel(name, *array->FindChannel(name));
     }
   }
   // If type checking has been done right etc., there should never be a request

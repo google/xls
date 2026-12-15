@@ -108,6 +108,8 @@ cc_test(
         "//xls/dslx:create_import_data",
         "//xls/dslx:import_data",
         "//xls/dslx/frontend:ast",
+        "//xls/dslx/frontend:builtin_stubs_utils",
+        "//xls/dslx/frontend:module",
         "//xls/dslx/frontend:pos",
         "//xls/dslx/frontend:proc_id",
         "//xls/dslx/frontend:proc_test_utils",

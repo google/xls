@@ -599,10 +599,16 @@ class FunctionConverter {
                                                   const TypeInfo* ti);
   void PopulateChannelOrArrayIdToObject(const InterpValue& value,
                                         const ChannelOrArray& channel_or_array);
-  // Returns an error if `name` is set, since naming a channel or port that
-  // connects to an element of an io object array is not supported yet.
+  // Returns an error if `name` is set, since naming an element of a proc's own
+  // io object port array is not supported.
   absl::Status CheckArrayElementNotNamed(
       absl::optional_ref<const IoObjectName> name) const;
+  // Precomputes channel names in `element_channel_names_` for all io object
+  // arrays visible to `proc_def` (its own members and `spawnees`' members).
+  void ComputeElementChannelNames(
+      const ProcDef* proc_def,
+      const InterpValue::ProcInitializer& canonical_initializer,
+      absl::Span<const InterpValue> spawnees);
   // Returns the channel for a `bind`, creating it on first use so both ends
   // share it. The payload type comes from `member`'s own proc.
   absl::StatusOr<Channel*> GetOrDefineImplicitChannel(
@@ -718,6 +724,27 @@ class FunctionConverter {
   // Each channel ID dealt out in a `ChannelReference` or `ChannelArray` by type
   // inference, mapped to its IR counterpart.
   absl::flat_hash_map<int64_t, ChannelOrArray> channel_or_array_id_to_object_;
+
+  // Precomputed channel name for an element of a partly or fully named io
+  // object array.
+  struct ElementChannelName {
+    // Final short name (without leading `_`), e.g. `x`, `feed__0`.
+    std::string name;
+    // Set when multiple elements of this array share a `set_name` base name, so
+    // the base name is reserved once per array and `FindElementChannelName`
+    // prefers a shared-array end over an unshared end.
+    std::optional<int64_t> shared_by_array_id;
+  };
+
+  // Returns the precomputed `ElementChannelName` for `decl`, preferring an
+  // explicitly named end whose `shared_by_array_id` is set (and `out_end` on
+  // ties).
+  const ElementChannelName* FindElementChannelName(
+      const ImplicitChannelDecl& decl) const;
+
+  // The channel name of each element ID of a partly or fully named io object
+  // array that the current proc can see.
+  absl::flat_hash_map<int64_t, ElementChannelName> element_channel_names_;
 
   // Various conversion options; e.g. whether or not to emit source code
   // positions into the XLS IR.

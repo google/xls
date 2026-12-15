@@ -4079,6 +4079,27 @@ std::vector<InterpValue> GetChannelArrayLeafReferencesInScopeOrder(
   return current;
 }
 
+// Flattens `channel_or_array` into `(leaf_channel_ref, index_suffix)` pairs
+// in `leaves`, appending underscore-separated indices to `suffix` (e.g. `1_0`
+// for `x[1][0]`).
+void AppendChannelArrayLeavesWithSuffixes(
+    const InterpValue& channel_or_array, std::string_view suffix,
+    std::vector<std::pair<InterpValue, std::string>>& leaves) {
+  if (!channel_or_array.IsChannelArray()) {
+    leaves.push_back({channel_or_array, std::string(suffix)});
+    return;
+  }
+  const std::vector<InterpValue>& elements =
+      channel_or_array.GetChannelArrayOrDie().elements();
+  for (size_t i = 0; i < elements.size(); ++i) {
+    AppendChannelArrayLeavesWithSuffixes(
+        elements[i],
+        suffix.empty() ? absl::StrCat(i)
+                       : absl::StrCat(suffix, kBetweenDimsSeparator, i),
+        leaves);
+  }
+}
+
 }  // namespace
 
 void FunctionConverter::PopulateChannelOrArrayIdToObject(
@@ -4112,6 +4133,89 @@ absl::Status FunctionConverter::CheckArrayElementNotNamed(
       file_table());
 }
 
+void FunctionConverter::ComputeElementChannelNames(
+    const ProcDef* proc_def,
+    const InterpValue::ProcInitializer& canonical_initializer,
+    absl::Span<const InterpValue> spawnees) {
+  element_channel_names_.clear();
+  const ChannelManager& manager = current_type_info_->channel_manager();
+  auto add_array = [&](const InterpValue& array,
+                       std::optional<std::string_view> own_member) {
+    std::vector<std::pair<InterpValue, std::string>> elements;
+    AppendChannelArrayLeavesWithSuffixes(array, /*suffix=*/"", elements);
+    absl::flat_hash_map<std::string_view, int64_t> name_counts;
+    bool any_named_channel = false;
+    for (const auto& [element, suffix] : elements) {
+      if (absl::optional_ref<const IoObjectName> name =
+              manager.GetName(proc_def, element);
+          name.has_value()) {
+        ++name_counts[name->name];
+      }
+      std::optional<const ImplicitChannelDecl*> decl =
+          manager.GetImplicitChannelDecl(proc_def, element);
+      any_named_channel |= decl.has_value() && (*decl)->name.has_value();
+    }
+    for (const auto& [element, suffix] : elements) {
+      const int64_t id = GetChannelOrArrayId(element);
+      if (absl::optional_ref<const IoObjectName> name =
+              manager.GetName(proc_def, element);
+          name.has_value()) {
+        if (name_counts[name->name] > 1) {
+          // Shared `set_name`: append index suffix (e.g. `feed__0`, `feed__1`).
+          element_channel_names_[id] = ElementChannelName{
+              .name = absl::StrCat(name->name, kNameAndDimsSeparator, suffix),
+              .shared_by_array_id = GetChannelOrArrayId(array)};
+        } else {
+          // Unique `set_name`: use as-is (e.g. `x`).
+          element_channel_names_[id] = ElementChannelName{.name = name->name};
+        }
+      } else if (own_member.has_value() && any_named_channel) {
+        // Unnamed element in a partly-named own array:
+        // `<own_member>__<indices>`.
+        element_channel_names_[id] = ElementChannelName{
+            .name = absl::StrCat(*own_member, kNameAndDimsSeparator, suffix)};
+      }
+    }
+  };
+  for (int64_t i = 0; i < canonical_initializer.members().size(); ++i) {
+    if (canonical_initializer.members()[i].IsChannelArray()) {
+      add_array(canonical_initializer.members()[i],
+                proc_def->members()[i]->name());
+    }
+  }
+  for (const InterpValue& spawnee : spawnees) {
+    for (const InterpValue& member :
+         spawnee.GetProcInitializerOrDie().members()) {
+      if (member.IsChannelArray()) {
+        add_array(member, std::nullopt);
+      }
+    }
+  }
+}
+
+const FunctionConverter::ElementChannelName*
+FunctionConverter::FindElementChannelName(
+    const ImplicitChannelDecl& decl) const {
+  const ChannelManager& manager = current_type_info_->channel_manager();
+  const ElementChannelName* result = nullptr;
+  for (const InterpValue& end : {decl.out_end, decl.in_end}) {
+    if (decl.name.has_value() &&
+        !manager.GetName(decl.caller, end).has_value()) {
+      continue;
+    }
+    if (auto it = element_channel_names_.find(GetChannelOrArrayId(end));
+        it != element_channel_names_.end()) {
+      if (it->second.shared_by_array_id.has_value()) {
+        return &it->second;
+      }
+      if (result == nullptr) {
+        result = &it->second;
+      }
+    }
+  }
+  return result;
+}
+
 absl::StatusOr<Channel*> FunctionConverter::GetOrDefineImplicitChannel(
     const ImplicitChannelDecl& decl, const StructMemberNode* member,
     const TypeInfo* type_info) {
@@ -4121,13 +4225,18 @@ absl::StatusOr<Channel*> FunctionConverter::GetOrDefineImplicitChannel(
     XLS_RET_CHECK(std::holds_alternative<Channel*>(it->second));
     return std::get<Channel*>(it->second);
   }
-  std::string_view name = decl.name.has_value()
-                              ? std::string_view(decl.name->name)
-                              : decl.GetNamedMember()->name();
-  XLS_ASSIGN_OR_RETURN(
-      Channel * channel,
-      channel_scope_->DefineImplicitChannel(
-          name, member, type_info, /*is_reserved_name=*/decl.name.has_value()));
+  const ElementChannelName* element_name = FindElementChannelName(decl);
+  std::string_view name =
+      element_name != nullptr
+          ? std::string_view(element_name->name)
+          : (decl.name.has_value() ? std::string_view(decl.name->name)
+                                   : decl.GetNamedMember()->name());
+  XLS_ASSIGN_OR_RETURN(std::string base_channel_name,
+                       channel_scope_->CreateUniqueBaseChannelName(
+                           name, /*is_reserved_name=*/decl.name.has_value()));
+  XLS_ASSIGN_OR_RETURN(Channel * channel,
+                       channel_scope_->DefineImplicitChannel(
+                           base_channel_name, member, type_info));
   for (const InterpValue& end : {decl.out_end, decl.in_end}) {
     PopulateChannelOrArrayIdToObject(end, channel);
   }
@@ -4309,18 +4418,16 @@ FunctionConverter::DefineBoundProcDefMember(const ProcDef* proc_def,
                                                     current_type_info_));
     return channel;
   }
-  for (const ImplicitChannelDecl* implicit_decl : implicit_decls) {
-    XLS_RETURN_IF_ERROR(CheckArrayElementNotNamed(implicit_decl->name));
-  }
 
-  // Normally none of the elements have channels yet, so the array is made the
-  // same way as for a `chan<T>[N]` declaration.
-  const bool any_defined =
+  // Normally none of the elements have channels or names yet, so the array is
+  // made the same way as for a `chan<T>[N]` declaration.
+  const bool any_defined_or_named =
       absl::c_any_of(channel_refs, [&](const InterpValue& channel_ref) {
-        return channel_or_array_id_to_object_.contains(
-            GetChannelOrArrayId(channel_ref));
+        const int64_t id = GetChannelOrArrayId(channel_ref);
+        return channel_or_array_id_to_object_.contains(id) ||
+               element_channel_names_.contains(id);
       });
-  if (!any_defined) {
+  if (!any_defined_or_named) {
     XLS_ASSIGN_OR_RETURN(ChannelArray * array,
                          channel_scope_->DefineImplicitChannelArray(member));
     std::vector<ChannelRef> channels = array->channels();
@@ -4364,11 +4471,25 @@ absl::Status FunctionConverter::InitProcDefChannels(
   // non-array ports) before defining any channels so collision checks are
   // independent of member or `spawn()` order and unnamed channels never claim a
   // reserved name.
+  absl::flat_hash_set<std::pair<int64_t, std::string_view>>
+      reserved_shared_array_names;
   const ChannelManager& channel_manager = current_type_info_->channel_manager();
   for (const ImplicitChannelDecl* decl :
        channel_manager.GetNamedImplicitChannelDecls(proc_def)) {
+    const ElementChannelName* element_name = FindElementChannelName(*decl);
+    if (element_name != nullptr &&
+        element_name->shared_by_array_id.has_value() &&
+        reserved_shared_array_names
+            .emplace(*element_name->shared_by_array_id, decl->name->name)
+            .second) {
+      XLS_RETURN_IF_ERROR(channel_scope_->ReserveSetName(
+          decl->name->name, decl->name->origin, proc_def));
+    }
+    std::string_view final_name = element_name != nullptr
+                                      ? std::string_view(element_name->name)
+                                      : std::string_view(decl->name->name);
     XLS_RETURN_IF_ERROR(channel_scope_->ReserveSetName(
-        decl->name->name, decl->name->origin, proc_def));
+        final_name, decl->name->origin, proc_def));
   }
   for (const InterpValue& initializer : canonical_initializer.members()) {
     if (!initializer.IsChannelReference()) {
@@ -4610,9 +4731,6 @@ absl::Status FunctionConverter::AddProcDefIoObjectArgs(
                            proc_def->identifier()),
           file_table());
     }
-    if (canonical_arg.IsChannelArray()) {
-      XLS_RETURN_IF_ERROR(CheckArrayElementNotNamed((*implicit_decl)->name));
-    }
     XLS_RETURN_IF_ERROR(GetOrDefineImplicitChannel(**implicit_decl, member,
                                                    callee_constructor_ti)
                             .status());
@@ -4741,13 +4859,16 @@ absl::Status FunctionConverter::ConvertProcDef(
   proc_data_->id_to_members[proc_id] = {};
 
   XLS_RETURN_IF_ERROR(InitProcDefBuilder(proc_def, env));
+  // Array element names depend on whether sibling elements share the same
+  // `set_name`, so precompute them before creating channels.
+  XLS_ASSIGN_OR_RETURN(std::vector<InterpValue> spawnees,
+                       constructor_ti->GetProcDefSpawnsFrom(proc_def));
+  ComputeElementChannelNames(proc_def, canonical_initializer, spawnees);
   XLS_RETURN_IF_ERROR(
       InitProcDefChannels(proc_def, canonical_initializer, constructor_ti));
   XLS_RETURN_IF_ERROR(
       InitProcDefStateElements(proc_def, canonical_initializer));
 
-  XLS_ASSIGN_OR_RETURN(std::vector<InterpValue> spawnees,
-                       constructor_ti->GetProcDefSpawnsFrom(proc_def));
   for (const InterpValue& spawnee : spawnees) {
     XLS_ASSIGN_OR_RETURN(
         ProcInitializerWithTypeInfo canonical_initializer,

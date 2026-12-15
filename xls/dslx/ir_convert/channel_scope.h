@@ -42,6 +42,12 @@
 
 namespace xls::dslx {
 
+// Separates a channel array's name from an element's indices, as in `_x__0`.
+inline constexpr std::string_view kNameAndDimsSeparator = "__";
+// Separates the indices of an element of a multidimensional channel array, as
+// in `_x__1_0`.
+inline constexpr std::string_view kBetweenDimsSeparator = "_";
+
 // Represents an array of channels that has been flattened by a `ChannelScope`
 // so that each element has a synthetic, flattened name. The data in a
 // `ChannelArray` is opaque to all but the internals of the `ChannelScope`.
@@ -151,14 +157,20 @@ class ChannelScope {
   absl::Status ReserveSetName(std::string_view name, const Invocation* origin,
                               const ProcDef* proc_def);
 
-  // Creates the channel named `name` for a `bind`. The payload type is
-  // resolved in `member`'s own proc since the two ends may belong to different
-  // procs. When `is_reserved_name` is true, `name` must have been reserved via
+  // Returns a unique base name for channels named after `short_name`. With
+  // proc-scoped channels this is e.g. `_x`, or `_x__1` if `x` is taken. When
+  // `is_reserved_name` is true, `short_name` must have been reserved via
   // `ReserveSetName`.
-  absl::StatusOr<Channel*> DefineImplicitChannel(std::string_view name,
+  absl::StatusOr<std::string> CreateUniqueBaseChannelName(
+      std::string_view short_name, bool is_reserved_name = false);
+
+  // Creates the channel named `channel_name` for a `bind`. The name is used as
+  // is, so it should be made with `CreateUniqueBaseChannelName`. The payload
+  // type is resolved in `member`'s own proc since the two ends may belong to
+  // different procs.
+  absl::StatusOr<Channel*> DefineImplicitChannel(std::string_view channel_name,
                                                  const StructMemberNode* member,
-                                                 const TypeInfo* type_info,
-                                                 bool is_reserved_name = false);
+                                                 const TypeInfo* type_info);
 
   // Creates new IR channels and a `ChannelArray` for a bound `Source` or
   // `Sink` array `member` of the proc in the current function context.
