@@ -91,9 +91,11 @@ class ChannelManager {
                        const FileTable& file_table);
 
   // Records `endpoint.set_name(name)` inside `caller`. The name applies to the
-  // channel that `bind` creates, through either end and in either order.
-  // Returns an error if the endpoint or its channel already has a different
-  // name, or if `endpoint` is the child end of a `forward`.
+  // channel that `bind` creates, through either end and in either order. If
+  // `caller` doesn't bind `endpoint`, or `endpoint` is `caller`'s own end of a
+  // `forward`, the name applies to `caller`'s port instead. Returns an error if
+  // the endpoint or its channel already has a different name, or if `endpoint`
+  // is the child end of a `forward`.
   absl::Status SetName(const ProcDef* caller, const InterpValue& endpoint,
                        std::string name, const Expr* expr,
                        const Invocation* origin, const FileTable& file_table);

@@ -173,13 +173,16 @@ class ChannelScope {
 
   // Creates the channel object, or array of channel objects, indicated by the
   // given parameter or proc member at the overall DSLX->IR conversion
-  // boundary. Channels at the boundary have only a send or receive side.
+  // boundary. Channels at the boundary have only a send or receive side. The
+  // channel name comes from `name` if given (in which case it must have been
+  // reserved via `ReserveSetName`), or else `param_or_member`.
   absl::StatusOr<ChannelOrArray> DefineBoundaryChannelOrArray(
       std::variant<const Param*, const StructMemberNode*> param_or_member,
       TypeInfo* type_info,
       std::optional<ChannelConfig> channel_config = std::nullopt,
       std::optional<ChannelStrictness> strictness = std::nullopt,
-      std::optional<FlowControl> flow_control = std::nullopt);
+      std::optional<FlowControl> flow_control = std::nullopt,
+      std::optional<std::string_view> name = std::nullopt);
 
   // Associates `name_def` as an alias of the channel or array defined by the
   // given `decl` that was previously passed to `DefineChannelOrArray`. This

@@ -50,6 +50,7 @@
 #include "xls/dslx/import_data.h"
 #include "xls/dslx/interp_value.h"
 #include "xls/dslx/interp_value_utils.h"
+#include "xls/dslx/type_system/channel_manager.h"
 #include "xls/dslx/type_system/deduce_utils.h"
 #include "xls/dslx/type_system/parametric_env.h"
 #include "xls/dslx/type_system/type.h"
@@ -904,13 +905,55 @@ class Visitor : public AstNodeVisitorWithDefault {
         std::optional<const StructDefBase*> proc_def,
         GetContainingStructOrProcDef(invocation, import_data_));
     if (proc_def.has_value()) {
-      ti_->AddProcDefSpawn(absl::down_cast<const ProcDef*>(*proc_def),
-                           external_initializer);
+      const auto* spawner = absl::down_cast<const ProcDef*>(*proc_def);
+      ti_->AddProcDefSpawn(spawner, external_initializer);
+      if (!IsTestProcDef(spawner)) {
+        XLS_RETURN_IF_ERROR(CheckSpawnedProcDoesNotNameOwnPorts(
+            spawner, external_initializer, invocation));
+      }
     }
     // Proc def spawns should be considered constexprs, but their value is just
     // the empty tuple. Downstream processes (e.g., bytecode interpreter, IR
     // converter) should already take care of spawns, ignoring the const value.
     ti_->NoteConstExpr(invocation, InterpValue::MakeTuple({}));
+    return absl::OkStatus();
+  }
+
+  // Only the spawning proc can name the channels it connects, so a child that
+  // names its own ports can't be spawned by a non-test proc.
+  absl::Status CheckSpawnedProcDoesNotNameOwnPorts(
+      const ProcDef* spawner, const InterpValue& external_initializer,
+      const Invocation* invocation) {
+    XLS_ASSIGN_OR_RETURN(
+        ProcInitializerWithTypeInfo canonical,
+        ti_->GetCanonicalProcInitializer(external_initializer));
+    const InterpValue::ProcInitializer& initializer =
+        canonical.initializer.GetProcInitializerOrDie();
+    const ProcDef* child = initializer.proc_def();
+    const ChannelManager& manager =
+        canonical.constructor_type_info->channel_manager();
+    for (const InterpValue& member : initializer.members()) {
+      for (const InterpValue& ref : GetLeafChannelReferences(member)) {
+        // `SetName` also records names on endpoints the child binds itself.
+        // Those name the child's internal channels, which it may do, not its
+        // ports.
+        if (manager.GetImplicitChannelDecl(child, ref).has_value()) {
+          continue;
+        }
+        if (absl::optional_ref<const IoObjectName> name =
+                manager.GetName(child, ref);
+            name.has_value()) {
+          return TypeInferenceErrorStatus(
+              invocation->span(), nullptr,
+              absl::Substitute(
+                  "`$0` spawns `$1`, which names its own port with `$2`; only "
+                  "the spawning proc can name the channels it connects.",
+                  spawner->identifier(), child->identifier(),
+                  name->origin->ToString()),
+              file_table_);
+        }
+      }
+    }
     return absl::OkStatus();
   }
 

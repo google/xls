@@ -4219,25 +4219,29 @@ absl::Status FunctionConverter::DefineProcDefChannelOrArray(
   if (bound_channel_or_array.has_value()) {
     channel_or_array = *bound_channel_or_array;
   } else {
-    if (definer->kind() == AstNodeKind::kStructMember) {
+    const bool is_member = definer->kind() == AstNodeKind::kStructMember;
+    const ChannelManager& channel_manager =
+        current_type_info_->channel_manager();
+    if (is_member && value.IsChannelArray()) {
       for (const InterpValue& channel_ref : GetLeafChannelReferences(value)) {
-        if (absl::optional_ref<const IoObjectName> name =
-                current_type_info_->channel_manager().GetName(proc_def,
-                                                              channel_ref);
-            name.has_value()) {
-          return IrConversionErrorStatus(
-              name->origin->span(),
-              "Naming a proc's own `Source` or `Sink` port is not supported "
-              "yet.",
-              file_table());
-        }
+        XLS_RETURN_IF_ERROR(CheckArrayElementNotNamed(
+            channel_manager.GetName(proc_def, channel_ref)));
       }
     }
+    // A name given to a member that `proc_def` doesn't bind names its port.
+    // Its name was reserved up front in `InitProcDefChannels`.
+    const absl::optional_ref<const IoObjectName> port_name =
+        is_member && !value.IsChannelArray()
+            ? channel_manager.GetName(proc_def, value)
+            : std::nullopt;
     XLS_ASSIGN_OR_RETURN(
         channel_or_array,
         channel_scope_->DefineBoundaryChannelOrArray(
             param_or_member, current_type_info_,
-            /* channel_config= */ std::nullopt, strictness, flow_control));
+            /* channel_config= */ std::nullopt, strictness, flow_control,
+            port_name.has_value()
+                ? std::optional<std::string_view>(port_name->name)
+                : std::nullopt));
   }
   SetNodeToChannelOrArray(node, channel_or_array);
 
@@ -4356,11 +4360,30 @@ absl::Status FunctionConverter::InitProcDefChannels(
                                                 GetParametricEnv());
   channel_scope_ = proc_def_channel_scope_.get();
 
+  // Reserve all explicit `set_name` names (both bound channels and own
+  // non-array ports) before defining any channels so collision checks are
+  // independent of member or `spawn()` order and unnamed channels never claim a
+  // reserved name.
+  const ChannelManager& channel_manager = current_type_info_->channel_manager();
   for (const ImplicitChannelDecl* decl :
-       current_type_info_->channel_manager().GetNamedImplicitChannelDecls(
-           proc_def)) {
+       channel_manager.GetNamedImplicitChannelDecls(proc_def)) {
     XLS_RETURN_IF_ERROR(channel_scope_->ReserveSetName(
         decl->name->name, decl->name->origin, proc_def));
+  }
+  for (const InterpValue& initializer : canonical_initializer.members()) {
+    if (!initializer.IsChannelReference()) {
+      continue;
+    }
+    if (channel_manager.GetImplicitChannelDecl(proc_def, initializer)
+            .has_value()) {
+      continue;
+    }
+    if (absl::optional_ref<const IoObjectName> port_name =
+            channel_manager.GetName(proc_def, initializer);
+        port_name.has_value()) {
+      XLS_RETURN_IF_ERROR(channel_scope_->ReserveSetName(
+          port_name->name, port_name->origin, proc_def));
+    }
   }
 
   XLS_ASSIGN_OR_RETURN(const Type* type,

@@ -196,6 +196,7 @@ absl::StatusOr<ChannelOrArray> ChannelScope::DefineChannelOrArrayInternal(
     // call-stack/module mangling. Reserved names skip the uniquer because
     // `ReserveSetName` already claimed them.
     if (is_reserved_name) {
+      XLS_RET_CHECK(reserved_set_names_.contains(short_name));
       base_channel_name = absl::StrCat("_", short_name);
     } else {
       base_channel_name =
@@ -289,7 +290,8 @@ absl::StatusOr<ChannelOrArray> ChannelScope::DefineBoundaryChannelOrArray(
     std::variant<const Param*, const StructMemberNode*> param_or_member,
     TypeInfo* type_info, std::optional<ChannelConfig> channel_config,
     std::optional<ChannelStrictness> strictness,
-    std::optional<FlowControl> flow_control) {
+    std::optional<FlowControl> flow_control,
+    std::optional<std::string_view> name) {
   XLS_RET_CHECK(function_context_.has_value());
   std::string_view short_name;
   ChannelTypeAnnotation* type_annot = nullptr;
@@ -308,6 +310,9 @@ absl::StatusOr<ChannelOrArray> ChannelScope::DefineBoundaryChannelOrArray(
     short_name = member->name();
     type_annot = IoObjectToChannelTypeAnnotation(member->type());
   }
+  if (name.has_value()) {
+    short_name = *name;
+  }
   XLS_ASSIGN_OR_RETURN(xls::Type * ir_type,
                        GetPayloadIrType(type_annot, type_info));
   ChannelOps op = type_annot->direction() == ChannelDirection::kIn
@@ -317,7 +322,8 @@ absl::StatusOr<ChannelOrArray> ChannelScope::DefineBoundaryChannelOrArray(
       ChannelOrArray channel_or_array,
       DefineChannelOrArrayInternal(
           short_name, op, ir_type, channel_config, type_annot->dims(),
-          /*interface_channel=*/true, strictness, flow_control));
+          /*interface_channel=*/true, strictness, flow_control,
+          /*is_reserved_name=*/name.has_value()));
   XLS_RETURN_IF_ERROR(DefineProtoChannelOrArray(channel_or_array, type_annot,
                                                 ir_type, type_info));
   return channel_or_array;

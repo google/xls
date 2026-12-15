@@ -9296,8 +9296,9 @@ impl Top {
                                  "io object array can't be named yet.")));
 }
 
-TEST_F(IrConverterTest, ProcDefSetNameOnOwnPortIsError) {
-  EXPECT_THAT(ConvertModuleForTest(absl::StrCat(kIoLoopbackProc, R"(
+TEST_F(IrConverterTest, ProcDefSetNameOnForwardedOwnPort) {
+  XLS_ASSERT_OK_AND_ASSIGN(
+      std::string ir, ConvertModuleForTest(absl::StrCat(kIoLoopbackProc, R"(
 proc Top { input: Source<u32>, output: Sink<u32> }
 impl Top {
   fn new() -> Self {
@@ -9310,10 +9311,131 @@ impl Top {
     top
   }
 }
-)")),
+)")));
+  EXPECT_THAT(ir, HasSubstr("proc __test_module__Top_next<_x: bits[32] in, "
+                            "_output: bits[32] out>"));
+  EXPECT_THAT(ir, HasSubstr("chan_interface _x("));
+  EXPECT_THAT(ir, HasSubstr("proc_instantiation __test_module__Loopback_next_"
+                            "inst(_x, _output, "));
+}
+
+// A `#[test]` proc may spawn a proc that names its own ports.
+TEST_F(IrConverterTest, ProcDefSetNameOnPortOfProcSpawnedByTestProc) {
+  auto import_data = CreateImportDataForTest();
+  XLS_ASSERT_OK_AND_ASSIGN(
+      std::string ir,
+      ConvertOneFunctionForTest(R"(
+#![feature(io_objects)]
+proc Child { input: Source<u32>, output: Sink<u32> }
+impl Child {
+  fn new() -> Self {
+    let c = Child {};
+    c.input.set_name("child_in");
+    c
+  }
+}
+
+#[test]
+proc TestChild {
+  terminator: chan<bool> out,
+  to_c: Sink<u32>,
+  from_c: Source<u32>
+}
+impl TestChild {
+  fn new(terminator: chan<bool> out) -> Self {
+    let t = TestChild { terminator };
+    let c = Child::new();
+    t.to_c.bind(c.input);
+    c.output.bind(t.from_c);
+    c.spawn();
+    t
+  }
+}
+)",
+                                "TestChild", import_data,
+                                ConvertOptions{
+                                    .emit_positions = false,
+                                    .convert_tests = true,
+                                    .lower_to_proc_scoped_channels = true,
+                                }));
+  EXPECT_THAT(ir, HasSubstr("chan_interface _child_in("));
+  EXPECT_THAT(ir, HasSubstr("chan _to_c("));
+}
+
+// A `#[cfg(test)]` proc may spawn a proc that names its own ports.
+TEST_F(IrConverterTest, ProcDefSetNameOnPortOfProcSpawnedByCfgTestProc) {
+  auto import_data = CreateImportDataForTest();
+  XLS_ASSERT_OK_AND_ASSIGN(
+      std::string ir,
+      ConvertOneFunctionForTest(R"(
+#![feature(io_objects)]
+proc Child { input: Source<u32>, output: Sink<u32> }
+impl Child {
+  fn new() -> Self {
+    let c = Child {};
+    c.input.set_name("child_in");
+    c
+  }
+}
+
+#[cfg(test)]
+proc TestChild {
+  terminator: chan<bool> out,
+  to_c: Sink<u32>,
+  from_c: Source<u32>
+}
+impl TestChild {
+  fn new(terminator: chan<bool> out) -> Self {
+    let t = TestChild { terminator };
+    let c = Child::new();
+    t.to_c.bind(c.input);
+    c.output.bind(t.from_c);
+    c.spawn();
+    t
+  }
+}
+)",
+                                "TestChild", import_data,
+                                ConvertOptions{
+                                    .emit_positions = false,
+                                    .convert_tests = true,
+                                    .lower_to_proc_scoped_channels = true,
+                                }));
+  EXPECT_THAT(ir, HasSubstr("chan_interface _child_in("));
+  EXPECT_THAT(ir, HasSubstr("chan _to_c("));
+}
+
+TEST_F(IrConverterTest, ProcDefSetNameOnPortAlreadyUsedIsError) {
+  EXPECT_THAT(ConvertModuleForTest(R"(#![feature(io_objects)]
+proc Top { a: Source<u32>, b: Source<u32> }
+impl Top {
+  fn new() -> Self {
+    let top = Top {};
+    top.a.set_name("x");
+    top.b.set_name("x");
+    top
+  }
+}
+)"),
               StatusIs(absl::StatusCode::kInternal,
-                       HasSubstr("Naming a proc's own `Source` or `Sink` port "
-                                 "is not supported yet.")));
+                       HasSubstr("Channel name `x` is already used in proc "
+                                 "`Top`.")));
+}
+
+TEST_F(IrConverterTest, ProcDefSetNameOnPortArrayElementIsError) {
+  EXPECT_THAT(ConvertModuleForTest(R"(#![feature(io_objects)]
+proc Top { ins: Source<u32>[2] }
+impl Top {
+  fn new() -> Self {
+    let top = Top {};
+    top.ins[0].set_name("x");
+    top
+  }
+}
+)"),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("A channel that connects to an element of an "
+                                 "io object array can't be named yet.")));
 }
 
 TEST_F(IrConverterTest, ProcDefSetNameOfChildInternallyBoundEndpointIsError) {

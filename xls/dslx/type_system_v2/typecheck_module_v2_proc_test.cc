@@ -2147,6 +2147,63 @@ fn name(s: Sink<u32>) { s.set_name("x") }
                   HasSubstr("`set_name` can only be called in a proc impl.")));
 }
 
+// The spawn check reads names from each instance's own type info, so spawning
+// `Child<false>` (whose `set_name` branch is not taken) is allowed.
+TEST(TypecheckV2ProcTest, SpawnedParametricProcNotNamingOwnPortIsAllowed) {
+  XLS_EXPECT_OK(TypecheckV2(R"(
+#![feature(io_objects)]
+proc Child<F: bool> { input: Source<u32>, output: Sink<u32> }
+impl Child<F> {
+  fn new() -> Self {
+    let c = Child<F> {};
+    const if F { c.input.set_name("child_in"); } else { () };
+    c
+  }
+}
+proc Top { to_child: Sink<u32>, from_child: Source<u32> }
+impl Top {
+  fn new() -> Self {
+    let top = Top {};
+    let c = Child<false>::new();
+    top.to_child.bind(c.input);
+    c.output.bind(top.from_child);
+    c.spawn();
+    top
+  }
+}
+)"));
+}
+
+// Spawning `Child<true>` (whose `set_name` branch is taken) is rejected.
+TEST(TypecheckV2ProcTest, SpawnedParametricProcNamingOwnPortIsRejected) {
+  EXPECT_THAT(R"(
+#![feature(io_objects)]
+proc Child<F: bool> { input: Source<u32>, output: Sink<u32> }
+impl Child<F> {
+  fn new() -> Self {
+    let c = Child<F> {};
+    const if F { c.input.set_name("child_in"); } else { () };
+    c
+  }
+}
+proc Top { to_child: Sink<u32>, from_child: Source<u32> }
+impl Top {
+  fn new() -> Self {
+    let top = Top {};
+    let c = Child<true>::new();
+    top.to_child.bind(c.input);
+    c.output.bind(top.from_child);
+    c.spawn();
+    top
+  }
+}
+)",
+              TypecheckFails(HasSubstr(
+                  "`Top` spawns `Child`, which names its own port with "
+                  "`c.input.set_name(\"child_in\")`; only the spawning proc "
+                  "can name the channels it connects.")));
+}
+
 TEST(TypecheckV2ProcTest, ProcDefWithArrayTypeAliasState) {
   EXPECT_THAT(R"(
 #![feature(explicit_state_access)]
