@@ -729,6 +729,160 @@ class InferenceTableConverterImpl : public InferenceTableConverter,
                             function_type->return_type());
   }
 
+  struct ParametricFunctionSignature {
+    bool canonicalized;
+    const FunctionTypeAnnotation* parametric_free_function_type;
+  };
+
+  // Canonicalizes `invocation_context` with `env`, populates any enclosing
+  // parametric impl generic/alias bindings, and resolves the
+  // `parametric_free_function_type` for `function_and_target_object`.
+  absl::StatusOr<ParametricFunctionSignature>
+  ResolveParametricFunctionSignature(
+      const FunctionAndTargetObject& function_and_target_object,
+      ParametricContext* invocation_context, ParametricEnv env,
+      std::optional<const Function*> caller,
+      std::optional<const ParametricContext*> caller_context,
+      std::optional<const AstNode*> context_node) {
+    const Function* function = function_and_target_object.function;
+    const bool canonicalized = table_.MapToCanonicalInvocationTypeInfo(
+        invocation_context, std::move(env));
+
+    // Set a parametric-free RHS for each struct/proc generic type parameter
+    // and impl type alias in the invocation context.
+    if (function->impl().has_value() && (*function->impl())->IsParametric()) {
+      XLS_ASSIGN_OR_RETURN(
+          std::optional<StructOrProcRef> struct_or_proc_ref,
+          GetStructOrProcRef((*function->impl())->struct_ref(), import_data_));
+      XLS_RET_CHECK(struct_or_proc_ref.has_value());
+      for (const ParametricBinding* binding :
+           struct_or_proc_ref->def->parametric_bindings()) {
+        if (binding->type_annotation()->IsAnnotation<GenericTypeAnnotation>()) {
+          XLS_ASSIGN_OR_RETURN(
+              const TypeAnnotation* generic_type,
+              table_.GetGenericType(
+                  function_and_target_object.target_struct_context,
+                  binding->name_def()));
+          XLS_RETURN_IF_ERROR(
+              table_.AddTypeAnnotationToVariableForParametricContext(
+                  invocation_context, binding, generic_type));
+        }
+      }
+      for (const TypeAlias* alias : (*function->impl())->GetTypeAliases()) {
+        const NameRef* variable = *table_.GetTypeVariable(alias);
+        XLS_ASSIGN_OR_RETURN(
+            const TypeAnnotation* actual_alias_type,
+            GetParametricFreeStructMemberType(
+                function_and_target_object.target_struct_context,
+                *struct_or_proc_ref, &alias->type_annotation()));
+        VLOG(5) << "Alias `" << alias->ToString()
+                << "` has parametric-free type `"
+                << actual_alias_type->ToString()
+                << "` for context: " << ToString(invocation_context);
+        XLS_RETURN_IF_ERROR(
+            table_.AddTypeAnnotationToVariableForParametricContext(
+                invocation_context, variable, actual_alias_type));
+      }
+    }
+
+    const FunctionTypeAnnotation* parametric_free_function_type = nullptr;
+    if (canonicalized) {
+      parametric_free_function_type =
+          std::get<ParametricInvocationDetails>(invocation_context->details())
+              .parametric_free_function_type;
+    } else {
+      // Apply the parametric-free formal types to the arguments and convert
+      // them.
+      absl::flat_hash_map<const NameDef*, ExprOrType> value_exprs;
+      XLS_ASSIGN_OR_RETURN(value_exprs,
+                           table_.GetParametricValueExprs(invocation_context));
+      if (function_and_target_object.target_struct_context.has_value()) {
+        absl::flat_hash_map<const NameDef*, ExprOrType>
+            parametrics_and_constants;
+        XLS_ASSIGN_OR_RETURN(
+            parametrics_and_constants,
+            GetStructParametricAndConstantMap(
+                *function_and_target_object.target_struct_context));
+        value_exprs.merge(parametrics_and_constants);
+      }
+      parametric_free_function_type =
+          CreateFunctionTypeAnnotation(module_, *function);
+      const FunctionTypeAnnotation* original_function_type =
+          parametric_free_function_type;
+      XLS_ASSIGN_OR_RETURN(
+          const TypeAnnotation* parametric_free_type,
+          GetParametricFreeType(parametric_free_function_type, value_exprs,
+                                invocation_context->self_type(),
+                                /*clone_if_no_parametrics=*/true));
+      table_.SetAnnotationFlag(parametric_free_type,
+                               TypeInferenceFlag::kFormalFunctionType);
+      XLS_RETURN_IF_ERROR(
+          ConvertSubtree(parametric_free_type, caller, caller_context));
+
+      XLS_ASSIGN_OR_RETURN(
+          parametric_free_type,
+          resolver_->ResolveIndirectTypeAnnotations(
+              invocation_context, context_node, parametric_free_type,
+              TypeAnnotationFilter::None()));
+
+      // In the case of a lambda function with an implicit return, we need to
+      // resolve the return type from the function body before proceeding.
+      if (function->tag() == FunctionTag::kGeneratedFromLambda) {
+        XLS_ASSIGN_OR_RETURN(
+            parametric_free_type,
+            ResolveImplicitReturnFromBody(
+                original_function_type, parametric_free_type,
+                function_and_target_object.target_struct_context, function,
+                invocation_context));
+      }
+
+      // In a context such as a parametric proc, where parametric-dependent type
+      // aliases may be used in a function signature, the resolution of indirect
+      // annotations in the signature may introduce parametrics, which we also
+      // want to get rid of. For example, `(value_t) -> value_t` is overtly
+      // parametric-free but could resolve to `(uN[N]) -> uN[N]` if `value_t` is
+      // a parametric proc-level alias. We then need to replace the resulting
+      // `N`s.
+      XLS_ASSIGN_OR_RETURN(
+          parametric_free_type,
+          GetParametricFreeType(parametric_free_type, value_exprs,
+                                invocation_context->self_type(),
+                                /*clone_if_no_parametrics=*/false));
+
+      parametric_free_function_type =
+          absl::down_cast<const FunctionTypeAnnotation*>(parametric_free_type);
+      table_.SetAnnotationFlag(parametric_free_function_type,
+                               TypeInferenceFlag::kFormalFunctionType);
+      invocation_context->SetParametricFreeFunctionType(
+          parametric_free_function_type);
+    }
+
+    return ParametricFunctionSignature{
+        .canonicalized = canonicalized,
+        .parametric_free_function_type = parametric_free_function_type};
+  }
+
+  // Converts the body of `function` in `invocation_context` and populates its
+  // enclosing struct/member types when not already canonicalized.
+  absl::Status ConvertParametricFunctionBody(
+      const Function* function, ParametricContext* invocation_context,
+      bool canonicalized) {
+    if (canonicalized) {
+      return absl::OkStatus();
+    }
+    XLS_RETURN_IF_ERROR(ConvertSubtree(function, function, invocation_context));
+
+    // The type of the enclosing struct, if any, must also be reachable from the
+    // TI of the function.
+    XLS_ASSIGN_OR_RETURN(std::optional<const StructDefBase*> struct_def,
+                         GetStructOrProcDef(function, import_data_));
+    if (struct_def.has_value()) {
+      XLS_RETURN_IF_ERROR(GenerateStructAndMemberTypes(
+          *struct_def, invocation_context, invocation_context->type_info()));
+    }
+    return absl::OkStatus();
+  }
+
   absl::Status ConvertParametricInvocation(
       const Invocation* invocation,
       std::optional<const ParametricContext*> caller_context,
@@ -829,45 +983,6 @@ class InferenceTableConverterImpl : public InferenceTableConverter,
                          GenerateParametricFunctionEnv(
                              function_and_target_object.target_struct_context,
                              invocation_context, invocation));
-    const bool canonicalized = table_.MapToCanonicalInvocationTypeInfo(
-        invocation_context, std::move(env));
-
-    // Set a parametric-free RHS for each struct/proc generic type parameter
-    // and impl type alias in the invocation context.
-    if (function->impl().has_value() && (*function->impl())->IsParametric()) {
-      XLS_ASSIGN_OR_RETURN(
-          std::optional<StructOrProcRef> struct_or_proc_ref,
-          GetStructOrProcRef((*function->impl())->struct_ref(), import_data_));
-      XLS_RET_CHECK(struct_or_proc_ref.has_value());
-      for (const ParametricBinding* binding :
-           struct_or_proc_ref->def->parametric_bindings()) {
-        if (binding->type_annotation()->IsAnnotation<GenericTypeAnnotation>()) {
-          XLS_ASSIGN_OR_RETURN(
-              const TypeAnnotation* generic_type,
-              table_.GetGenericType(
-                  function_and_target_object.target_struct_context,
-                  binding->name_def()));
-          XLS_RETURN_IF_ERROR(
-              table_.AddTypeAnnotationToVariableForParametricContext(
-                  invocation_context, binding, generic_type));
-        }
-      }
-      for (const TypeAlias* alias : (*function->impl())->GetTypeAliases()) {
-        const NameRef* variable = *table_.GetTypeVariable(alias);
-        XLS_ASSIGN_OR_RETURN(
-            const TypeAnnotation* actual_alias_type,
-            GetParametricFreeStructMemberType(
-                function_and_target_object.target_struct_context,
-                *struct_or_proc_ref, &alias->type_annotation()));
-        VLOG(5) << "Alias `" << alias->ToString()
-                << "` has parametric-free type `"
-                << actual_alias_type->ToString()
-                << "` for context: " << ToString(invocation_context);
-        XLS_RETURN_IF_ERROR(
-            table_.AddTypeAnnotationToVariableForParametricContext(
-                invocation_context, variable, actual_alias_type));
-      }
-    }
 
     // For an instance method call like `some_object.parametric_fn(args)`, type
     // checking will annotate the callee node, `some_object.parametric_fn` as
@@ -890,77 +1005,14 @@ class InferenceTableConverterImpl : public InferenceTableConverter,
       }
     }
 
-    const FunctionTypeAnnotation* parametric_free_function_type = nullptr;
-    if (canonicalized) {
-      parametric_free_function_type =
-          std::get<ParametricInvocationDetails>(invocation_context->details())
-              .parametric_free_function_type;
-    } else {
-      // Apply the parametric-free formal types to the arguments and convert
-      // them.
-      absl::flat_hash_map<const NameDef*, ExprOrType> value_exprs;
-      XLS_ASSIGN_OR_RETURN(value_exprs,
-                           table_.GetParametricValueExprs(invocation_context));
-      if (function_and_target_object.target_struct_context.has_value()) {
-        absl::flat_hash_map<const NameDef*, ExprOrType>
-            parametrics_and_constants;
-        XLS_ASSIGN_OR_RETURN(
-            parametrics_and_constants,
-            GetStructParametricAndConstantMap(
-                *function_and_target_object.target_struct_context));
-        value_exprs.merge(parametrics_and_constants);
-      }
-      parametric_free_function_type =
-          CreateFunctionTypeAnnotation(module_, *function);
-      const FunctionTypeAnnotation* original_function_type =
-          parametric_free_function_type;
-      XLS_ASSIGN_OR_RETURN(
-          const TypeAnnotation* parametric_free_type,
-          GetParametricFreeType(parametric_free_function_type, value_exprs,
-                                invocation_context->self_type(),
-                                /*clone_if_no_parametrics=*/true));
-      table_.SetAnnotationFlag(parametric_free_type,
-                               TypeInferenceFlag::kFormalFunctionType);
-      XLS_RETURN_IF_ERROR(
-          ConvertSubtree(parametric_free_type, caller, caller_context));
+    XLS_ASSIGN_OR_RETURN(
+        ParametricFunctionSignature signature,
+        ResolveParametricFunctionSignature(function_and_target_object,
+                                           invocation_context, std::move(env),
+                                           caller, caller_context, invocation));
+    const FunctionTypeAnnotation* parametric_free_function_type =
+        signature.parametric_free_function_type;
 
-      XLS_ASSIGN_OR_RETURN(
-          parametric_free_type,
-          resolver_->ResolveIndirectTypeAnnotations(
-              invocation_context, invocation, parametric_free_type,
-              TypeAnnotationFilter::None()));
-
-      // In the case of a lambda function with an implicit return, we need to
-      // resolve the return type from the function body before proceeding.
-      if (function->tag() == FunctionTag::kGeneratedFromLambda) {
-        XLS_ASSIGN_OR_RETURN(
-            parametric_free_type,
-            ResolveImplicitReturnFromBody(
-                original_function_type, parametric_free_type,
-                function_and_target_object.target_struct_context, function,
-                invocation_context));
-      }
-
-      // In a context such as a parametric proc, where parametric-dependent type
-      // aliases may be used in a function signature, the resolution of indirect
-      // annotations in the signature may introduce parametrics, which we also
-      // want to get rid of. For example, `(value_t) -> value_t` is overtly
-      // parametric-free but could resolve to `(uN[N]) -> uN[N]` if `value_t` is
-      // a parametric proc-level alias. We then need to replace the resulting
-      // `N`s.
-      XLS_ASSIGN_OR_RETURN(
-          parametric_free_type,
-          GetParametricFreeType(parametric_free_type, value_exprs,
-                                invocation_context->self_type(),
-                                /*clone_if_no_parametrics=*/false));
-
-      parametric_free_function_type =
-          absl::down_cast<const FunctionTypeAnnotation*>(parametric_free_type);
-      table_.SetAnnotationFlag(parametric_free_function_type,
-                               TypeInferenceFlag::kFormalFunctionType);
-      invocation_context->SetParametricFreeFunctionType(
-          parametric_free_function_type);
-    }
     // Skip adding type info for `map` invocations because the invocation type
     // info expected by IR conversion is that for the passed in mapper function,
     // which is generated by `CreateMapperFunctionType`.
@@ -996,15 +1048,8 @@ class InferenceTableConverterImpl : public InferenceTableConverter,
     XLS_RETURN_IF_ERROR(AddAnnotationsAndConvertParameters(
         parametric_free_function_type, actual_args, caller_context, caller));
 
-    // Convert the actual parametric function in the context of this invocation,
-    // and finally, convert the invocation node. If the function is in a proc,
-    // we need that proc's type info to be on the proc type info stack while
-    // converting the function.
-    std::unique_ptr<ProcTypeInfoFrame> proc_type_info_frame;
-    if (!canonicalized) {
-      XLS_RETURN_IF_ERROR(
-          ConvertSubtree(function, function, invocation_context));
-    }
+    XLS_RETURN_IF_ERROR(ConvertParametricFunctionBody(
+        function, invocation_context, signature.canonicalized));
     XLS_RETURN_IF_ERROR(AddFunctionalArgumentTypes(
         invocation, parametric_free_function_type->param_types(), actual_args,
         caller, caller_context));
@@ -1043,15 +1088,8 @@ class InferenceTableConverterImpl : public InferenceTableConverter,
           init_value));
     }
 
-    // The type of the enclosing struct, if any, must also be reachable from the
-    // TI of the function.
     XLS_ASSIGN_OR_RETURN(std::optional<const StructDefBase*> struct_def,
                          GetStructOrProcDef(function, import_data_));
-    if (struct_def.has_value()) {
-      XLS_RETURN_IF_ERROR(GenerateStructAndMemberTypes(
-          *struct_def, invocation_context, invocation_type_info));
-    }
-
     // If we have just converted the constructor of some parametric ProcDef, we
     // should also convert next(), because it will not be automatically
     // traversed. To do this, we create a synthetic invocation of next(). The
