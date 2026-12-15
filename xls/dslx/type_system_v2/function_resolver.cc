@@ -264,8 +264,8 @@ class FunctionResolverImpl : public FunctionResolver {
             absl::down_cast<const Param*>(function_node)
                 ->type_annotation()
                 ->IsAnnotation<FunctionTypeAnnotation>()) {
-          fn = CreateStubForFunctionalParam(
-              absl::down_cast<const Param*>(function_node));
+          const auto* param = absl::down_cast<const Param*>(function_node);
+          fn = GetOrCreateFunctionalParamStub(param);
         } else {
           return TypeInferenceErrorStatus(
               callee->span(), nullptr,
@@ -293,10 +293,16 @@ class FunctionResolverImpl : public FunctionResolver {
   }
 
  private:
-  // Creates a stub `Function` with the signature of the given function-typed
-  // `param`, so that invocations of `param` within the body of its owning
-  // function can be type checked independently of any actual argument.
-  const Function* CreateStubForFunctionalParam(const Param* param) {
+  // Returns a stub `Function` representing the function-typed `param`, creating
+  // it on first use. The same stub must be returned on every resolution of the
+  // param, because an invocation of it may be converted more than once (e.g.
+  // when it is an argument to a parametric function), and `TypeInfo` requires
+  // the recorded callee of an invocation to be stable.
+  const Function* GetOrCreateFunctionalParamStub(const Param* param) {
+    auto it = functional_param_stubs_.find(param);
+    if (it != functional_param_stubs_.end()) {
+      return it->second;
+    }
     const auto* fn_type =
         param->type_annotation()->AsAnnotation<FunctionTypeAnnotation>();
     std::vector<Param*> params;
@@ -308,12 +314,14 @@ class FunctionResolverImpl : public FunctionResolver {
                                 absl::Substitute("param_$0", i), nullptr),
           const_cast<TypeAnnotation*>(param_type)));
     }
-    return module_.Make<Function>(
+    const Function* fn = module_.Make<Function>(
         param->span(), param->name_def(), std::vector<ParametricBinding*>{},
         params, fn_type->return_type(),
         module_.Make<StatementBlock>(param->span(), std::vector<Statement*>{},
                                      /*trailing_semi=*/true),
         FunctionTag::kNormal, /*is_public=*/false, /*is_stub=*/true);
+    functional_param_stubs_.emplace(param, fn);
+    return fn;
   }
 
   absl::StatusOr<Trait*> ResolveTrait(const Span& span, std::string_view name) {
@@ -344,6 +352,9 @@ class FunctionResolverImpl : public FunctionResolver {
       const StructDef*,
       absl::flat_hash_set<std::optional<const ParametricContext*>>>
       parametric_contexts_with_completed_derivation_;
+
+  // Stub functions created for invocations of function-typed params.
+  absl::flat_hash_map<const Param*, const Function*> functional_param_stubs_;
 };
 
 }  // namespace

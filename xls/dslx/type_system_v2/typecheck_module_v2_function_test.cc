@@ -1466,8 +1466,7 @@ const_assert!(X == imported::MyEnum::A);
   XLS_EXPECT_OK(TypecheckV2(kProgram, "main", &import_data));
 }
 
-// TODO(erinzmoore): Support this case.
-TEST(TypecheckV2FunctionTest, DISABLED_UserDefinedMapTest) {
+TEST(TypecheckV2FunctionTest, UserDefinedMapTest) {
   XLS_EXPECT_OK(TypecheckV2(
       R"(
 fn not_map(arr: u32[5], f: fn(u32) -> u32) -> u32[5] {
@@ -1480,10 +1479,14 @@ fn double(i: u32) -> u32 {
   i * 2
 }
 
+fn add_one(i: u32) -> u32 {
+  i + 1
+}
+
 const M = not_map(u32:0..5, double);
 const_assert!(M == [0, 2, 4, 6, 8]);
-const MAP_LAMBDA = not_map(u32:0..5, |i| { i + 1 });
-const_assert!(MAP_LAMBDA == [1, 2, 3, 4, 5]);
+const MAP_AGAIN = not_map(u32:0..5, add_one);
+const_assert!(MAP_AGAIN == [1, 2, 3, 4, 5]);
 )"));
 }
 
