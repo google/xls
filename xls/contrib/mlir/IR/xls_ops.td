@@ -2380,7 +2380,8 @@ def Xls_AssertOp : Xls_Op<"assert"> {
     Emits an assert event.
 
     It takes a token, a condition, a message, and an optional label.
-    The assert triggers if the condition is false.
+    The assert triggers if the condition is false. If present, the label must
+    not be empty; omit it instead.
   }];
   let arguments = (ins
     Xls_TokenType:$tkn,
@@ -2394,6 +2395,7 @@ def Xls_AssertOp : Xls_Op<"assert"> {
   let assemblyFormat = [{
     $tkn `,` $condition `,` $message (`,` $label^)? attr-dict
   }];
+  let hasVerifier = 1;
 }
 
 def Xls_CoverOp : Xls_Op<"cover"> {
@@ -2402,7 +2404,7 @@ def Xls_CoverOp : Xls_Op<"cover"> {
     Records the number of times the given 'condition' evaluates to true. When
     lowered to SystemVerilog, the 'label' becomes an identifier that should be
     unique within the scope of emission, though uniqueness is not enforced by
-    either MLIR or XLS.
+    either MLIR or XLS. The label must not be empty.
 
     The op has no return value, which is noteworthy for two reasons: (1) Unlike
     `xls.assert`, `xls.cover` does not take a token input and does not produce a
@@ -2418,6 +2420,7 @@ def Xls_CoverOp : Xls_Op<"cover"> {
   let assemblyFormat = [{
     $condition `,` $label attr-dict
   }];
+  let hasVerifier = 1;
 }
 
 def Xls_GateOp :
