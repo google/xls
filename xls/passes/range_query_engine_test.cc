@@ -2981,5 +2981,102 @@ TEST_F(RangeQueryEngineTest, MaxMinUnsignedValue) {
   EXPECT_EQ(engine.MinUnsignedValue(xy.node()), UBits(3, 8));
 }
 
+// Returns `RangeData` for a node known to be exactly `value`.
+RangeData PreciseRangeData(Node* n, const Bits& value) {
+  return RangeData{
+      .ternary = ternary_ops::BitsToTernary(value),
+      .interval_set = BitsLTT(n, {Interval::Precise(value)}),
+  };
+}
+
+TEST_F(RangeQueryEngineTest, AddOfUMulpUsesMulOperands) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(8));
+  BValue y = fb.Param("y", p->GetBitsType(8));
+  BValue umulp = fb.UMulp(x, y, /*width=*/8);
+  BValue sum = fb.Add(fb.TupleIndex(umulp, 0), fb.TupleIndex(umulp, 1));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  // Range analysis should use the umulp operands rather than the unconstrained
+  // partial products.
+  RangeQueryEngine engine;
+  engine.SetIntervalSetTree(
+      x.node(), BitsLTT(x.node(), {Interval(UBits(3, 8), UBits(5, 8))}));
+  engine.SetIntervalSetTree(
+      y.node(), BitsLTT(y.node(), {Interval(UBits(2, 8), UBits(4, 8))}));
+  XLS_ASSERT_OK(engine.Populate(f));
+  EXPECT_EQ(engine.GetIntervalSetTree(sum.node()),
+            BitsLTT(sum.node(), {Interval::Precise(UBits(6, 8)),
+                                 Interval(UBits(8, 8), UBits(10, 8)),
+                                 Interval::Precise(UBits(12, 8)),
+                                 Interval(UBits(15, 8), UBits(16, 8)),
+                                 Interval::Precise(UBits(20, 8))}));
+}
+
+TEST_F(RangeQueryEngineTest, AddOfUMulpWithKnownPartialProductIsSound) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(8));
+  BValue y = fb.Param("y", p->GetBitsType(8));
+  BValue umulp = fb.UMulp(x, y, /*width=*/8);
+  BValue p1 = fb.TupleIndex(umulp, 1);
+  BValue sum = fb.Add(fb.TupleIndex(umulp, 0), p1);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  // Constraining a partial product (e.g., p1 == 0) must not collapse p0 + p1 to
+  // 0 by multiplying the partial products together.
+  RangeQueryEngine engine;
+  LambdaRangeGivens givens(f, [&](const Node* n) -> std::optional<RangeData> {
+    if (n == x.node()) {
+      return PreciseRangeData(x.node(), UBits(13, 8));
+    }
+    if (n == y.node()) {
+      return PreciseRangeData(y.node(), UBits(6, 8));
+    }
+    if (n == p1.node()) {
+      return PreciseRangeData(p1.node(), UBits(0, 8));
+    }
+    return std::nullopt;
+  });
+  XLS_ASSERT_OK(engine.PopulateWithGivens(givens));
+  EXPECT_EQ(engine.GetIntervalSetTree(sum.node()),
+            BitsLTT(sum.node(), {Interval::Precise(UBits(78, 8))}));
+}
+
+TEST_F(RangeQueryEngineTest, AddOfUMulpWithConflictingGivensDoesNotCrash) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(8));
+  BValue y = fb.Param("y", p->GetBitsType(8));
+  BValue umulp = fb.UMulp(x, y, /*width=*/8);
+  BValue p0 = fb.TupleIndex(umulp, 0);
+  BValue p1 = fb.TupleIndex(umulp, 1);
+  BValue sum = fb.Add(p0, p1);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  // Conflicting givens (e.g., an unreachable branch where p0 + p1 != x * y)
+  // must not crash with an empty IntervalSet.
+  RangeQueryEngine engine;
+  LambdaRangeGivens givens(f, [&](const Node* n) -> std::optional<RangeData> {
+    if (n == x.node()) {
+      return PreciseRangeData(x.node(), UBits(13, 8));
+    }
+    if (n == y.node()) {
+      return PreciseRangeData(y.node(), UBits(6, 8));
+    }
+    if (n == p0.node()) {
+      return PreciseRangeData(p0.node(), UBits(1, 8));
+    }
+    if (n == p1.node()) {
+      return PreciseRangeData(p1.node(), UBits(2, 8));
+    }
+    return std::nullopt;
+  });
+  XLS_ASSERT_OK(engine.PopulateWithGivens(givens));
+  EXPECT_EQ(engine.GetIntervalSetTree(sum.node()),
+            BitsLTT(sum.node(), {Interval::Precise(UBits(3, 8))}));
+}
+
 }  // namespace
 }  // namespace xls

@@ -385,8 +385,15 @@ absl::Status RangeQueryVisitor::HandleAdd(BinOp* add) {
       lhs->As<TupleIndex>()->index() != rhs->As<TupleIndex>()->index() &&
       lhs->operand(0) == rhs->operand(0) &&
       lhs->operand(0)->op() == Op::kUMulp) {
-    return SetIntervalSet(
-        add, interval_ops::UMul(l, r, add->GetType()->GetFlatBitCount()));
+    Node* umulp = lhs->operand(0);
+    ASSIGN_INTERVAL_SET_REF_OR_RETURN(mul_l, umulp->operand(0));
+    ASSIGN_INTERVAL_SET_REF_OR_RETURN(mul_r, umulp->operand(1));
+    IntervalSet add_intervals = interval_ops::Add(l, r);
+    IntervalSet combined = IntervalSet::Intersect(
+        add_intervals,
+        interval_ops::UMul(mul_l, mul_r, add->GetType()->GetFlatBitCount()));
+    return SetIntervalSet(add, combined.IsEmpty() ? std::move(add_intervals)
+                                                  : std::move(combined));
   }
 
   return SetIntervalSet(add, interval_ops::Add(l, r));
