@@ -39,10 +39,13 @@
 namespace xls {
 namespace {
 
+using ::absl_testing::IsOkAndHolds;
 using ::absl_testing::StatusIs;
 using ::testing::AllOf;
 using ::testing::Contains;
+using ::testing::FloatEq;
 using ::testing::HasSubstr;
+using ::testing::Optional;
 using ::testing::Pair;
 using ::testing::UnorderedElementsAre;
 using ::testing::VariantWith;
@@ -219,6 +222,85 @@ TEST_F(SchedulingOptionsTest, SetUpSchedulingOptionsWithIOConstraints) {
   EXPECT_THAT(SetUpSchedulingOptions(invalid_proto, /*p=*/nullptr),
               StatusIs(absl::StatusCode::kInvalidArgument,
                        HasSubstr("Could not parse IO constraint")));
+}
+
+MATCHER_P(HasSdcSolutionTolerance, value, "") {
+  return ::testing::ExplainMatchResult(value, arg.sdc_solution_tolerance(),
+                                       result_listener);
+}
+
+MATCHER_P(HasDynamicThroughputObjectiveWeight, value, "") {
+  return ::testing::ExplainMatchResult(
+      value, arg.dynamic_throughput_objective_weight(), result_listener);
+}
+
+MATCHER_P(HasFdoRefinementStochasticRatio, value, "") {
+  return ::testing::ExplainMatchResult(
+      value, arg.fdo_refinement_stochastic_ratio(), result_listener);
+}
+
+TEST_F(SchedulingOptionsTest, SdcSolutionToleranceValidation) {
+  auto set_up = [](double tolerance) {
+    SchedulingOptionsFlagsProto proto;
+    proto.set_sdc_solution_tolerance(tolerance);
+    return SetUpSchedulingOptions(proto, /*p=*/nullptr);
+  };
+  auto is_invalid = StatusIs(absl::StatusCode::kInvalidArgument,
+                             HasSubstr("sdc_solution_tolerance"));
+
+  EXPECT_THAT(set_up(-1.0), is_invalid);
+  EXPECT_THAT(set_up(-std::numeric_limits<double>::infinity()), is_invalid);
+  EXPECT_THAT(set_up(std::numeric_limits<double>::infinity()), is_invalid);
+  EXPECT_THAT(set_up(std::numeric_limits<double>::quiet_NaN()), is_invalid);
+
+  EXPECT_THAT(set_up(0.0), IsOkAndHolds(HasSdcSolutionTolerance(0.0)));
+  EXPECT_THAT(set_up(1e-4), IsOkAndHolds(HasSdcSolutionTolerance(1e-4)));
+  EXPECT_THAT(set_up(0.25), IsOkAndHolds(HasSdcSolutionTolerance(0.25)));
+}
+
+TEST_F(SchedulingOptionsTest, DynamicThroughputObjectiveWeightValidation) {
+  auto set_up = [](double weight) {
+    SchedulingOptionsFlagsProto proto;
+    proto.set_dynamic_throughput_objective_weight(weight);
+    return SetUpSchedulingOptions(proto, /*p=*/nullptr);
+  };
+  auto is_invalid = StatusIs(absl::StatusCode::kInvalidArgument,
+                             HasSubstr("dynamic_throughput_objective_weight"));
+
+  EXPECT_THAT(set_up(-1.0), is_invalid);
+  EXPECT_THAT(set_up(-std::numeric_limits<double>::infinity()), is_invalid);
+  EXPECT_THAT(set_up(std::numeric_limits<double>::infinity()), is_invalid);
+  EXPECT_THAT(set_up(std::numeric_limits<double>::quiet_NaN()), is_invalid);
+
+  EXPECT_THAT(set_up(0.0),
+              IsOkAndHolds(HasDynamicThroughputObjectiveWeight(Optional(0.0))));
+  EXPECT_THAT(set_up(1.0),
+              IsOkAndHolds(HasDynamicThroughputObjectiveWeight(Optional(1.0))));
+  EXPECT_THAT(
+      set_up(1024.0),
+      IsOkAndHolds(HasDynamicThroughputObjectiveWeight(Optional(1024.0))));
+}
+
+TEST_F(SchedulingOptionsTest, FdoRefinementStochasticRatioValidation) {
+  auto set_up = [](float ratio) {
+    SchedulingOptionsFlagsProto proto;
+    proto.set_fdo_refinement_stochastic_ratio(ratio);
+    return SetUpSchedulingOptions(proto, /*p=*/nullptr);
+  };
+  auto is_invalid = StatusIs(absl::StatusCode::kInvalidArgument,
+                             HasSubstr("refinement_stochastic_ratio"));
+
+  EXPECT_THAT(set_up(-0.5f), is_invalid);
+  EXPECT_THAT(set_up(0.0f), is_invalid);
+  EXPECT_THAT(set_up(1.5f), is_invalid);
+  EXPECT_THAT(set_up(-std::numeric_limits<float>::infinity()), is_invalid);
+  EXPECT_THAT(set_up(std::numeric_limits<float>::infinity()), is_invalid);
+  EXPECT_THAT(set_up(std::numeric_limits<float>::quiet_NaN()), is_invalid);
+
+  EXPECT_THAT(set_up(0.5f),
+              IsOkAndHolds(HasFdoRefinementStochasticRatio(FloatEq(0.5f))));
+  EXPECT_THAT(set_up(1.0f),
+              IsOkAndHolds(HasFdoRefinementStochasticRatio(FloatEq(1.0f))));
 }
 
 }  // namespace

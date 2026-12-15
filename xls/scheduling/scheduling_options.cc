@@ -14,6 +14,7 @@
 
 #include "xls/scheduling/scheduling_options.h"
 
+#include <cmath>
 #include <cstdint>
 #include <ostream>
 #include <string>
@@ -139,8 +140,12 @@ absl::StatusOr<SchedulingOptions> OptionsFromFlagProto(
   scheduling_options.minimize_worst_case_throughput(
       proto.minimize_worst_case_throughput());
   if (proto.has_dynamic_throughput_objective_weight()) {
-    scheduling_options.dynamic_throughput_objective_weight(
-        proto.dynamic_throughput_objective_weight());
+    const double weight = proto.dynamic_throughput_objective_weight();
+    if (!std::isfinite(weight) || weight < 0.0) {
+      return absl::InvalidArgumentError(
+          "dynamic_throughput_objective_weight must be finite and >= 0.0");
+    }
+    scheduling_options.dynamic_throughput_objective_weight(weight);
   }
   if (proto.additional_input_delay_ps() != 0) {
     scheduling_options.additional_input_delay_ps(
@@ -288,13 +293,12 @@ absl::StatusOr<SchedulingOptions> OptionsFromFlagProto(
   }
 
   if (proto.has_fdo_refinement_stochastic_ratio()) {
-    if (proto.fdo_refinement_stochastic_ratio() > 1.0 ||
-        proto.fdo_refinement_stochastic_ratio() <= 0.0) {
+    const float ratio = proto.fdo_refinement_stochastic_ratio();
+    if (std::isnan(ratio) || ratio <= 0.0f || ratio > 1.0f) {
       return absl::InvalidArgumentError(
           "refinement_stochastic_ratio must be <= 1.0 and > 0.0");
     }
-    scheduling_options.fdo_refinement_stochastic_ratio(
-        proto.fdo_refinement_stochastic_ratio());
+    scheduling_options.fdo_refinement_stochastic_ratio(ratio);
   }
 
   if (proto.has_fdo_path_evaluate_strategy()) {
@@ -322,7 +326,12 @@ absl::StatusOr<SchedulingOptions> OptionsFromFlagProto(
   scheduling_options.schedule_all_procs(proto.multi_proc());
 
   if (proto.has_sdc_solution_tolerance()) {
-    scheduling_options.sdc_solution_tolerance(proto.sdc_solution_tolerance());
+    const double tolerance = proto.sdc_solution_tolerance();
+    if (!std::isfinite(tolerance) || tolerance < 0.0) {
+      return absl::InvalidArgumentError(
+          "sdc_solution_tolerance must be finite and >= 0.0");
+    }
+    scheduling_options.sdc_solution_tolerance(tolerance);
   }
 
   if (proto.has_solver_type()) {
