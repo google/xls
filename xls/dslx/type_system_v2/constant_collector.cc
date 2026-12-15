@@ -551,7 +551,8 @@ class Visitor : public AstNodeVisitorWithDefault {
       }
       if (!IsWildcardLeaf(iterator_pattern)) {
         Let* iterator = nullptr;
-        if (iterable_values && (*iterable_values)[i].FitsInUint64()) {
+        if (iterable_values && (*iterable_values)[i].IsBits() &&
+            (*iterable_values)[i].FitsInUint64()) {
           Number* value = module_.Make<Number>(
               expr->iterable()->span(), (*iterable_values)[i].ToString(true),
               NumberKind::kOther, nullptr);

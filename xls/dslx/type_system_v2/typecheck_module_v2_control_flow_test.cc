@@ -2019,5 +2019,26 @@ impl Top {
   }
 }
 
+TEST(TypecheckV2Test, ConstForOverEnumArray) {
+  EXPECT_THAT(R"(
+enum MyEnum : u2 {
+  A = 0,
+  B = 1,
+  C = 2,
+}
+
+const ITEMS = [MyEnum::A, MyEnum::B, MyEnum::C];
+
+fn sum_enums() -> u8 {
+  const for (e, acc): (MyEnum, u8) in ITEMS {
+    acc + (e as u8)
+  }(u8:0)
+}
+
+const_assert!(sum_enums() == u8:3);
+)",
+              TypecheckSucceeds(HasNodeWithType("sum_enums", "() -> uN[8]")));
+}
+
 }  // namespace
 }  // namespace xls::dslx
