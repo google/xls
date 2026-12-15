@@ -166,6 +166,12 @@ absl::Status ArrayDimTooLargeErrorStatus(const Span& span, uint64_t value,
 absl::Status ArrayDimTooLargeErrorStatus(const Span& span, uint64_t value,
                                          const FileTable& file_table);
 
+// Reports a repeated match pattern at both source locations.
+absl::Status DuplicateMatchPatternErrorStatus(const Span& original_span,
+                                              const Span& duplicate_span,
+                                              std::string_view pattern,
+                                              const FileTable& file_table);
+
 // To be raised when there exists a case not covered by a match arm and there
 // is no catch-all for the match.
 absl::Status MatchNotExhaustiveStatus(const Span& span, const Type* matched,
