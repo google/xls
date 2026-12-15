@@ -74,6 +74,12 @@ class NodeChecker : public DfsVisitor {
     XLS_RETURN_IF_ERROR(ExpectOperandHasTokenType(assert_op, 0));
     XLS_RETURN_IF_ERROR(ExpectOperandHasBitsType(assert_op, /*operand_no=*/1,
                                                  /*expected_bit_count=*/1));
+    if (std::optional<std::string> label = assert_op->label();
+        label.has_value() && label->empty()) {
+      return absl::InternalError(
+          absl::StrFormat("The label of an assert node cannot be empty: %s",
+                          assert_op->ToString()));
+    }
     return ExpectHasTokenType(assert_op);
   }
 
@@ -93,6 +99,10 @@ class NodeChecker : public DfsVisitor {
     XLS_RETURN_IF_ERROR(ExpectOperandCount(cover, 1));
     XLS_RETURN_IF_ERROR(ExpectOperandHasBitsType(cover, /*operand_no=*/0,
                                                  /*expected_bit_count=*/1));
+    if (cover->label().empty()) {
+      return absl::InternalError(absl::StrFormat(
+          "The label of a cover node cannot be empty: %s", cover->ToString()));
+    }
     return ExpectHasTupleType(cover);
   }
 

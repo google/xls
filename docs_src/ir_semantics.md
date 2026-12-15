@@ -1389,10 +1389,10 @@ Value       | Type
 
 <!-- mdformat off(multiline table cells not supported in mkdocs) -->
 
-| Keyword   | Type              | Required | Default | Description                                                                   |
-| --------- | ----------------- | -------- | ------- | ----------------------------------------------------------------------------- |
-| `message` | `string`          | yes      |         | Message to include in raised error                                            |
-| `label`   | `optional string` | yes      |         | Label to associate with the assert statement in the generated (System)Verilog |
+| Keyword   | Type              | Required | Default | Description                                                                                                  |
+| --------- | ----------------- | -------- | ------- | ------------------------------------------------------------------------------------------------------------ |
+| `message` | `string`          | yes      |         | Message to include in raised error                                                                           |
+| `label`   | `optional string` | no       |         | Label to associate with the assert statement in the generated (System)Verilog. Must be non-empty if present. |
 
 <!-- mdformat on -->
 
@@ -1416,8 +1416,8 @@ Value       | Type
 **Keyword arguments**
 
 Keyword | Type     | Required | Default | Description
-------- | -------- | -------- | ------- | ---------------------------------
-`label` | `string` | yes      |         | Name associated with the counter.
+------- | -------- | -------- | ------- | ----------------------------------------------------
+`label` | `string` | yes      |         | Name associated with the counter. Must be non-empty.
 
 #### **`gate`**
 
