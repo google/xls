@@ -451,14 +451,12 @@ class PreTypecheckPass : public AstNodeRecursiveVisitor {
     // If this function is an instance method on a parametric struct, ensure
     // that it doesn't duplicate any parametric bindings from the struct.
     if (node->IsMethodOnParametricStruct() && node->IsParametric()) {
-      const auto* struct_ref = absl::down_cast<const TypeRefTypeAnnotation*>(
-          (*node->impl())->struct_ref());
-      StructDef* struct_def =
-          std::get<StructDef*>(struct_ref->type_ref()->type_definition());
+      std::optional<const StructDefBase*> struct_def = node->GetTargetStruct();
+      XLS_RET_CHECK(struct_def.has_value());
 
       ParametricBindings bindings(node->parametric_bindings());
       for (ParametricBinding* parametric_binding :
-           struct_def->parametric_bindings()) {
+           (*struct_def)->parametric_bindings()) {
         if (node->parametric_keys().contains(
                 parametric_binding->identifier())) {
           return xls::dslx::ParseErrorStatus(

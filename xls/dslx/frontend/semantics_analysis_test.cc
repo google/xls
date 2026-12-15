@@ -113,5 +113,43 @@ proc Loopback {
   EXPECT_EQ(proc->members()[4]->type()->ToString(), "BuiltinProcState<u32>");
 }
 
+TEST(SemanticsAnalysisTest, ParametricMethodOnParametricProc) {
+  constexpr std::string_view kProgram = R"(
+#![feature(type_inference_v2)]
+proc Counter<N: u32> {
+  state: uN[N],
+}
+
+impl Counter {
+  fn add<M: u32>(self, x: uN[M]) -> uN[N] {
+    self.state + x as uN[N]
+  }
+}
+)";
+  auto import_data = CreateImportDataForTest();
+  XLS_EXPECT_OK(
+      ParseAndTypecheck(kProgram, "fake_path.x", "the_module", &import_data)
+          .status());
+}
+
+TEST(SemanticsAnalysisTest, ParametricMethodShadowingParametricProcFails) {
+  constexpr std::string_view kProgram = R"(
+#![feature(type_inference_v2)]
+proc Counter<N: u32> {
+  state: uN[N],
+}
+
+impl Counter {
+  fn bad<N: u32>(self) -> uN[N] {
+    self.state
+  }
+}
+)";
+  auto import_data = CreateImportDataForTest();
+  EXPECT_FALSE(
+      ParseAndTypecheck(kProgram, "fake_path.x", "the_module", &import_data)
+          .ok());
+}
+
 }  // namespace
 }  // namespace xls::dslx
