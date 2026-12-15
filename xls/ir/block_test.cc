@@ -238,6 +238,34 @@ TEST_F(BlockTest, ErrorConditions) {
       block->AddOutputPort("b", b.node()),
       StatusIs(absl::StatusCode::kInvalidArgument,
                HasSubstr("Block my_block already contains a port named b")));
+  EXPECT_THAT(
+      block->AddClockPort("b"),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Block my_block already contains a port named b")));
+
+  // Adding a clock port registers its name so subsequent ports cannot collide.
+  XLS_ASSERT_OK(block->AddClockPort("clk"));
+  EXPECT_FALSE(block->HasInputPort("clk"));
+  EXPECT_FALSE(block->HasOutputPort("clk"));
+  EXPECT_THAT(block->GetInputPort("clk"),
+              StatusIs(absl::StatusCode::kNotFound));
+  EXPECT_THAT(block->GetOutputPort("clk"),
+              StatusIs(absl::StatusCode::kNotFound));
+  EXPECT_THAT(block->GetPortNode("clk"),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Cannot call GetPortNode on clock port")));
+  EXPECT_THAT(
+      block->AddInputPort("clk", u32),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Block my_block already contains a port named clk")));
+  EXPECT_THAT(
+      block->AddOutputPort("clk", b.node()),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Block my_block already contains a port named clk")));
+  EXPECT_THAT(
+      block->AddResetPort("clk", ResetBehavior{}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Block my_block already contains a port named clk")));
 
   // It should be ok to add a port named `foo` even though there is a non-port
   // node already named `foo`. The non-port node will be renamed.

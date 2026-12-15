@@ -303,5 +303,36 @@ TEST(CodegenFuzzTest,
   };
   CodegenSucceedsOrThrowsReasonableError(verilog);
 }
+
+TEST(CodegenFuzzTest, ResetSameAsClockRegression) {
+  for (CodegenVersionProto version :
+       {CodegenVersionProto::CODEGEN_VERSION_ONE_DOT_ZERO,
+        CodegenVersionProto::CODEGEN_VERSION_ONE_DOT_FIVE,
+        CodegenVersionProto::CODEGEN_VERSION_TWO_DOT_ZERO}) {
+    SCOPED_TRACE(CodegenVersionProto_Name(version));
+    auto package = std::make_unique<Package>("FuzzTest");
+    FunctionBuilder fb("FuzzTest", package.get());
+    fb.Param("p0", package->GetBitsType(64));
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+    XLS_ASSERT_OK(package->SetTop(f));
+
+    SchedulingOptionsFlagsProto scheduling_options = DefaultSchedulingOptions();
+    scheduling_options.set_pipeline_stages(1);
+    CodegenFlagsProto codegen_options = DefaultCodegenOptions();
+    codegen_options.set_generator(GeneratorKind::GENERATOR_KIND_PIPELINE);
+    codegen_options.set_reset("clk");
+    codegen_options.set_codegen_version(version);
+
+    VerilogGenerator verilog{
+        .package = std::move(package),
+        .scheduling_options = scheduling_options,
+        .codegen_options = codegen_options,
+    };
+    EXPECT_THAT(verilog.GenerateVerilog(),
+                StatusIs(absl::StatusCode::kInvalidArgument,
+                         HasSubstr("already contains a port named clk")));
+  }
+}
+
 }  // namespace
 }  // namespace xls

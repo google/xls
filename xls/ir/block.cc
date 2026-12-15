@@ -566,10 +566,11 @@ absl::Status Block::AddClockPort(std::string_view name) {
     return absl::InternalError("Block already has clock");
   }
   if (ports_by_name_.contains(name)) {
-    return absl::InternalError(
-        absl::StrFormat("Block already has a port named %s", name));
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Block %s already contains a port named %s", this->name(), name));
   }
   clock_port_ = ClockPort{std::string(name)};
+  ports_by_name_[name] = &clock_port_.value();
   ports_.push_back(&clock_port_.value());
   return absl::OkStatus();
 }
