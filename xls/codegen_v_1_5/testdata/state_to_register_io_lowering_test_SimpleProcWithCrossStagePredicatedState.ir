@@ -3,7 +3,7 @@ package test
 top scheduled_block __test__P_0_next(clk: clock, rst: bits[1]) {
   #![reset(port="rst", asynchronous=false, active_low=false)]
   reg ____state(bits[32], reset_value=0)
-  reg ____state_full(bits[1], reset_value=1)
+  reg p1___state_pending_write(bits[1])
   source proc __test__P_0_next__src<a: bits[32] in, b: bits[32] in, result: bits[32] out>() {
     chan_interface a(direction=receive, kind=streaming, strictness=proven_mutually_exclusive, flow_control=ready_valid, flop_kind=none)
     chan_interface b(direction=receive, kind=streaming, strictness=proven_mutually_exclusive, flow_control=ready_valid, flop_kind=none)
@@ -26,12 +26,15 @@ top scheduled_block __test__P_0_next(clk: clock, rst: bits[1]) {
     literal.17: bits[32] = literal(value=52, id=17)
     ret stage_outputs_valid_0: bits[1] = and(stage_inputs_valid_0, active_inputs_valid_0, id=39)
   }
+  stage_inputs_valid_2: bits[1] = literal(value=1, id=28)
+  p1___state_pending_write__1: bits[1] = register_read(register=p1___state_pending_write, id=86)
+  and.87: bits[1] = and(stage_inputs_valid_2, p1___state_pending_write__1, id=87)
+  not.88: bits[1] = not(and.87, id=88)
   stage_inputs_valid_1: bits[1] = literal(value=1, id=40)
   stage_outputs_ready_1: bits[1] = literal(value=1, id=41)
   controlled_stage(stage_inputs_valid_1, stage_outputs_ready_1) {
-    ____state_full: bits[1] = register_read(register=____state_full, id=83)
-    not.84: bits[1] = not(ugt.16, id=84)
-    active_inputs_valid active_inputs_valid_1: bits[1] = or(____state_full, not.84, id=85)
+    not.89: bits[1] = not(ugt.16, id=89)
+    active_inputs_valid active_inputs_valid_1: bits[1] = or(not.88, not.89, id=90)
     active_outputs_ready active_outputs_ready_1: bits[1] = literal(value=1, id=45)
     ____state__1: bits[32] = register_read(register=____state, id=82)
     __token: token = literal(value=token, id=1)
@@ -49,23 +52,20 @@ top scheduled_block __test__P_0_next(clk: clock, rst: bits[1]) {
     send.20: token = send(tok__1, result_value, predicate=literal.3, channel=result, id=20)
     ret stage_outputs_valid_1: bits[1] = and(stage_inputs_valid_1, active_inputs_valid_1, id=27)
   }
-  stage_inputs_valid_2: bits[1] = literal(value=1, id=28)
   stage_outputs_ready_2: bits[1] = literal(value=1, id=29)
   controlled_stage(stage_inputs_valid_2, stage_outputs_ready_2) {
     active_inputs_valid active_inputs_valid_2: bits[1] = literal(value=1, id=30)
     active_outputs_ready active_outputs_ready_2: bits[1] = literal(value=1, id=46)
-    identity.88: bits[32] = identity(sel.24, id=88)
-    identity.89: bits[1] = identity(ugt.22, id=89)
+    identity.91: bits[32] = identity(sel.24, id=91)
+    identity.92: bits[1] = identity(ugt.22, id=92)
     ret stage_outputs_valid_2: bits[1] = and(stage_inputs_valid_2, active_inputs_valid_2, id=43)
   }
   rst: bits[1] = input_port(name=rst, id=35)
-  p2_stage_done: bits[1] = and(stage_outputs_valid_2, stage_outputs_ready_2, active_outputs_ready_2, id=86)
-  and.87: bits[1] = and(p2_stage_done, ugt.22, id=87)
-  and.90: bits[1] = and(stage_inputs_valid_2, active_inputs_valid_2, identity.89, id=90)
-  register_write.91: () = register_write(identity.88, register=____state, load_enable=and.87, reset=rst, id=91)
-  tuple.92: () = tuple(id=92)
-  p1_stage_done: bits[1] = and(stage_outputs_valid_1, stage_outputs_ready_1, active_outputs_ready_1, id=93)
-  and.94: bits[1] = and(p1_stage_done, ugt.16, id=94)
-  or.95: bits[1] = or(and.94, and.87, id=95)
-  register_write.96: () = register_write(and.87, register=____state_full, load_enable=or.95, reset=rst, id=96)
+  p1_stage_done: bits[1] = and(stage_outputs_valid_1, stage_outputs_ready_1, active_outputs_ready_1, id=83)
+  or.84: bits[1] = or(p1_stage_done, rst, id=84)
+  p1___state_pending_write_write: () = register_write(ugt.22, register=p1___state_pending_write, load_enable=or.84, id=85)
+  p2_stage_done: bits[1] = and(stage_outputs_valid_2, stage_outputs_ready_2, active_outputs_ready_2, id=93)
+  and.94: bits[1] = and(p2_stage_done, identity.92, id=94)
+  register_write.95: () = register_write(identity.91, register=____state, load_enable=and.94, reset=rst, id=95)
+  tuple.96: () = tuple(id=96)
 }

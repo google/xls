@@ -3,7 +3,6 @@ package test
 top scheduled_block __test__P_0_next(clk: clock, rst: bits[1]) {
   #![reset(port="rst", asynchronous=false, active_low=false)]
   reg ____state(bits[32], reset_value=0)
-  reg ____state_full(bits[1], reset_value=1)
   source proc __test__P_0_next__src<a: bits[32] in, b: bits[32] in, result: bits[32] out>() {
     chan_interface a(direction=receive, kind=streaming, strictness=proven_mutually_exclusive, flow_control=ready_valid, flop_kind=none)
     chan_interface b(direction=receive, kind=streaming, strictness=proven_mutually_exclusive, flow_control=ready_valid, flop_kind=none)
@@ -25,30 +24,26 @@ top scheduled_block __test__P_0_next(clk: clock, rst: bits[1]) {
     umul.14: bits[32] = umul(a_value, b_value, id=14)
     ret stage_outputs_valid_0: bits[1] = and(stage_inputs_valid_0, active_inputs_valid_0, id=23)
   }
+  stage_inputs_valid_2: bits[1] = literal(value=1, id=28)
   stage_inputs_valid_1: bits[1] = literal(value=1, id=24)
   stage_outputs_ready_1: bits[1] = literal(value=1, id=25)
   controlled_stage(stage_inputs_valid_1, stage_outputs_ready_1) {
-    active_inputs_valid ____state_full: bits[1] = register_read(register=____state_full, id=52)
+    active_inputs_valid active_inputs_valid_1: bits[1] = not(stage_inputs_valid_2, id=52)
     active_outputs_ready active_outputs_ready_1: bits[1] = literal(value=1, id=34)
     ____state__1: bits[32] = register_read(register=____state, id=51)
     result_value: bits[32] = add(umul.14, ____state__1, id=15)
     send.16: token = send(tok__1, result_value, predicate=literal.3, channel=result, id=16)
-    ret stage_outputs_valid_1: bits[1] = and(stage_inputs_valid_1, ____state_full, id=27)
+    ret stage_outputs_valid_1: bits[1] = and(stage_inputs_valid_1, active_inputs_valid_1, id=27)
   }
-  stage_inputs_valid_2: bits[1] = literal(value=1, id=28)
   stage_outputs_ready_2: bits[1] = literal(value=1, id=29)
   controlled_stage(stage_inputs_valid_2, stage_outputs_ready_2) {
     active_inputs_valid active_inputs_valid_2: bits[1] = literal(value=1, id=30)
     active_outputs_ready active_outputs_ready_2: bits[1] = literal(value=1, id=35)
-    identity.54: bits[32] = identity(result_value, id=54)
+    identity.53: bits[32] = identity(result_value, id=53)
     ret stage_outputs_valid_2: bits[1] = and(stage_inputs_valid_2, active_inputs_valid_2, id=32)
   }
   rst: bits[1] = input_port(name=rst, id=19)
-  p2_stage_done: bits[1] = and(stage_outputs_valid_2, stage_outputs_ready_2, active_outputs_ready_2, id=53)
-  and.55: bits[1] = and(stage_inputs_valid_2, active_inputs_valid_2, id=55)
-  register_write.56: () = register_write(identity.54, register=____state, load_enable=p2_stage_done, reset=rst, id=56)
-  tuple.57: () = tuple(id=57)
-  p1_stage_done: bits[1] = and(stage_outputs_valid_1, stage_outputs_ready_1, active_outputs_ready_1, id=58)
-  or.59: bits[1] = or(p1_stage_done, p2_stage_done, id=59)
-  register_write.60: () = register_write(p2_stage_done, register=____state_full, load_enable=or.59, reset=rst, id=60)
+  p2_stage_done: bits[1] = and(stage_outputs_valid_2, stage_outputs_ready_2, active_outputs_ready_2, id=54)
+  register_write.55: () = register_write(identity.53, register=____state, load_enable=p2_stage_done, reset=rst, id=55)
+  tuple.56: () = tuple(id=56)
 }

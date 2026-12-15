@@ -14,22 +14,76 @@
 
 #include "xls/codegen_v_1_5/state_to_register_io_lowering_pass.h"
 
+#include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
+#include "gmock/gmock.h"
 #include "gtest/gtest.h"
+#include "absl/status/statusor.h"
+#include "absl/strings/str_cat.h"
+#include "xls/codegen/codegen_options.h"
+#include "xls/codegen_v_1_5/block_conversion_pass.h"
 #include "xls/codegen_v_1_5/pass_test_base.h"
 #include "xls/common/status/matchers.h"
+#include "xls/common/status/status_macros.h"
+#include "xls/ir/bits.h"
+#include "xls/ir/block.h"
+#include "xls/ir/function_builder.h"
+#include "xls/ir/ir_matcher.h"
+#include "xls/ir/ir_parser.h"
+#include "xls/ir/node.h"
+#include "xls/ir/nodes.h"
+#include "xls/ir/proc.h"
+#include "xls/ir/register.h"
+#include "xls/ir/scheduled_builder.h"
+#include "xls/ir/source_location.h"
+#include "xls/ir/state_element.h"
+#include "xls/ir/value.h"
+#include "xls/ir/verifier.h"
+#include "xls/passes/pass_base.h"
 #include "xls/tools/codegen.h"
+
+namespace m = ::xls::op_matchers;
 
 namespace xls::codegen {
 namespace {
+
+using ::absl_testing::IsOkAndHolds;
+using ::testing::Contains;
+using ::testing::HasSubstr;
+using ::testing::Not;
 
 class StateToRegisterIoLoweringPassTest
     : public PassTestBase<StateToRegisterIoLoweringPass> {
  public:
   StateToRegisterIoLoweringPassTest()
       : PassTestBase("state_to_register_io_lowering_test") {}
+
+ protected:
+  // Attaches a source Proc, clock ("clk"), and synchronous reset ("rst") to
+  // `sbb` and returns the non-owning source Proc pointer.
+  absl::StatusOr<Proc*> InitProcBlock(ScheduledBlockBuilder& sbb,
+                                      bool active_low = false) {
+    auto owned_source = std::make_unique<Proc>(
+        absl::StrCat("__", TestName(), "_src"), sbb.package());
+    Proc* source = owned_source.get();
+    sbb.SetSource(std::move(owned_source));
+    XLS_RETURN_IF_ERROR(sbb.block()->AddClockPort("clk"));
+    sbb.ResetPort(
+        "rst", ResetBehavior{.asynchronous = false, .active_low = active_low});
+    return source;
+  }
+
+  BlockConversionPassOptions DefaultResetOptions(bool active_low = false,
+                                                 bool reset_data_path = false) {
+    BlockConversionPassOptions options;
+    options.codegen_options.clock_name("clk").reset(
+        "rst", /*asynchronous=*/false, active_low, reset_data_path);
+    return options;
+  }
 };
 
 TEST_F(StateToRegisterIoLoweringPassTest, SimpleFunction) {
@@ -162,7 +216,7 @@ top scheduled_block __test__P_0_next(clk: clock, rst: bits[1]) {
   ExpectEqualToGoldenFile(output);
 }
 
-TEST_F(StateToRegisterIoLoweringPassTest, SimpleProcWithFullBit) {
+TEST_F(StateToRegisterIoLoweringPassTest, SimpleProcWithCrossStageState) {
   XLS_ASSERT_OK_AND_ASSIGN(std::string output, RunPassAndRoundTripIrText(R"(
 package test
 
@@ -214,7 +268,7 @@ top scheduled_block __test__P_0_next(clk: clock, rst: bits[1]) {
   ExpectEqualToGoldenFile(output);
 }
 
-TEST_F(StateToRegisterIoLoweringPassTest, ProcWithFullBitForToken) {
+TEST_F(StateToRegisterIoLoweringPassTest, ProcWithCrossStageTokenState) {
   XLS_ASSERT_OK_AND_ASSIGN(std::string output, RunPassAndRoundTripIrText(R"(
 package test
 
@@ -265,7 +319,8 @@ top scheduled_block __test__P_0_next(clk: clock, rst: bits[1]) {
   ExpectEqualToGoldenFile(output);
 }
 
-TEST_F(StateToRegisterIoLoweringPassTest, SimpleProcWithFullBitAndPredicates) {
+TEST_F(StateToRegisterIoLoweringPassTest,
+       SimpleProcWithCrossStagePredicatedState) {
   XLS_ASSERT_OK_AND_ASSIGN(std::string output, RunPassAndRoundTripIrText(R"(
 package test
 
@@ -509,6 +564,478 @@ top scheduled_block __test__P_0_next(clk: clock, rst: bits[1]) {
 )"));
 
   ExpectEqualToGoldenFile(output);
+}
+
+TEST_F(StateToRegisterIoLoweringPassTest, LiteralZeroPredicatedWriteIgnored) {
+  auto p = CreatePackage();
+  ScheduledBlockBuilder sbb(TestName(), p.get());
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * source, InitProcBlock(sbb));
+  BValue dead_val = sbb.InputPort("dead_val", p->GetBitsType(32));
+  BValue live_val = sbb.InputPort("live_val", p->GetBitsType(32));
+
+  XLS_ASSERT_OK_AND_ASSIGN(StateRead * sr_acc, source->AppendStateElement(
+                                                   "acc", Value(UBits(0, 32))));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      StateRead * sr_unchanging,
+      source->AppendStateElement("unchanging", Value(UBits(17, 32))));
+
+  // Stage 0: read `acc`.
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  BValue r_acc = sbb.SourceNode(sr_acc);
+  sbb.OutputPort("out_acc", r_acc);
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  // Stage 1: statically disabled (`pred = 0`) write to `acc`, and read of
+  // `unchanging` (so Stage 1 is not masked by `acc`'s Stage 0 RAW stall).
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  BValue r_unchanging = sbb.SourceNode(sr_unchanging);
+  BValue out_unchanging = sbb.OutputPort("out_unchanging", r_unchanging);
+  sbb.Next(r_acc, dead_val, /*pred=*/sbb.Literal(UBits(0, 1)));
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  // Stage 2: single active write to `acc` and statically disabled (`pred = 0`)
+  // sole write to `unchanging`.
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  sbb.Next(r_acc, live_val);
+  sbb.Next(r_unchanging, dead_val, /*pred=*/sbb.Literal(UBits(0, 1)));
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduledBlock * sb, sbb.Build());
+
+  BlockConversionPassOptions options = DefaultResetOptions();
+  PassResults results;
+  BlockConversionContext context;
+  ASSERT_THAT(
+      StateToRegisterIoLoweringPass().Run(p.get(), options, &results, context),
+      IsOkAndHolds(true));
+
+  // The literal-0 write to `acc` is filtered out, leaving a direct single-arm
+  // write of `live_val` with no `OneHotSelect` and no `pending_write` flop.
+  EXPECT_THAT(sb->nodes(), Not(Contains(m::OneHotSelect())));
+  EXPECT_THAT(sb->nodes(),
+              Not(Contains(m::RegisterRead(HasSubstr("pending_write")))));
+  XLS_ASSERT_OK_AND_ASSIGN(Register * acc_reg, sb->GetRegister("__acc"));
+  XLS_ASSERT_OK_AND_ASSIGN(RegisterWrite * acc_rw,
+                           sb->GetUniqueRegisterWrite(acc_reg));
+  EXPECT_EQ(acc_rw->data(), live_val.node());
+
+  // `unchanging` has only a literal-0 write, so its read folds directly to
+  // `initial_value` (17) with no register allocation and no Stage 1 stall.
+  EXPECT_FALSE(sb->GetRegister("__unchanging").ok());
+  EXPECT_THAT(out_unchanging.node()->operand(0), m::Literal(UBits(17, 32)));
+  EXPECT_THAT(sb->stages()[1].active_inputs_valid(), m::Literal(UBits(1, 1)));
+}
+
+TEST_F(StateToRegisterIoLoweringPassTest,
+       LiteralZeroPredicatedStateReadIgnored) {
+  auto p = CreatePackage();
+  ScheduledBlockBuilder sbb(TestName(), p.get());
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * source, InitProcBlock(sbb));
+  BValue live_val = sbb.InputPort("live_val", p->GetBitsType(32));
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      StateRead * sr_acc0,
+      source->AppendStateElement("acc", Value(UBits(0, 32))));
+  StateElement* acc_se = sr_acc0->state_element();
+  XLS_ASSERT_OK_AND_ASSIGN(
+      StateRead * sr_dead_only,
+      source->AppendStateElement("dead_only", Value(UBits(0, 32))));
+  StateElement* dead_only_se = sr_dead_only->state_element();
+
+  // Stage 0: active read of `acc`, and statically disabled (`pred = 0`) sole
+  // read of `dead_only`.
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  BValue r_acc0 = sbb.SourceNode(sr_acc0);
+  BValue r_dead_only = sbb.StateRead(BStateElement(dead_only_se),
+                                     /*predicate=*/sbb.Literal(UBits(0, 1)));
+  BValue out_acc = sbb.OutputPort("out_acc", r_acc0);
+  BValue out_dead_only = sbb.OutputPort("out_dead_only", r_dead_only);
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  // Stage 1: active write to `acc`.
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  sbb.Next(BStateElement(acc_se), live_val);
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  // Stage 2: statically disabled (`pred = 0`) late read of `acc` (must not
+  // trigger a WAR `pending_read` scoreboard or stall Stage 1) and active write
+  // to `dead_only` (dropped because `dead_only` has no active reads).
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  BValue r_acc2_disabled =
+      sbb.StateRead(BStateElement(acc_se),
+                    /*predicate=*/sbb.Literal(UBits(0, 1)));
+  BValue out_disabled = sbb.OutputPort("out_disabled", r_acc2_disabled);
+  sbb.Next(BStateElement(dead_only_se), live_val);
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduledBlock * sb, sbb.Build());
+
+  BlockConversionPassOptions options = DefaultResetOptions();
+  PassResults results;
+  BlockConversionContext context;
+  ASSERT_THAT(
+      StateToRegisterIoLoweringPass().Run(p.get(), options, &results, context),
+      IsOkAndHolds(true));
+
+  // `acc`'s disabled Stage 2 read does not emit a `pending_read` register or
+  // WAR-stall Stage 1, and shares `__acc` for SSA consistency.
+  EXPECT_THAT(sb->nodes(),
+              Not(Contains(m::RegisterRead(HasSubstr("pending_read")))));
+  EXPECT_THAT(sb->stages()[1].active_inputs_valid(), m::Literal(UBits(1, 1)));
+  EXPECT_THAT(out_disabled.node()->operand(0), m::RegisterRead("__acc"));
+  EXPECT_THAT(out_acc.node()->operand(0), m::RegisterRead("__acc"));
+
+  // `dead_only` has no active reads, so it allocates no state or scoreboard
+  // registers and adds no Stage 2 RAW stall to Stage 0 (Stage 0 only stalls on
+  // `acc`'s Stage 1 write).
+  EXPECT_FALSE(sb->GetRegister("__dead_only").ok());
+  EXPECT_THAT(sb->nodes(),
+              Not(Contains(m::RegisterRead(HasSubstr("dead_only")))));
+  EXPECT_THAT(out_dead_only.node()->operand(0), m::Literal(UBits(0, 32)));
+  EXPECT_THAT(sb->stages()[0].active_inputs_valid(),
+              m::Not(sb->stages()[1].inputs_valid()));
+}
+
+TEST_F(StateToRegisterIoLoweringPassTest,
+       PipelinedLiteralZeroPredicateOmitsScoreboardRegister) {
+  auto p = CreatePackage();
+  ScheduledBlockBuilder sbb(TestName(), p.get());
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * source, InitProcBlock(sbb));
+  BValue dead_val = sbb.InputPort("dead_val", p->GetBitsType(32));
+  BValue live_val = sbb.InputPort("live_val", p->GetBitsType(32));
+  BValue en = sbb.InputPort("en", p->GetBitsType(1));
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      StateRead * sr_unchanging,
+      source->AppendStateElement("unchanging", Value(UBits(23, 32))));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      StateRead * sr_multi,
+      source->AppendStateElement("multi", Value(UBits(0, 32))));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      StateRead * sr_dead_read,
+      source->AppendStateElement("dead_read", Value(UBits(0, 32))));
+
+  // Stage 0: unconditional read of `unchanging`.
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  BValue r_unchanging = sbb.SourceNode(sr_unchanging);
+  BValue out_unchanging = sbb.OutputPort("out_unchanging", r_unchanging);
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  // Construct an unconditional unreset pipeline register `p0_dead_pred` driven
+  // by `Literal(0)` between stages so Stage 1 accesses can read it before
+  // `sbb.Build()`.
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Register * pipe_reg,
+      sbb.block()->AddRegister("p0_dead_pred", p->GetBitsType(1),
+                               /*reset_value=*/std::nullopt));
+  XLS_ASSERT_OK_AND_ASSIGN(Node * stage0_done,
+                           sbb.block()->GetOrCreateStageDone(0));
+  sbb.RegisterWrite(pipe_reg, sbb.Literal(UBits(0, 1)),
+                    sbb.SourceNode(stage0_done), /*reset=*/std::nullopt,
+                    SourceInfo(), "p0_dead_pred_write");
+
+  // Stage 1: pipelined-0 `Next`s on `unchanging` and `multi`, plus pipelined-0
+  // `StateRead`s on `multi` and `dead_read`.
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  BValue pipe_rr = sbb.RegisterRead(pipe_reg, SourceInfo(), "p0_dead_pred");
+  sbb.Next(r_unchanging, dead_val, /*pred=*/pipe_rr);
+  sbb.Next(BStateElement(sr_multi->state_element()), dead_val,
+           /*pred=*/pipe_rr);
+  BValue r_multi_s1_dead =
+      sbb.StateRead(BStateElement(sr_multi->state_element()),
+                    /*predicate=*/pipe_rr);
+  sbb.OutputPort("out_multi_s1_dead", r_multi_s1_dead);
+  BValue r_dead_only_s1 =
+      sbb.StateRead(BStateElement(sr_dead_read->state_element()),
+                    /*predicate=*/pipe_rr);
+  sbb.OutputPort("out_dead_read", r_dead_only_s1);
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  // Stage 2: active read + active predicated write on `multi`, and active write
+  // on `dead_read`.
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  BValue r_multi = sbb.SourceNode(sr_multi);
+  sbb.OutputPort("out_multi", r_multi);
+  sbb.Next(r_multi, live_val, /*pred=*/en);
+  sbb.Next(BStateElement(sr_dead_read->state_element()), live_val, /*pred=*/en);
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduledBlock * sb, sbb.Build());
+
+  BlockConversionPassOptions options = DefaultResetOptions();
+  PassResults results;
+  BlockConversionContext context;
+  ASSERT_THAT(
+      StateToRegisterIoLoweringPass().Run(p.get(), options, &results, context),
+      IsOkAndHolds(true));
+
+  // Unwrapping `p0_dead_pred` filters all pipelined-0 accesses cleanly:
+  // - No scoreboard registers, no `OneHotSelect`, and no stage hazard gates.
+  EXPECT_THAT(sb->nodes(),
+              Not(Contains(m::RegisterRead(HasSubstr("pending_write")))));
+  EXPECT_THAT(sb->nodes(),
+              Not(Contains(m::RegisterRead(HasSubstr("pending_read")))));
+  EXPECT_THAT(sb->nodes(), Not(Contains(m::OneHotSelect())));
+  EXPECT_THAT(sb->stages()[0].active_inputs_valid(), m::Literal(UBits(1, 1)));
+  EXPECT_THAT(sb->stages()[1].active_inputs_valid(), m::Literal(UBits(1, 1)));
+
+  // - `unchanging` folds directly to `initial_value` (23) with no register.
+  EXPECT_FALSE(sb->GetRegister("__unchanging").ok());
+  EXPECT_THAT(out_unchanging.node()->operand(0), m::Literal(UBits(23, 32)));
+
+  // - `multi` has only its Stage 2 active write (`live_val`).
+  XLS_ASSERT_OK_AND_ASSIGN(Register * multi_reg, sb->GetRegister("__multi"));
+  XLS_ASSERT_OK_AND_ASSIGN(RegisterWrite * multi_rw,
+                           sb->GetUniqueRegisterWrite(multi_reg));
+  EXPECT_EQ(multi_rw->data(), live_val.node());
+
+  // - `dead_read` has no active reads, so no state register is allocated.
+  EXPECT_FALSE(sb->GetRegister("__dead_read").ok());
+
+  // Verify the dumped IR parses and verifies cleanly.
+  XLS_ASSERT_OK_AND_ASSIGN(std::unique_ptr<Package> round_tripped,
+                           Parser::ParsePackageNoVerify(p->DumpIr()));
+  XLS_EXPECT_OK(
+      VerifyPackage(round_tripped.get(), {.incomplete_lowering = true}));
+}
+
+TEST_F(StateToRegisterIoLoweringPassTest,
+       NextStageRawHazardsWithSameStagePredicates) {
+  auto p = CreatePackage();
+  ScheduledBlockBuilder sbb(TestName(), p.get());
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * source, InitProcBlock(sbb));
+  BValue sel_a = sbb.InputPort("sel_a", p->GetBitsType(1));
+  BValue sel_b = sbb.InputPort("sel_b", p->GetBitsType(1));
+  BValue val = sbb.InputPort("val", p->GetBitsType(32));
+
+  XLS_ASSERT_OK_AND_ASSIGN(StateRead * sr_s0, source->AppendStateElement(
+                                                  "st0", Value(UBits(0, 32))));
+  XLS_ASSERT_OK_AND_ASSIGN(StateRead * sr_s1, source->AppendStateElement(
+                                                  "st1", Value(UBits(0, 32))));
+
+  // Stage 0: compute same-stage predicates `p_a`, `p_b`, `p_c`, and perform
+  // two predicated reads of `st0` (multi-predicate DisjoinPredicates) plus a
+  // predicated read of `st1` (second hazard gate on the same stage).
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  BValue p_a = sbb.And(sel_a, sel_b);
+  BValue p_b = sbb.Or(sel_a, sel_b);
+  BValue p_c = sbb.Not(sel_a);
+  BValue r_st0_a = sbb.StateRead(BStateElement(sr_s0->state_element()), p_a);
+  BValue r_st0_b = sbb.StateRead(BStateElement(sr_s0->state_element()), p_b);
+  BValue r_st1 = sbb.StateRead(BStateElement(sr_s1->state_element()), p_c);
+  sbb.OutputPort("out", sbb.Add(sbb.Add(r_st0_a, r_st0_b), r_st1));
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  // Stage 1: unconditional writes to both `st0` and `st1`.
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  sbb.Next(BStateElement(sr_s0->state_element()), val);
+  sbb.Next(BStateElement(sr_s1->state_element()), val);
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduledBlock * sb, sbb.Build());
+  BlockConversionPassOptions options = DefaultResetOptions();
+  PassResults results;
+  BlockConversionContext context;
+  ASSERT_THAT(
+      StateToRegisterIoLoweringPass().Run(p.get(), options, &results, context),
+      IsOkAndHolds(true));
+
+  // Unconditional Stage 1 writes fold to `stage_inputs_valid_1` without
+  // allocating scoreboard flops, and Stage 0 gates `active_inputs_valid` on
+  // both `~s1_valid | ~(p_a | p_b)` (for `st0`) and `~s1_valid | ~p_c` (for
+  // `st1`), staged in Stage 0 so dumped IR round-trips cleanly.
+  Node* s1_valid = sb->stages()[1].inputs_valid();
+  EXPECT_THAT(sb->nodes(),
+              Not(Contains(m::RegisterRead(HasSubstr("pending_write")))));
+  EXPECT_THAT(
+      sb->stages()[0].active_inputs_valid(),
+      m::And(m::Or(m::Not(s1_valid), m::Not(m::Or(p_a.node(), p_b.node()))),
+             m::Or(m::Not(s1_valid), m::Not(p_c.node()))));
+  EXPECT_TRUE(sb->IsStaged(sb->stages()[0].active_inputs_valid()));
+
+  XLS_ASSERT_OK_AND_ASSIGN(std::unique_ptr<Package> round_tripped,
+                           Parser::ParsePackageNoVerify(p->DumpIr()));
+  XLS_EXPECT_OK(
+      VerifyPackage(round_tripped.get(), {.incomplete_lowering = true}));
+}
+
+TEST_F(StateToRegisterIoLoweringPassTest,
+       ClockGatedPipelinePredicateFoldsConservatively) {
+  auto p = CreatePackage();
+  ScheduledBlockBuilder sbb(TestName(), p.get());
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * source, InitProcBlock(sbb));
+  BValue gate_cond = sbb.InputPort("gate_cond", p->GetBitsType(1));
+  BValue raw_en = sbb.InputPort("raw_en", p->GetBitsType(1));
+  BValue live_val = sbb.InputPort("live_val", p->GetBitsType(32));
+
+  XLS_ASSERT_OK_AND_ASSIGN(StateRead * sr_acc, source->AppendStateElement(
+                                                   "acc", Value(UBits(0, 32))));
+
+  // Stage 0: unconditional read of `acc`.
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  BValue r_acc = sbb.SourceNode(sr_acc);
+  sbb.OutputPort("out_acc", r_acc);
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  // Construct a clock-gated (`kObservableGate`) pipeline register between
+  // stages whose load_enable is `stage0_done & gate_cond`.
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Register * gated_reg,
+      sbb.block()->AddRegister("p0_gated_en", p->GetBitsType(1),
+                               /*reset_value=*/std::nullopt));
+  XLS_ASSERT_OK_AND_ASSIGN(Node * stage0_done,
+                           sbb.block()->GetOrCreateStageDone(0));
+  BValue gated_le = sbb.And(sbb.SourceNode(stage0_done), gate_cond);
+  sbb.RegisterWrite(gated_reg, raw_en, gated_le, /*reset=*/std::nullopt,
+                    SourceInfo(), "p0_gated_en_write");
+
+  // Stage 1: write predicated on `p0_gated_en`.
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  BValue gated_rr = sbb.RegisterRead(gated_reg, SourceInfo(), "p0_gated_en");
+  sbb.Next(r_acc, live_val, /*pred=*/gated_rr);
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduledBlock * sb, sbb.Build());
+
+  BlockConversionPassOptions options = DefaultResetOptions();
+  PassResults results;
+  BlockConversionContext context;
+  ASSERT_THAT(
+      StateToRegisterIoLoweringPass().Run(p.get(), options, &results, context),
+      IsOkAndHolds(true));
+
+  // Clock-gated `p0_gated_en` can retain a stale `1` when `gate_cond` is 0, so
+  // lowering must neither reuse it as a scoreboard register nor unwrap it to
+  // `raw_en`; it conservatively folds `in_flight_write[1]` to
+  // `stage_inputs_valid_1` (no `acc_pending_write` flop).
+  EXPECT_TRUE(sb->IsStaged(gated_rr.node()));
+  EXPECT_THAT(sb->nodes(),
+              Not(Contains(m::RegisterRead(HasSubstr("acc_pending_write")))));
+  EXPECT_THAT(sb->stages()[0].active_inputs_valid(),
+              m::Not(sb->stages()[1].inputs_valid()));
+}
+
+TEST_F(StateToRegisterIoLoweringPassTest,
+       DisabledStateReadUsedAsNextValueIsConsistent) {
+  auto p = CreatePackage();
+  ScheduledBlockBuilder sbb(TestName(), p.get());
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * source, InitProcBlock(sbb));
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      StateRead * sr_acc,
+      source->AppendStateElement("acc", Value(UBits(42, 32))));
+  StateElement* acc_se = sr_acc->state_element();
+
+  // Stage 0: disabled read (`pred = 0`) of `acc` earlier than the active read.
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  BValue r_dead =
+      sbb.StateRead(BStateElement(acc_se), sbb.Literal(UBits(0, 1)));
+  BValue out_dead = sbb.OutputPort("out_dead", r_dead);
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  // Stage 1: active read of `acc` and unconditional `Next(acc, r_dead)`.
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  BValue r_live = sbb.SourceNode(sr_acc);
+  BValue out_live = sbb.OutputPort("out_live", r_live);
+  sbb.Next(BStateElement(acc_se), r_dead);
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduledBlock * sb, sbb.Build());
+  BlockConversionPassOptions options = DefaultResetOptions();
+  PassResults results;
+  BlockConversionContext context;
+  ASSERT_THAT(
+      StateToRegisterIoLoweringPass().Run(p.get(), options, &results, context),
+      IsOkAndHolds(true));
+
+  // `Next(acc, r_dead)` is a no-op self-write, so `acc` has no active writes:
+  // both `r_dead` and `r_live` fold directly to `initial_value` (42) with no
+  // `__acc` register and no hazards.
+  EXPECT_FALSE(sb->GetRegister("__acc").ok());
+  EXPECT_THAT(out_dead.node()->operand(0), m::Literal(UBits(42, 32)));
+  EXPECT_THAT(out_live.node()->operand(0), m::Literal(UBits(42, 32)));
+  EXPECT_THAT(sb->stages()[0].active_inputs_valid(), m::Literal(UBits(1, 1)));
+
+  XLS_ASSERT_OK_AND_ASSIGN(std::unique_ptr<Package> round_tripped,
+                           Parser::ParsePackageNoVerify(p->DumpIr()));
+  XLS_EXPECT_OK(
+      VerifyPackage(round_tripped.get(), {.incomplete_lowering = true}));
+}
+
+TEST_F(StateToRegisterIoLoweringPassTest,
+       DownstreamStateElementPredicateUsesLaterStageStateRead) {
+  auto p = CreatePackage();
+  ScheduledBlockBuilder sbb(TestName(), p.get());
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * source, InitProcBlock(sbb));
+  BValue p0 = sbb.InputPort("p0", p->GetBitsType(1));
+  BValue w_en = sbb.InputPort("w_en", p->GetBitsType(1));
+  BValue val = sbb.InputPort("val", p->GetBitsType(32));
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      StateRead * sr_flag0,
+      source->AppendStateElement("flag", Value(UBits(0, 1))));
+  StateElement* flag_se = sr_flag0->state_element();
+  XLS_ASSERT_OK_AND_ASSIGN(StateRead * sr_flag2, source->AddStateRead(flag_se));
+  XLS_ASSERT_OK_AND_ASSIGN(StateRead * sr_acc, source->AppendStateElement(
+                                                   "acc", Value(UBits(0, 32))));
+
+  // Stage 0 reads `flag` (`r_min = 0`).
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  BValue r_flag0 = sbb.SourceNode(sr_flag0);
+  sbb.OutputPort("out_flag0", sbb.And(p0, r_flag0));
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  // Stage 1 reads `acc`.
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  BValue r_acc = sbb.SourceNode(sr_acc);
+  sbb.OutputPort("out_acc", r_acc);
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  // Stage 2 reads `flag` again (`r = 2 > r_min`) and uses it to predicate
+  // `Next(acc)`.
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  BValue r_flag2 = sbb.SourceNode(sr_flag2);
+  sbb.Next(BStateElement(flag_se), sbb.Literal(UBits(1, 1)), /*pred=*/w_en);
+  sbb.Next(r_acc, val, /*pred=*/r_flag2);
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduledBlock * sb, sbb.Build());
+
+  BlockConversionPassOptions options = DefaultResetOptions();
+  PassResults results;
+  BlockConversionContext context;
+  ASSERT_THAT(
+      StateToRegisterIoLoweringPass().Run(p.get(), options, &results, context),
+      IsOkAndHolds(true));
+
+  // Because `StateRead` replacement is deferred until after all state elements
+  // build their scoreboards, lowering `acc` still sees `sr_flag2` in Stage 2
+  // (> Stage 1) rather than `__flag` at `r_min = 0`. Thus `acc`'s Stage 1->2
+  // scoreboard folds conservatively to `stage_inputs_valid_2` (no
+  // `acc_pending_write` register) and directly gates Stage 1's
+  // `active_inputs_valid` on `!stage_inputs_valid_2`.
+  EXPECT_THAT(sb->nodes(),
+              Not(Contains(m::RegisterRead(HasSubstr("acc_pending_write")))));
+  EXPECT_THAT(sb->stages()[1].active_inputs_valid(),
+              m::Not(sb->stages()[2].inputs_valid()));
 }
 
 }  // namespace

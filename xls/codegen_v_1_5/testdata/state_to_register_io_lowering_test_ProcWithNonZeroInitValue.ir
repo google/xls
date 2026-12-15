@@ -36,7 +36,6 @@ top scheduled_block __test__P_0_next(clk: clock, rst: bits[1]) {
   }
   rst: bits[1] = input_port(name=rst, id=19)
   p1_stage_done: bits[1] = and(stage_outputs_valid_1, stage_outputs_ready_1, active_outputs_ready_1, id=49)
-  and.50: bits[1] = and(stage_inputs_valid_1, active_inputs_valid_1, id=50)
-  register_write.51: () = register_write(result_value, register=____state, load_enable=p1_stage_done, reset=rst, id=51)
-  tuple.52: () = tuple(id=52)
+  register_write.50: () = register_write(result_value, register=____state, load_enable=p1_stage_done, reset=rst, id=50)
+  tuple.51: () = tuple(id=51)
 }
