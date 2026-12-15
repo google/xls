@@ -931,5 +931,69 @@ TEST_F(VisibilityExprBuilderTest,
   EXPECT_LT(with_sink.second.delay, without_sinks.second.delay);
 }
 
+TEST_F(VisibilityExprBuilderTest,
+       OneHotSelectConcatWithZeroBitAndMultiBitOperands) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue z = fb.Param("z", p->GetBitsType(0));
+  BValue hi = fb.Param("hi", p->GetBitsType(1));
+  BValue lo = fb.Param("lo", p->GetBitsType(2));
+  // Three operands and total bit width 3, but operand widths are 0, 1, 2.
+  BValue selectors = fb.Concat({z, hi, lo});
+  BValue w = fb.Param("w", p->GetBitsType(8));
+  BValue x = fb.Param("x", p->GetBitsType(8));
+  BValue y = fb.Param("y", p->GetBitsType(8));
+  BValue ohs = fb.OneHotSelect(selectors, {w, x, y});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(ohs));
+
+  std::pair<Node*, VisibilityEstimator::AreaDelay> is_w_used;
+  XLS_ASSERT_OK_AND_ASSIGN(is_w_used,
+                           BuildDefaultVisibilityExpr(f, w.node(), {}));
+  // Case 0 corresponds to bit 0 of selectors, the LSB of `lo`.
+  EXPECT_THAT(is_w_used.first, m::BitSlice(lo.node(), 0, 1));
+
+  std::pair<Node*, VisibilityEstimator::AreaDelay> is_x_used;
+  XLS_ASSERT_OK_AND_ASSIGN(is_x_used,
+                           BuildDefaultVisibilityExpr(f, x.node(), {}));
+  // Case 1 corresponds to bit 1 of selectors, which is the MSB of `lo` (not
+  // `hi`, which is bit 2), so the bit is sliced directly out of `lo`.
+  EXPECT_THAT(is_x_used.first, m::BitSlice(lo.node(), 1, 1));
+
+  std::pair<Node*, VisibilityEstimator::AreaDelay> is_y_used;
+  XLS_ASSERT_OK_AND_ASSIGN(is_y_used,
+                           BuildDefaultVisibilityExpr(f, y.node(), {}));
+  // Case 2 corresponds to bit 2 of selectors, which is the 1-bit `hi` operand
+  // directly adjacent to the 0-bit `z` operand (not `z` itself).
+  EXPECT_EQ(is_y_used.first, hi.node());
+}
+
+TEST_F(VisibilityExprBuilderTest, OneHotSelectConcatWithNonLiveOperand) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue hi = fb.Param("hi", p->GetBitsType(1));
+  BValue lo = fb.Param("lo", p->GetBitsType(2));
+  BValue selectors = fb.Concat({hi, lo});
+  BValue x = fb.Param("x", p->GetBitsType(8));
+  BValue y = fb.Param("y", p->GetBitsType(8));
+  BValue ohs = fb.OneHotSelect(selectors, {y, x, y});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(ohs));
+
+  XLS_ASSERT_OK_AND_ASSIGN(VisibilityAnalyses analyses,
+                           CreateVisibilityAnalyses(f, x.node()));
+  XLS_ASSERT_OK_AND_ASSIGN(AreaEstimator * ae, GetAreaEstimator("unit"));
+  XLS_ASSERT_OK_AND_ASSIGN(DelayEstimator * de, GetDelayEstimator("unit"));
+  BitProvenanceAnalysis bpa;
+  // `lo` holds the selector bit but is not a live source, so the bit must be
+  // sliced from the (live) concat rather than from `lo`.
+  auto is_live_source = [&](Node* n) { return n != lo.node(); };
+  VisibilityEstimator estimator(analyses.bdd_engine.get(), *analyses.nda, bpa,
+                                ae, de, is_live_source);
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Node * expr,
+      estimator.BuildVisibilityIRExpr(f, x.node(), analyses.conditional_edges,
+                                      /*sinks=*/{}));
+  EXPECT_THAT(expr, m::BitSlice(selectors.node(), 1, 1));
+}
+
 }  // namespace
 }  // namespace xls

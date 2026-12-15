@@ -67,10 +67,26 @@ absl::StatusOr<Node*> VisibilityBuilder::GetSelectorIfIndependent(
 
 absl::StatusOr<Node*> VisibilityBuilder::GetSelectorBit(Node* selector,
                                                         int64_t bit_index) {
-  if (selector->Is<Concat>() &&
-      selector->As<Concat>()->operands().size() == selector->BitCountOrDie()) {
+  if (selector->Is<Concat>()) {
+    // Find the operand that holds `bit_index` (concat operands are ordered
+    // MSB-first) and extract the bit from that operand directly, whatever the
+    // operand widths are.
     Concat* concat = selector->As<Concat>();
-    return concat->operand(concat->operand_count() - bit_index - 1);
+    int64_t offset = bit_index;
+    for (int64_t i = concat->operand_count() - 1; i >= 0; --i) {
+      Node* operand = concat->operand(i);
+      int64_t width = operand->BitCountOrDie();
+      if (offset < width) {
+        if (!is_live_source_(operand)) {
+          break;
+        }
+        if (width == 1) {
+          return operand;
+        }
+        return FindOrMakeBitSlice(operand, offset, 1);
+      }
+      offset -= width;
+    }
   }
   return FindOrMakeBitSlice(selector, bit_index, 1);
 }
