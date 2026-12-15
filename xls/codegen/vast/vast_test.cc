@@ -71,6 +71,35 @@ TEST_P(VastTest, SanitizeVerilogIdentifier) {
             SanitizeVerilogIdentifier("class", /*system_verilog=*/true));
 }
 
+TEST(IsValidVerilogIdentifierTest, SimpleIdentifiersSyntaxAndKeywords) {
+  for (std::string_view name : {"foo", "Foo_42", "_", "__", "__0", "__1",
+                                "__01", "___1", "foo$bar", "foo$", "module_"}) {
+    EXPECT_TRUE(IsValidVerilogIdentifier(name)) << name;
+    EXPECT_TRUE(IsValidVerilogIdentifier(name, /*system_verilog=*/false))
+        << name;
+  }
+
+  for (std::string_view name :
+       {std::string_view(""), std::string_view("1a"), std::string_view("a b"),
+        std::string_view("foo__1 "), std::string_view(" foo"),
+        std::string_view("$foo"), std::string_view("\\esc "),
+        std::string_view("a\0b", 3), std::string_view("\0", 1),
+        std::string_view("\x80"), std::string_view("foo\xc3\xa9"),
+        std::string_view("module")}) {
+    EXPECT_FALSE(IsValidVerilogIdentifier(name)) << name;
+    EXPECT_FALSE(IsValidVerilogIdentifier(name, /*system_verilog=*/false))
+        << name;
+  }
+
+  // SystemVerilog-only keywords are rejected by default (SystemVerilog) and
+  // accepted in plain Verilog mode.
+  for (std::string_view name : {"class", "assert", "cover", "unique0"}) {
+    EXPECT_FALSE(IsValidVerilogIdentifier(name)) << name;
+    EXPECT_TRUE(IsValidVerilogIdentifier(name, /*system_verilog=*/false))
+        << name;
+  }
+}
+
 TEST_P(VastTest, EmitScalarLogicDef) {
   VerilogFile f(GetFileType());
   const SourceInfo si;

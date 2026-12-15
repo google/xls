@@ -49,6 +49,7 @@
 #include "xls/ir/bits_ops.h"
 #include "xls/ir/format_preference.h"
 #include "xls/ir/format_strings.h"
+#include "xls/ir/name_uniquer.h"
 #include "xls/ir/node.h"
 #include "xls/ir/nodes.h"
 #include "xls/ir/op.h"
@@ -328,8 +329,9 @@ ModuleBuilder::ModuleBuilder(std::string_view name, VerilogFile* file,
 
   NewDeclarationAndAssignmentSections();
 
-  // Add the module's name to the name uniquer.
-  name_uniquer_.GetSanitizedUniqueName(module_name_);
+  // Reserve the module's name verbatim so that no other identifier in the
+  // module collides with it.
+  CHECK_OK(name_uniquer_.ReserveIdentifier(module_name_));
 
   if (clk_name.has_value()) {
     clk_ = AddInputPort(clk_name.value(), /*bit_count=*/1).value();
@@ -426,15 +428,9 @@ absl::StatusOr<LogicRef*> ModuleBuilder::AddInputPort(
 absl::StatusOr<LogicRef*> ModuleBuilder::AddInputPort(
     std::string_view name, int64_t bit_count,
     std::optional<std::string_view> sv_type, std::optional<SourceInfo> loc) {
-  std::string sanitized_unique_name = SanitizeAndUniquifyName(name);
-  if (sanitized_unique_name != name) {
-    return absl::InvalidArgumentError(
-        absl::StrFormat("Unable to name input port `%s` on module `%s` because "
-                        "it is an invalid identifier, is a verilog keyword, or "
-                        "collides with another identifier in the module",
-                        name, module_name_));
-  }
+  // Check preconditions before reserving `name` so failures do not leak it.
   XLS_RET_CHECK(bit_count > 0);
+  XLS_RETURN_IF_ERROR(ReserveExactName(name, ExactNameKind::kInputPort));
   auto* raw_bits_type = file_->BitVectorType(bit_count, SourceInfo());
   if (sv_type && options_.emit_sv_types()) {
     XLS_ASSIGN_OR_RETURN(
@@ -464,24 +460,18 @@ absl::StatusOr<LogicRef*> ModuleBuilder::AddInputPort(
 absl::Status ModuleBuilder::AddOutputPort(
     std::string_view name, Type* type, Expression* value,
     std::optional<std::string_view> sv_type) {
-  std::string sanitized_unique_name = SanitizeAndUniquifyName(name);
-  if (sanitized_unique_name != name) {
-    return absl::InvalidArgumentError(absl::StrFormat(
-        "Unable to name output port `%s` on module `%s` because "
-        "it is an invalid identifier, is a verilog keyword, or "
-        "collides with another identifier in the module",
-        name, module_name_));
+  // Check preconditions before reserving `name` so failures do not leak it.
+  if (sv_type && options_.emit_sv_types() && type->IsArray()) {
+    return absl::UnimplementedError(
+        "Codegen packs arrays at port boundaries, see "
+        "https://github.com/google/xls/issues/1637.");
   }
+  XLS_RETURN_IF_ERROR(ReserveExactName(name, ExactNameKind::kOutputPort));
 
   LogicRef* output_port;
   DataType* bits_type =
       file_->BitVectorType(type->GetFlatBitCount(), SourceInfo());
   if (sv_type && options_.emit_sv_types()) {
-    if (type->IsArray()) {
-      return absl::UnimplementedError(
-          "Codegen packs arrays at port boundaries, see "
-          "https://github.com/google/xls/issues/1637.");
-    }
     XLS_ASSIGN_OR_RETURN(
         output_port,
         module_->AddOutput(name, file_->ExternType(*sv_type, SourceInfo()),
@@ -508,14 +498,7 @@ absl::Status ModuleBuilder::AddOutputPort(
 absl::Status ModuleBuilder::AddOutputPort(
     std::string_view name, int64_t bit_count, Expression* value,
     std::optional<std::string_view> sv_type) {
-  std::string sanitized_unique_name = SanitizeAndUniquifyName(name);
-  if (sanitized_unique_name != name) {
-    return absl::InvalidArgumentError(absl::StrFormat(
-        "Unable to name output port `%s` on module `%s` because "
-        "it is an invalid identifier, is a verilog keyword, or "
-        "collides with another identifier in the module",
-        name, module_name_));
-  }
+  XLS_RETURN_IF_ERROR(ReserveExactName(name, ExactNameKind::kOutputPort));
 
   LogicRef* output_port;
   DataType* bits_type = file_->BitVectorType(bit_count, SourceInfo());
@@ -782,13 +765,62 @@ bool ModuleBuilder::CanEmitAsserts() const {
 
 std::string ModuleBuilder::SanitizeAndUniquifyName(std::string_view name,
                                                    bool remember_name) {
-  std::string n =
-      SanitizeVerilogIdentifier(name_uniquer_.GetSanitizedUniqueName(name),
-                                options_.use_system_verilog());
+  // Sanitize before uniquifying so that the name registered in `name_uniquer_`
+  // is exactly the name that is returned (e.g., a keyword suffixed with "_").
+  std::string n = name_uniquer_.GetSanitizedUniqueName(
+      SanitizeVerilogIdentifier(name, options_.use_system_verilog()));
   if (!remember_name) {
     CHECK_OK(name_uniquer_.ReleaseIdentifier(n));
   }
   return n;
+}
+
+absl::Status ModuleBuilder::ReserveExactName(std::string_view name,
+                                             ExactNameKind kind) {
+  std::string_view kind_str;
+  switch (kind) {
+    case ExactNameKind::kInputPort:
+      kind_str = "input port";
+      break;
+    case ExactNameKind::kOutputPort:
+      kind_str = "output port";
+      break;
+    case ExactNameKind::kAssertLabel:
+      kind_str = "assert label";
+      break;
+  }
+
+  // Assertions are always emitted as SystemVerilog constructs, so assert labels
+  // must be valid SystemVerilog identifiers regardless of the output dialect.
+  const bool system_verilog =
+      (kind == ExactNameKind::kAssertLabel) || options_.use_system_verilog();
+
+  // The syntax check must precede the availability check: `NameUniquer` parses
+  // numeric suffixes with `absl::SimpleAtoi`, which accepts trailing ASCII
+  // whitespace (e.g., "foo__1 " would otherwise be treated as "foo__1").
+  if (!IsValidVerilogIdentifier(name, system_verilog)) {
+    if (kind == ExactNameKind::kAssertLabel) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "Assert label must be a valid SystemVerilog identifier. Got `%s` on "
+          "module `%s`.",
+          name, module_name_));
+    }
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Unable to name %s `%s` on module `%s` because it is not a valid %s "
+        "identifier or is a reserved keyword.",
+        kind_str, name, module_name_,
+        system_verilog ? "SystemVerilog" : "Verilog"));
+  }
+
+  // Check availability explicitly because `ReserveIdentifier` uses
+  // `XLS_RET_CHECK` and reports collisions as internal errors.
+  if (!name_uniquer_.IsNameAvailable(name)) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Unable to name %s `%s` on module `%s` because it collides with "
+        "another identifier in the module.",
+        kind_str, name, module_name_));
+  }
+  return name_uniquer_.ReserveIdentifier(name);
 }
 
 absl::StatusOr<LogicRef*> ModuleBuilder::EmitAsAssignment(
@@ -1148,12 +1180,10 @@ absl::StatusOr<NodeRepresentation> ModuleBuilder::EmitAssert(
     return UnrepresentedSentinel();
   }
 
-  if (asrt->label().has_value()) {
-    if (asrt->label().value() !=
-        SanitizeAndUniquifyName(asrt->label().value())) {
-      return absl::InvalidArgumentError(
-          "Assert label must be a valid SystemVerilog identifier.");
-    }
+  // `Assert::label()` returns by value, so hold an owning copy.
+  std::optional<std::string> label = asrt->label();
+  if (label.has_value()) {
+    XLS_RETURN_IF_ERROR(ReserveExactName(*label, ExactNameKind::kAssertLabel));
   }
 
   // Since XLS provides no guarantees RE: X-propagation, disable the assert if
@@ -1181,8 +1211,7 @@ absl::StatusOr<NodeRepresentation> ModuleBuilder::EmitAssert(
 
   if (clock() == nullptr) {
     return assert_section()->Add<DeferredImmediateAssertion>(
-        asrt->loc(), condition, disable_iff,
-        asrt->label().has_value() ? asrt->label().value() : "",
+        asrt->loc(), condition, disable_iff, label.value_or(""),
         asrt->message());
   }
 
@@ -1197,8 +1226,7 @@ absl::StatusOr<NodeRepresentation> ModuleBuilder::EmitAssert(
   return assert_section()->Add<ConcurrentAssertion>(
       asrt->loc(), condition,
       /*clocking_event=*/file_->Make<PosEdge>(asrt->loc(), clock()),
-      disable_iff, asrt->label().has_value() ? asrt->label().value() : "",
-      asrt->message());
+      disable_iff, label.value_or(""), asrt->message());
 }
 
 absl::StatusOr<Display*> ModuleBuilder::EmitTrace(

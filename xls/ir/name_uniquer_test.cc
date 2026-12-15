@@ -16,6 +16,7 @@
 
 #include <optional>
 #include <string>
+#include <string_view>
 
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
@@ -77,6 +78,35 @@ TEST(NameUniquerTest, ReserveIdentifier) {
   EXPECT_EQ("qux", uniquer.GetSanitizedUniqueName("qux"));
   EXPECT_EQ("qux__1", uniquer.GetSanitizedUniqueName("qux"));
   EXPECT_EQ("qux__3", uniquer.GetSanitizedUniqueName("qux"));
+}
+
+TEST(NameUniquerTest, ReserveSeparatorPrefixedAndDollarIdentifiers) {
+  NameUniquer uniquer("__");
+  constexpr std::string_view kExactNames[] = {"__0",  "__1",     "__01",
+                                              "___1", "foo$__1", "foo$bar"};
+  for (std::string_view name : kExactNames) {
+    EXPECT_TRUE(uniquer.IsNameAvailable(name)) << name;
+    EXPECT_THAT(uniquer.ReserveIdentifier(name), IsOk()) << name;
+    EXPECT_FALSE(uniquer.IsNameAvailable(name)) << name;
+    EXPECT_THAT(uniquer.ReserveIdentifier(name), Not(IsOk())) << name;
+  }
+
+  // Sanitized name generation uses "name" for an empty root and replaces '$'
+  // with '_', so it does not interfere with exact reservations above.
+  EXPECT_EQ("name__1", uniquer.GetSanitizedUniqueName("__1"));
+  EXPECT_EQ("name", uniquer.GetSanitizedUniqueName(""));
+  EXPECT_EQ("foo_bar", uniquer.GetSanitizedUniqueName("foo$bar"));
+
+  // Releasing makes each exact identifier available again for re-reservation
+  // without affecting sanitized names.
+  for (std::string_view name : kExactNames) {
+    EXPECT_THAT(uniquer.ReleaseIdentifier(name), IsOk()) << name;
+    EXPECT_TRUE(uniquer.IsNameAvailable(name)) << name;
+    EXPECT_THAT(uniquer.ReserveIdentifier(name), IsOk()) << name;
+  }
+  EXPECT_FALSE(uniquer.IsNameAvailable("name__1"));
+  EXPECT_FALSE(uniquer.IsNameAvailable("name"));
+  EXPECT_FALSE(uniquer.IsNameAvailable("foo_bar"));
 }
 
 TEST(NameUniquerTest, DifferentSeparator) {

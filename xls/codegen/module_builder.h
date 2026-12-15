@@ -350,6 +350,13 @@ class ModuleBuilder {
   std::string SanitizeAndUniquifyName(std::string_view name,
                                       bool remember_name = true);
 
+  enum class ExactNameKind { kInputPort, kOutputPort, kAssertLabel };
+
+  // Validates `name` as a non-keyword (System)Verilog simple identifier and
+  // reserves it verbatim in `name_uniquer_`. Leaves `name_uniquer_` unchanged
+  // and returns InvalidArgumentError on invalid syntax, keyword, or collision.
+  absl::Status ReserveExactName(std::string_view name, ExactNameKind kind);
+
   std::string module_name_;
   VerilogFile* file_;
 

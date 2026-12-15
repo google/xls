@@ -91,6 +91,7 @@ namespace {
 
 using ::absl_testing::IsOkAndHolds;
 using ::absl_testing::StatusIs;
+using ::testing::AllOf;
 using ::testing::HasSubstr;
 using ::testing::Not;
 
@@ -684,6 +685,122 @@ TEST_P(VerilogConversionTest, BlockWithAssertWithInvalidSVLabel) {
       StatusIs(
           absl::StatusCode::kInvalidArgument,
           HasSubstr("Assert label must be a valid SystemVerilog identifier.")));
+}
+
+TEST_P(VerilogConversionTest, BlockWithAssertNumericUnderscoreLabels) {
+  if (!UseSystemVerilog()) {
+    return;
+  }
+
+  // Both clocked (`assert property`) and combinational (`assert final`) asserts
+  // preserve underscore/numeric labels verbatim without mangling to `name__1`.
+  for (bool clocked : {false, true}) {
+    SCOPED_TRACE(clocked);
+    Package package(TestBaseName());
+    BlockBuilder b(TestBaseName(), &package);
+    BValue a = b.InputPort("a", package.GetBitsType(32));
+    BValue cond = b.ULt(a, b.Literal(UBits(42, 32)));
+    for (std::string_view label : {"_", "__1", "__0", "__01", "___1"}) {
+      b.Assert(b.AfterAll({}), cond, "fail", std::string(label));
+    }
+    CodegenOptions options = codegen_options();
+    if (clocked) {
+      XLS_ASSERT_OK(b.block()->AddClockPort("my_clk"));
+      options = codegen_options("my_clk");
+    }
+    XLS_ASSERT_OK_AND_ASSIGN(Block * block, b.Build());
+
+    XLS_ASSERT_OK_AND_ASSIGN(std::string verilog,
+                             GenerateVerilog(block, options));
+    std::string_view kind = clocked ? "assert property" : "assert final";
+    for (std::string_view label : {"_", "__1", "__0", "__01", "___1"}) {
+      EXPECT_THAT(verilog, HasSubstr(absl::StrCat("  ", label, ": ", kind)));
+    }
+    EXPECT_THAT(verilog, Not(HasSubstr("name__1")));
+  }
+
+  // Assert labeled "__1" alongside a node named "name__1".
+  {
+    Package package(TestBaseName());
+    BlockBuilder b(TestBaseName(), &package);
+    BValue a = b.InputPort("a", package.GetBitsType(32));
+    BValue sum =
+        b.Add(a, b.Literal(UBits(1, 32)), SourceInfo(), /*name=*/"name__1");
+    b.OutputPort("out", sum);
+    b.Assert(b.AfterAll({}), b.ULt(sum, b.Literal(UBits(42, 32))), "fail_1",
+             "__1");
+    XLS_ASSERT_OK(b.block()->AddClockPort("my_clk"));
+    XLS_ASSERT_OK_AND_ASSIGN(Block * block, b.Build());
+
+    XLS_ASSERT_OK_AND_ASSIGN(std::string verilog,
+                             GenerateVerilog(block, codegen_options("my_clk")));
+    EXPECT_THAT(verilog, HasSubstr("wire [31:0] name__1;"));
+    EXPECT_THAT(verilog, HasSubstr("  __1: assert property"));
+    EXPECT_THAT(verilog, Not(HasSubstr("name__1: assert")));
+  }
+}
+
+TEST_P(VerilogConversionTest, BlockWithAssertInvalidAndKeywordLabels) {
+  if (!UseSystemVerilog()) {
+    return;
+  }
+
+  // Empty, keyword, and trailing-whitespace labels are rejected as invalid
+  // identifiers (not collisions), even when "foo__1" already exists.
+  for (std::string_view bad_label : {"", "assert", "module", "foo__1 "}) {
+    SCOPED_TRACE(bad_label);
+    Package package(TestBaseName());
+    BlockBuilder b(TestBaseName(), &package);
+    BValue a = b.InputPort("foo__1", package.GetBitsType(32));
+    b.Assert(b.AfterAll({}), b.ULt(a, b.Literal(UBits(42, 32))), "fail",
+             std::string(bad_label));
+    XLS_ASSERT_OK_AND_ASSIGN(Block * block, b.Build());
+
+    EXPECT_THAT(
+        GenerateVerilog(block, codegen_options()),
+        StatusIs(
+            absl::StatusCode::kInvalidArgument,
+            AllOf(HasSubstr(
+                      "Assert label must be a valid SystemVerilog identifier."),
+                  Not(HasSubstr("collides")))));
+  }
+}
+
+TEST_P(VerilogConversionTest, BlockWithAssertLabelCollisions) {
+  if (!UseSystemVerilog()) {
+    return;
+  }
+
+  auto collision =
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               AllOf(HasSubstr("collides with another identifier"),
+                     Not(HasSubstr("valid SystemVerilog identifier"))));
+
+  // Duplicate assert labels ("dup" and "__1").
+  for (std::string_view dup_label : {"dup", "__1"}) {
+    SCOPED_TRACE(dup_label);
+    Package package(TestBaseName());
+    BlockBuilder b(TestBaseName(), &package);
+    BValue a = b.InputPort("a", package.GetBitsType(32));
+    BValue cond = b.ULt(a, b.Literal(UBits(42, 32)));
+    b.Assert(b.AfterAll({}), cond, "first", std::string(dup_label));
+    b.Assert(b.AfterAll({}), cond, "second", std::string(dup_label));
+    XLS_ASSERT_OK_AND_ASSIGN(Block * block, b.Build());
+    EXPECT_THAT(GenerateVerilog(block, codegen_options()), collision);
+  }
+
+  // Assert label colliding with input port, clock port, or module name.
+  for (std::string_view label : {"a", "my_clk", "my_mod"}) {
+    SCOPED_TRACE(label);
+    Package package(TestBaseName());
+    BlockBuilder b("my_mod", &package);
+    BValue a = b.InputPort("a", package.GetBitsType(32));
+    b.Assert(b.AfterAll({}), b.ULt(a, b.Literal(UBits(42, 32))), "fail",
+             std::string(label));
+    XLS_ASSERT_OK(b.block()->AddClockPort("my_clk"));
+    XLS_ASSERT_OK_AND_ASSIGN(Block * block, b.Build());
+    EXPECT_THAT(GenerateVerilog(block, codegen_options("my_clk")), collision);
+  }
 }
 
 TEST_P(VerilogConversionTest, AssertCombinationalOrMissingClock) {

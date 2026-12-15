@@ -165,6 +165,12 @@ class LineInfo {
 std::string SanitizeVerilogIdentifier(std::string_view name,
                                       bool system_verilog = true);
 
+// Returns true if `name` is a valid non-keyword (System)Verilog simple
+// identifier ([a-zA-Z_][a-zA-Z0-9_$]*, IEEE 1800-2017 5.6.1). Escaped
+// identifiers are not accepted.
+bool IsValidVerilogIdentifier(std::string_view name,
+                              bool system_verilog = true);
+
 // Base type for a VAST node. All nodes are owned by a VerilogFile.
 class VastNode {
  public:
