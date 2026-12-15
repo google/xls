@@ -587,6 +587,11 @@ def _xls_dslx_generate_cpp_type_files_impl(ctx):
 
     my_args.add("--output_source_path_prefix={}/{}".format(cc_source_dir.path, h_file.basename.removesuffix(_H_FILE_EXTENSION)))
     my_args.add("--output_header_path={}".format(h_file.path))
+
+    # Use the source-root-relative path for the #include directive in the
+    # generated sources so it does not contain the bazel-out configuration
+    # prefix.
+    my_args.add("--output_header_include_path={}".format(h_file.short_path))
     my_args.add("--dslx_path={}".format(dslx_path))
     my_args.add_joined("--include_headers", include_header_files, join_with = ",")
 
