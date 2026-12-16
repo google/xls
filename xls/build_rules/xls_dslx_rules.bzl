@@ -255,23 +255,13 @@ def _xls_dslx_library_impl(ctx):
     )
 
     my_srcs_list = ctx.files.srcs
-    dslx_parse_and_typecheck_tool = ctx.executable._xls_dslx_parse_and_typecheck_tool
 
     # Parse and type check the DSLX source files.
-    dslx_srcs_str = " ".join([s.path for s in my_srcs_list])
     placeholder_file = ctx.actions.declare_file(ctx.attr.name + ".placeholder")
-
-    all_library_srcs = get_transitive_dslx_srcs_files_depset(
+    dslx_source_files_depset = get_transitive_dslx_srcs_files_depset(
         my_srcs_list,
         ctx.attr.deps,
-    ).to_list()
-    dslx_path = build_dslx_path(
-        ctx = ctx,
-        tool_label = ctx.attr._xls_dslx_parse_and_typecheck_tool.label,
-        dslx_srcs = all_library_srcs,
-        is_test = False,
     )
-
     direct_scoped_values = format_scoped_configured_values(
         my_srcs_list,
         ctx.attr.configured_values,
@@ -280,37 +270,44 @@ def _xls_dslx_library_impl(ctx):
         direct_scoped_values,
         ctx.attr.deps,
     )
-    all_configured_values = configured_values_depset.to_list()
-    configured_values_flag = (
-        " --configured_values={}".format(",".join(all_configured_values)) if all_configured_values else ""
-    )
 
-    ctx.actions.run_shell(
-        outputs = [placeholder_file],
-        tools = [dslx_parse_and_typecheck_tool],
-        inputs = runfiles.files,
-        command = "\n".join([
-            "FILES=\"{}\"".format(dslx_srcs_str),
-            "if [ -n \"$FILES\" ]; then",
-            "{} $FILES --dslx_path={}{}{}".format(
-                dslx_parse_and_typecheck_tool.path,
-                dslx_path,
-                " --warnings_as_errors=false" if not ctx.attr.warnings_as_errors else "",
-                configured_values_flag,
-            ),
-            "if [ $? -ne 0 ]; then",
-            "echo \"Error parsing and type checking DSLX source files: $FILES\"",
-            "exit -1",
-            "fi",
-            "fi",
-            "touch {}".format(placeholder_file.path),
-            "exit 0",
-        ]),
-        mnemonic = "ParseAndTypeCheckDSLXSourceFile",
-        progress_message = "Parsing and type checking DSLX source files of " +
-                           "target %s" % (ctx.attr.name),
-        toolchain = None,
-    )
+    if my_srcs_list:
+        dslx_parse_and_typecheck_tool = ctx.executable._xls_dslx_parse_and_typecheck_tool
+        dslx_path = build_dslx_path(
+            ctx = ctx,
+            tool_label = ctx.attr._xls_dslx_parse_and_typecheck_tool.label,
+            dslx_srcs = dslx_source_files_depset.to_list(),
+            is_test = False,
+        )
+        all_configured_values = configured_values_depset.to_list()
+        args = ctx.actions.args()
+        args.add_all(my_srcs_list)
+        args.add(dslx_path, format = "--dslx_path=%s")
+        args.add(placeholder_file, format = "--output_stamp=%s")
+        if not ctx.attr.warnings_as_errors:
+            args.add("--warnings_as_errors=false")
+        if all_configured_values:
+            args.add_joined(
+                all_configured_values,
+                join_with = ",",
+                format_joined = "--configured_values=%s",
+            )
+        ctx.actions.run(
+            outputs = [placeholder_file],
+            tools = [dslx_parse_and_typecheck_tool],
+            inputs = runfiles.files,
+            executable = dslx_parse_and_typecheck_tool,
+            arguments = [args],
+            mnemonic = "ParseAndTypeCheckDSLXSourceFile",
+            progress_message = "Parsing and type checking DSLX source files of " +
+                               "target %s" % (ctx.attr.name),
+            toolchain = None,
+        )
+    else:
+        ctx.actions.write(
+            output = placeholder_file,
+            content = "",
+        )
 
     placeholder_files_depset = get_transitive_dslx_placeholder_files_depset(
         [placeholder_file],
@@ -319,10 +316,7 @@ def _xls_dslx_library_impl(ctx):
     return [
         DslxInfo(
             target_dslx_source_files = my_srcs_list,
-            dslx_source_files = get_transitive_dslx_srcs_files_depset(
-                my_srcs_list,
-                ctx.attr.deps,
-            ),
+            dslx_source_files = dslx_source_files_depset,
             dslx_placeholder_files = placeholder_files_depset,
             configured_values = configured_values_depset,
         ),

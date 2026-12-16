@@ -748,6 +748,7 @@ cc_binary(
         ":warning_kind",
         "//xls/common:exit_status",
         "//xls/common:init_xls",
+        "//xls/common/file:filesystem",
         "//xls/common/status:status_macros",
         "//xls/dslx/ir_convert:convert_options",
         "@abseil-cpp//absl/flags:flag",
@@ -997,6 +998,16 @@ py_test(
     deps = [
         "//xls/common:runfiles",
         "//xls/common:test_base",
+    ],
+)
+
+py_test(
+    name = "parse_and_typecheck_dslx_main_test",
+    srcs = ["parse_and_typecheck_dslx_main_test.py"],
+    data = [":parse_and_typecheck_dslx_main"],
+    deps = [
+        "//xls/common:runfiles",
+        "@abseil-py//absl/testing:absltest",
     ],
 )
 

@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -29,6 +30,7 @@
 #include "absl/strings/str_split.h"
 #include "absl/types/span.h"
 #include "xls/common/exit_status.h"
+#include "xls/common/file/filesystem.h"
 #include "xls/common/init_xls.h"
 #include "xls/common/status/status_macros.h"
 #include "xls/dslx/command_line_utils.h"
@@ -61,6 +63,9 @@ ABSL_FLAG(bool, warnings_as_errors, true,
 ABSL_FLAG(std::vector<std::string>, configured_values, {},
           "Comma-delimited list of configured_values of the form "
           "'key:value' or 'key@mod_1+...+mod_n:value'.");
+ABSL_FLAG(std::optional<std::string>, output_stamp, std::nullopt,
+          "If specified, write an empty stamp file at this path upon "
+          "successful parsing and typechecking.");
 
 namespace xls::dslx {
 namespace {
@@ -69,11 +74,12 @@ static constexpr std::string_view kUsage = R"(
 Parses and typechecks one or more DSLX modules.
 )";
 
-absl::Status RealMain(absl::Span<const std::string_view> entry_module_paths,
-                      absl::Span<const std::filesystem::path> dslx_paths,
-                      const std::filesystem::path& dslx_stdlib_path,
-                      bool warnings_as_errors,
-                      absl::Span<const std::string> configured_values) {
+absl::Status RealMain(
+    absl::Span<const std::string_view> entry_module_paths,
+    absl::Span<const std::filesystem::path> dslx_paths,
+    const std::filesystem::path& dslx_stdlib_path, bool warnings_as_errors,
+    absl::Span<const std::string> configured_values,
+    const std::optional<std::filesystem::path>& output_stamp) {
   XLS_ASSIGN_OR_RETURN(
       WarningKindSet warnings,
       GetWarningsSetFromFlags(absl::GetFlag(FLAGS_enable_warnings),
@@ -126,6 +132,9 @@ absl::Status RealMain(absl::Span<const std::string_view> entry_module_paths,
     }
     summary_import_data.MergeConfiguredValueUsageFrom(import_data);
   }
+  if (output_stamp.has_value()) {
+    XLS_RETURN_IF_ERROR(SetFileContents(*output_stamp, ""));
+  }
   return absl::OkStatus();
 }
 
@@ -155,8 +164,15 @@ int main(int argc, char* argv[]) {
   std::vector<std::string> configured_values =
       absl::GetFlag(FLAGS_configured_values);
 
+  std::optional<std::filesystem::path> output_stamp;
+  if (std::optional<std::string> output_stamp_flag =
+          absl::GetFlag(FLAGS_output_stamp);
+      output_stamp_flag.has_value()) {
+    output_stamp = std::filesystem::path(*output_stamp_flag);
+  }
+
   absl::Status status =
       xls::dslx::RealMain(args, dslx_paths, dslx_stdlib_path,
-                          warnings_as_errors, configured_values);
+                          warnings_as_errors, configured_values, output_stamp);
   return xls::ExitStatus(status);
 }
