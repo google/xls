@@ -1810,6 +1810,33 @@ fn apply(f: fn(u32) -> u32, x: u16) -> u32 {
       TypecheckFails(HasSizeMismatch("u16", "u32")));
 }
 
+TEST(TypecheckV2FunctionTest, FunctionalParamWithUseImportedFunctionArg) {
+  constexpr std::string_view kImported = R"(
+pub fn add_two(x: u32) -> u32 {
+  x + 2
+}
+)";
+  constexpr std::string_view kProgram = R"(#![feature(use_syntax)]
+use imported::add_two;
+
+fn apply(f: fn(u32) -> u32, x: u32) -> u32 {
+  f(x)
+}
+
+const R = apply(add_two, 5);
+const_assert!(R == 7);
+)";
+  absl::flat_hash_map<std::filesystem::path, std::string> files = {
+      {std::filesystem::path("/imported.x"), std::string(kImported)},
+      {std::filesystem::path("/fake_main_path.x"), std::string(kProgram)},
+  };
+  auto vfs = std::make_unique<FakeFilesystem>(
+      files, /*cwd=*/std::filesystem::path("/"));
+  ImportData import_data = CreateImportDataForTest(std::move(vfs));
+  EXPECT_THAT(TypecheckV2(kProgram, "fake_main_path", &import_data),
+              IsOkAndHolds(HasTypeInfo(HasNodeWithType("R", "uN[32]"))));
+}
+
 TEST(TypecheckV2FunctionTest,
      ParametricFunctionWithAliasEnumParametricDefault) {
   XLS_EXPECT_OK(TypecheckV2(

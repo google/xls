@@ -94,10 +94,32 @@ std::string CallStackToString(std::string_view root_span_string,
 // evaluation in order for an invocation they are passed to to be constexpr.
 // Note that bound methods like `s.f` are not static references, since `s`
 // itself must be constexpr.
-bool IsStaticFunctionReference(const Expr* arg, const TypeInfo& type_info) {
+bool IsStaticFunctionReference(const Expr* arg, const TypeInfo& type_info,
+                               const ImportData* import_data) {
   switch (arg->kind()) {
-    case AstNodeKind::kNameRef:
-      return absl::down_cast<const NameRef*>(arg)->DefinerIs<Function>();
+    case AstNodeKind::kNameRef: {
+      const auto* name_ref = absl::down_cast<const NameRef*>(arg);
+      if (name_ref->DefinerIs<Function>()) {
+        return true;
+      }
+      if (std::holds_alternative<const NameDef*>(name_ref->name_def())) {
+        const NameDef* name_def =
+            std::get<const NameDef*>(name_ref->name_def());
+        if (name_def->definer() != nullptr &&
+            name_def->definer()->kind() == AstNodeKind::kUseTreeEntry) {
+          if (import_data != nullptr) {
+            if (std::optional<const AstNode*> resolved =
+                    import_data->ResolveUseImportedTarget(name_def->definer());
+                resolved.has_value()) {
+              return (*resolved)->kind() == AstNodeKind::kFunction;
+            }
+          }
+          std::optional<Type*> type = type_info.GetItem(arg);
+          return type.has_value() && (*type)->IsFunction();
+        }
+      }
+      return false;
+    }
     case AstNodeKind::kColonRef: {
       std::optional<Type*> type = type_info.GetItem(arg);
       return type.has_value() && (*type)->IsFunction();
@@ -370,7 +392,7 @@ absl::Status ConstexprEvaluator::HandleInvocation(const Invocation* expr) {
     // A regular invocation is constexpr iff its non-functional args are
     // constexpr.
     for (const Expr* arg : expr->args()) {
-      if (IsStaticFunctionReference(arg, *type_info_)) {
+      if (IsStaticFunctionReference(arg, *type_info_, import_data_)) {
         continue;
       }
       EVAL_AS_CONSTEXPR_OR_RETURN(arg)
