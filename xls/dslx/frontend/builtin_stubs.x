@@ -127,6 +127,12 @@ trait ToBits {
   fn to_bits(self) -> bits[bit_count<Self>()];
 }
 
+// Decodes fields in the same order as ToBits, most significant first. Nested structs must
+// provide from_bits, and every enum in the struct must cover all of its bit patterns.
+trait FromBits {
+  fn from_bits(x: bits[bit_count<Self>()]) -> Self;
+}
+
 // A proc with an impl derives this trait automatically. Calling spawn() adds the proc to the
 // network that begins with the top proc being compiled.
 trait Spawn {

@@ -540,6 +540,156 @@ fn main() {
                                  "but proc `Foo` attempted to derive it")));
 }
 
+TEST(TypecheckV2TraitTest, FromBitsUsesMostSignificantFieldFirst) {
+  XLS_ASSERT_OK(TypecheckV2(R"(
+enum E : s2 { A = -2, B = -1, C = 0, D = 1 }
+
+#[derive(FromBits)]
+struct Foo { a: s3, b: (E, u2)[2], c: bool }
+
+const F = Foo::from_bits(u12:0b101_1001_0110_1);
+const_assert!(F == Foo { a: -3, b: [(E::A, 1), (E::D, 2)], c: true });
+)"));
+}
+
+TEST(TypecheckV2TraitTest, FromBitsWithEmptyAggregates) {
+  XLS_ASSERT_OK(TypecheckV2(R"(
+#[derive(ToBits, FromBits)]
+struct Empty {}
+
+#[derive(ToBits, FromBits)]
+struct Foo { a: ((), bool), b: Empty, c: u8[0] }
+
+const_assert!(Empty::from_bits(bits[0]:0) == Empty {});
+const F = Foo { a: ((), true), b: Empty {}, c: u8[0]:[] };
+const_assert!(Foo::from_bits(F.to_bits()) == F);
+)"));
+}
+
+TEST(TypecheckV2TraitTest, FromBitsWithImportedParametricStruct) {
+  constexpr std::string_view kImported = R"(
+pub enum Flag : u1 { OFF = 0, ON = 1 }
+
+#[derive(ToBits, FromBits)]
+pub struct Word<N: u32> { value: uN[N] }
+)";
+  constexpr std::string_view kProgram = R"(
+import imported;
+
+#[derive(ToBits, FromBits)]
+struct Foo<N: u32> { flag: imported::Flag, words: imported::Word<N>[2] }
+
+const F = Foo<3>::from_bits(u7:0b1_010_110);
+const_assert!(F.flag == imported::Flag::ON);
+const_assert!(F.words[0].value == 2);
+const_assert!(F.words[1].value == 6);
+const_assert!(Foo<4>::from_bits(u9:0x182).to_bits() == u9:0x182);
+)";
+  ImportData import_data = CreateImportDataForTest();
+  XLS_ASSERT_OK(TypecheckV2(kImported, "imported", &import_data));
+  XLS_ASSERT_OK(TypecheckV2(kProgram, "main", &import_data));
+}
+
+TEST(TypecheckV2TraitTest, FromBitsWithEnumParametric) {
+  XLS_ASSERT_OK(TypecheckV2(R"(
+enum Mode : u1 { A = 0, B = 1 }
+
+#[derive(ToBits, FromBits)]
+struct Word<M: Mode> { value: u4 }
+
+#[derive(ToBits, FromBits)]
+struct Packet { data: Word<Mode::B> }
+
+const P = Packet::from_bits(u4:11);
+const_assert!(P.data == Word<Mode::B> { value: 11 });
+const_assert!(P.to_bits() == u4:11);
+)"));
+}
+
+TEST(TypecheckV2TraitTest, FromBitsCallsManualDecoder) {
+  XLS_ASSERT_OK(TypecheckV2(R"(
+struct Child { a: u4, b: u4 }
+
+impl Child {
+  fn to_bits(self) -> u8 { self.b ++ self.a }
+  fn from_bits(x: u8) -> Self { Child { a: x[0+:u4], b: x[4+:u4] } }
+}
+
+#[derive(ToBits, FromBits)]
+struct Foo { child: Child }
+
+const F = Foo::from_bits(u8:0x12);
+const_assert!(F.child == Child { a: 2, b: 1 });
+const_assert!(F.to_bits() == u8:0x12);
+)"));
+}
+
+TEST(TypecheckV2TraitTest, FromBitsRejectsEnumMissingLastValue) {
+  EXPECT_THAT(
+      R"(
+enum E : u2 { A = 0, B = 1, C = 2 }
+
+#[derive(FromBits)]
+struct Foo { e: E }
+
+const F = Foo::from_bits(0);
+)",
+      TypecheckFails(
+          HasSubstr("Cannot derive `FromBits` for `Foo`: enum `E` in field `e` "
+                    "does not cover all 2-bit patterns.")));
+}
+
+TEST(TypecheckV2TraitTest, FromBitsRejectsSparseEnumInManuallyDecodedStruct) {
+  EXPECT_THAT(
+      R"(
+enum E : u2 { A = 0, B = 3 }
+
+struct Child { e: E }
+
+impl Child {
+  fn from_bits(_x: u2) -> Self { Child { e: E::A } }
+}
+
+#[derive(FromBits)]
+struct Foo { nested: (bool, Child[2]) }
+
+const F = Foo::from_bits(0);
+)",
+      TypecheckFails(HasSubstr(
+          "Cannot derive `FromBits` for `Foo`: enum `E` in field `nested` "
+          "does not cover all 2-bit patterns.")));
+}
+
+TEST(TypecheckV2TraitTest, FromBitsRejectsDuplicateEncodingsHidingGap) {
+  EXPECT_THAT(
+      R"(
+enum E : u2 { A = 0, B = 1, C = 1, D = 3 }
+
+#[derive(FromBits)]
+struct Foo { e: E }
+
+const F = Foo::from_bits(0);
+)",
+      TypecheckFails(
+          HasSubstr("Cannot derive `FromBits` for `Foo`: enum `E` in field `e` "
+                    "does not cover all 2-bit patterns.")));
+}
+
+TEST(TypecheckV2TraitTest, FromBitsRejectsWideSparseEnum) {
+  EXPECT_THAT(
+      R"(
+enum E : uN[65] { A = 0, B = 1 }
+
+#[derive(FromBits)]
+struct Foo { e: E }
+
+const F = Foo::from_bits(0);
+)",
+      TypecheckFails(
+          HasSubstr("Cannot derive `FromBits` for `Foo`: enum `E` in field `e` "
+                    "does not cover all 65-bit patterns.")));
+}
+
 TEST(TypecheckV2TraitTest, DefaultSimple) {
   XLS_ASSERT_OK(TypecheckV2(R"(
 #[derive(ToBits, Default)]
