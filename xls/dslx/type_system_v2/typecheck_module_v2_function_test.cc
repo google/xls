@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -29,6 +30,7 @@
 #include "absl/strings/str_format.h"
 #include "xls/common/status/matchers.h"
 #include "xls/dslx/create_import_data.h"
+#include "xls/dslx/frontend/ast.h"
 #include "xls/dslx/import_data.h"
 #include "xls/dslx/type_system/typecheck_test_utils.h"
 #include "xls/dslx/type_system_v2/matchers.h"
@@ -1808,6 +1810,104 @@ fn apply(f: fn(u32) -> u32, x: u16) -> u32 {
 }
 )",
       TypecheckFails(HasSizeMismatch("u16", "u32")));
+}
+
+TEST(TypecheckV2FunctionTest, FunctionalParamPreservesOriginalAstParentage) {
+  XLS_ASSERT_OK_AND_ASSIGN(TypecheckResult result, TypecheckV2(R"(
+fn apply(f: fn(u32) -> u32, x: u32) -> u32 {
+  f(x)
+}
+
+fn add_one(x: u32) -> u32 {
+  x + 1
+}
+
+fn main() -> u32 {
+  apply(add_one, 5)
+}
+)"));
+  std::optional<Function*> apply_fn = result.tm.module->GetFunction("apply");
+  ASSERT_TRUE(apply_fn.has_value());
+  const Param* f_param = (*apply_fn)->params()[0];
+  EXPECT_EQ(f_param->name_def()->parent(), f_param);
+  const auto* fn_type =
+      f_param->type_annotation()->AsAnnotation<FunctionTypeAnnotation>();
+  EXPECT_EQ(fn_type->param_types()[0]->parent(), fn_type);
+  EXPECT_EQ(fn_type->return_type()->parent(), fn_type);
+}
+
+TEST(TypecheckV2FunctionTest, FunctionalParamReturningEnumWithColonRefArg) {
+  EXPECT_THAT(
+      R"(
+enum MyEnum : u2 {
+  A = 0,
+  B = 1,
+}
+
+struct S {}
+
+impl S {
+  fn make_enum(x: u2) -> MyEnum {
+    if x == 0 { MyEnum::A } else { MyEnum::B }
+  }
+}
+
+fn apply_enum(f: fn(u2) -> MyEnum, x: u2) -> MyEnum {
+  f(x)
+}
+
+const R = apply_enum(S::make_enum, 1);
+const_assert!(R == MyEnum::B);
+)",
+      TypecheckSucceeds(
+          AllOf(HasNodeWithType("R", "MyEnum"),
+                HasNodeWithType("S::make_enum", "(uN[2]) -> MyEnum"))));
+}
+
+TEST(TypecheckV2FunctionTest,
+     FunctionalParamWithConstexprMethodAndStaticImplAttr) {
+  EXPECT_THAT(
+      R"(
+struct S {
+  x: u32,
+}
+
+impl S {
+  fn add_x(self, y: u32) -> u32 {
+    self.x + y
+  }
+
+  fn static_add_one(y: u32) -> u32 {
+    y + 1
+  }
+}
+
+fn apply(f: fn(u32) -> u32, y: u32) -> u32 {
+  f(y)
+}
+
+const S_VAL = S { x: 2 };
+const_assert!(apply(S_VAL.add_x, 5) == 7);
+const_assert!(apply(S_VAL.static_add_one, 5) == 6);
+)",
+      TypecheckSucceeds(
+          AllOf(HasNodeWithType("apply(S_VAL.add_x, 5)", "uN[32]"),
+                HasNodeWithType("apply(S_VAL.static_add_one, 5)", "uN[32]"))));
+}
+
+TEST(TypecheckV2FunctionTest,
+     FunctionalParamReturningUnitWithImplicitLambdaReturn) {
+  EXPECT_THAT(
+      R"(
+fn apply(f: fn(u32), x: u32) {
+  f(x)
+}
+
+fn main() {
+  apply(|i| (), 5)
+}
+)",
+      TypecheckSucceeds(HasNodeWithType("main", "() -> ()")));
 }
 
 TEST(TypecheckV2FunctionTest,

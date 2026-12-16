@@ -36,6 +36,7 @@
 #include "xls/common/status/status_macros.h"
 #include "xls/dslx/errors.h"
 #include "xls/dslx/frontend/ast.h"
+#include "xls/dslx/frontend/ast_cloner.h"
 #include "xls/dslx/frontend/ast_utils.h"
 #include "xls/dslx/frontend/builtin_stubs_utils.h"
 #include "xls/dslx/frontend/pos.h"
@@ -264,8 +265,9 @@ class FunctionResolverImpl : public FunctionResolver {
             absl::down_cast<const Param*>(function_node)
                 ->type_annotation()
                 ->IsAnnotation<FunctionTypeAnnotation>()) {
-          const auto* param = absl::down_cast<const Param*>(function_node);
-          fn = GetOrCreateFunctionalParamStub(param);
+          XLS_ASSIGN_OR_RETURN(
+              fn, GetOrCreateFunctionalParamStub(
+                      absl::down_cast<const Param*>(function_node)));
         } else {
           return TypeInferenceErrorStatus(
               callee->span(), nullptr,
@@ -298,7 +300,8 @@ class FunctionResolverImpl : public FunctionResolver {
   // param, because an invocation of it may be converted more than once (e.g.
   // when it is an argument to a parametric function), and `TypeInfo` requires
   // the recorded callee of an invocation to be stable.
-  const Function* GetOrCreateFunctionalParamStub(const Param* param) {
+  absl::StatusOr<const Function*> GetOrCreateFunctionalParamStub(
+      const Param* param) {
     auto it = functional_param_stubs_.find(param);
     if (it != functional_param_stubs_.end()) {
       return it->second;
@@ -309,14 +312,26 @@ class FunctionResolverImpl : public FunctionResolver {
     params.reserve(fn_type->param_types().size());
     for (int i = 0; i < fn_type->param_types().size(); i++) {
       const TypeAnnotation* param_type = fn_type->param_types()[i];
+      XLS_ASSIGN_OR_RETURN(TypeAnnotation * cloned_param_type,
+                           CloneNode(const_cast<TypeAnnotation*>(param_type),
+                                     &PreserveTypeDefinitionsReplacer));
       params.push_back(module_.Make<Param>(
           module_.Make<NameDef>(param_type->span(),
                                 absl::Substitute("param_$0", i), nullptr),
-          const_cast<TypeAnnotation*>(param_type)));
+          cloned_param_type));
     }
+    TypeAnnotation* cloned_return_type = nullptr;
+    if (fn_type->return_type() != nullptr) {
+      XLS_ASSIGN_OR_RETURN(
+          cloned_return_type,
+          CloneNode(const_cast<TypeAnnotation*>(fn_type->return_type()),
+                    &PreserveTypeDefinitionsReplacer));
+    }
+    NameDef* stub_name_def =
+        module_.Make<NameDef>(param->span(), param->identifier(), nullptr);
     const Function* fn = module_.Make<Function>(
-        param->span(), param->name_def(), std::vector<ParametricBinding*>{},
-        params, fn_type->return_type(),
+        param->span(), stub_name_def, std::vector<ParametricBinding*>{}, params,
+        cloned_return_type,
         module_.Make<StatementBlock>(param->span(), std::vector<Statement*>{},
                                      /*trailing_semi=*/true),
         FunctionTag::kNormal, /*is_public=*/false, /*is_stub=*/true);
