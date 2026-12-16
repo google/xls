@@ -998,8 +998,80 @@ TEST(GenIrNodesPassTest, EmptyConcat) {
         }
       )");
   auto expected_ir_node =
-      m::Add(m::ZeroExt(m::Concat(m::Literal(UBits(0, 64)))),
-             m::ZeroExt(m::Concat(m::Literal(UBits(0, 64)))));
+      m::Add(m::ZeroExt(m::Concat()), m::ZeroExt(m::Concat()));
+  XLS_ASSERT_OK(EquateProtoToIrTest(proto_string, expected_ir_node));
+}
+
+TEST(GenIrNodesPassTest, EmptyConcatConsumedByOps) {
+  std::string proto_string = R"(
+    combine_list_method: TUPLE_LIST_METHOD
+    fuzz_ops {
+      concat {
+      }
+    }
+    fuzz_ops {
+      sign_extend {
+        operand_idx { list_idx: 0 }
+        bit_width: 4
+      }
+    }
+    fuzz_ops {
+      bit_slice {
+        operand_idx { list_idx: 0 }
+        start: 5
+        bit_width: 3
+      }
+    }
+    fuzz_ops {
+      select {
+        selector_idx { list_idx: 0 }
+        cases_and_default_type {
+          bits { bit_width: 4 }
+        }
+      }
+    }
+    fuzz_ops {
+      one_hot_select {
+        selector_idx { list_idx: 0 }
+        case_idxs { list_idx: 1 }
+        cases_type {
+          bits { bit_width: 4 }
+        }
+      }
+    }
+    fuzz_ops {
+      priority_select {
+        selector_idx { list_idx: 0 }
+        case_idxs { list_idx: 1 }
+        default_value_idx { list_idx: 1 }
+        cases_and_default_type {
+          bits { bit_width: 4 }
+        }
+      }
+    }
+    fuzz_ops {
+      add {
+        lhs_idx { list_idx: 0 }
+        rhs_idx { list_idx: 0 }
+        operands_type {
+          bit_width: 4
+          coercion_method {
+            change_bit_width_method {
+              increase_width_method: SIGN_EXTEND_METHOD
+            }
+          }
+        }
+      }
+    }
+  )";
+  auto empty_concat = m::Concat();
+  auto expected_ir_node = m::Tuple(
+      empty_concat, m::ZeroExt(empty_concat),
+      m::BitSlice(empty_concat, /*start=*/0, /*width=*/0),
+      m::Select(empty_concat, {m::Literal(UBits(0, 4))}),
+      m::OneHotSelect(m::ZeroExt(empty_concat), {m::ZeroExt(empty_concat)}),
+      m::PrioritySelect(empty_concat, /*cases=*/{}, m::ZeroExt(empty_concat)),
+      m::Add(m::ZeroExt(empty_concat), m::ZeroExt(empty_concat)));
   XLS_ASSERT_OK(EquateProtoToIrTest(proto_string, expected_ir_node));
 }
 

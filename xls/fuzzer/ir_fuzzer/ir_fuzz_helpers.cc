@@ -282,6 +282,10 @@ BValue IrFuzzHelpers::DecreaseBitWidth(
 BValue IrFuzzHelpers::IncreaseBitWidth(
     FunctionBuilder* fb, BValue bvalue, int64_t new_bit_width,
     const IncreaseWidthMethod& increase_bit_width_method) const {
+  // sign_ext requires a nonempty input (bits[0] has no sign bit).
+  if (bvalue.BitCountOrDie() == 0) {
+    return fb->ZeroExtend(bvalue, new_bit_width);
+  }
   switch (increase_bit_width_method) {
     case SIGN_EXTEND_METHOD:
       return fb->SignExtend(bvalue, new_bit_width);
