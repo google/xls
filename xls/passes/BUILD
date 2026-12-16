@@ -4017,6 +4017,7 @@ cc_test(
     name = "range_query_engine_test",
     srcs = ["range_query_engine_test.cc"],
     deps = [
+        ":query_engine",
         ":range_query_engine",
         "//xls/common:math_util",
         "//xls/common:xls_gunit_main",

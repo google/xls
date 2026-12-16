@@ -563,12 +563,13 @@ absl::Status RangeQueryVisitor::HandleEq(CompareOp* eq) {
   }
   XLS_RET_CHECK_EQ(lhs_intervals->type(), rhs_intervals->type());
 
-  IntervalSet res(/*bit_count=*/1);
+  IntervalSet res = IntervalSet::Precise(UBits(1, 1));
   for (int64_t i = 0; i < lhs_intervals->size(); ++i) {
-    res = IntervalSet::Combine(res,
-                               interval_ops::Eq(lhs_intervals->elements()[i],
+    res =
+        interval_ops::And(res, interval_ops::Eq(lhs_intervals->elements()[i],
                                                 rhs_intervals->elements()[i]));
   }
+  XLS_RET_CHECK(!res.IsEmpty()) << "Empty interval set in Eq: " << eq;
   return SetIntervalSet(eq, std::move(res));
 }
 
@@ -996,12 +997,12 @@ absl::Status RangeQueryVisitor::HandleNe(CompareOp* ne) {
   }
   XLS_RET_CHECK_EQ(lhs_intervals->type(), rhs_intervals->type());
 
-  IntervalSet res(/*bit_count=*/1);
+  IntervalSet res = IntervalSet::Precise(UBits(0, 1));
   for (int64_t i = 0; i < lhs_intervals->size(); ++i) {
-    res = IntervalSet::Combine(res,
-                               interval_ops::Ne(lhs_intervals->elements()[i],
-                                                rhs_intervals->elements()[i]));
+    res = interval_ops::Or(res, interval_ops::Ne(lhs_intervals->elements()[i],
+                                                 rhs_intervals->elements()[i]));
   }
+  XLS_RET_CHECK(!res.IsEmpty()) << "Empty interval set in Ne: " << ne;
   return SetIntervalSet(ne, std::move(res));
 }
 
