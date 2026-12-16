@@ -6885,4 +6885,13 @@ TEST_F(ParserTest, EmitFmtNonLiteralFormatFailure) {
                        HasSubstr("Expected a literal format string")));
 }
 
+TEST_F(ParserTest, ConstWildcardFailure) {
+  EXPECT_THAT(Parse(R"(fn f() { const _ = u32:1; })"),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Constant definitions")));
+  EXPECT_THAT(Parse(R"(fn f() { const (_) = u32:1; })"),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Constant definitions")));
+}
+
 }  // namespace xls::dslx

@@ -4579,6 +4579,14 @@ absl::StatusOr<Let*> Parser::ParseLet(Bindings& bindings) {
               "Constant definitions can not use destructuring assignment: %s",
               PatternToString(*pattern)));
     }
+    // Constant definitions cannot use wildcards.
+    if (GetPatternNameDefs(*pattern).empty()) {
+      return ParseErrorStatus(
+          GetPatternSpan(*pattern),
+          absl::StrFormat(
+              "Constant definitions cannot use wildcard pattern: %s",
+              PatternToString(*pattern)));
+    }
   }
 
   XLS_ASSIGN_OR_RETURN(bool dropped_colon, TryDropToken(TokenKind::kColon));

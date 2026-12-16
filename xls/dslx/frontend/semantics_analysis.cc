@@ -634,9 +634,12 @@ class PreTypecheckPass : public AstNodeRecursiveVisitor {
     }
 
     if (node->is_const()) {
-      NameDef* name_def = GetPatternNameDefs(node->pattern())[0];
-      WarnOnInappropriateConstantName(name_def->identifier(), node->span(),
-                                      *node->owner(), &warning_collector_);
+      std::vector<NameDef*> name_defs = GetPatternNameDefs(node->pattern());
+      if (!name_defs.empty()) {
+        WarnOnInappropriateConstantName(name_defs[0]->identifier(),
+                                        node->span(), *node->owner(),
+                                        &warning_collector_);
+      }
     }
 
     return DefaultHandler(node);
