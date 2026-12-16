@@ -561,6 +561,36 @@ class OneShotReassociationVisitor : public DfsVisitorWithDefault {
           operand_infos)
       : query_engine_(query_engine), operand_infos_(operand_infos) {}
 
+  // Returns true if `n` can have a non-leaf AssociativeElements info, i.e. it
+  // is handled by one of the Handle* overrides below rather than
+  // DefaultHandler. All other bits-typed nodes always evaluate to MakeLeaf(n)
+  // without inspecting their operands. Keep in sync with the overrides.
+  static bool MayPropagateReassociation(Node* n) {
+    return n->GetType()->IsBits() &&
+           (IsAssociativeOp(n) ||
+            n->OpIn({Op::kNeg, Op::kConcat, Op::kZeroExt, Op::kSignExt}));
+  }
+
+  // Returns true if `n` is an associative op or a chain of propagating ops
+  // rooted at an associative op.
+  static bool MayHaveAssociativeElements(Node* n) {
+    while (MayPropagateReassociation(n)) {
+      if (IsAssociativeOp(n)) {
+        return true;
+      }
+      if (n->operands().empty()) {
+        return false;
+      }
+      CHECK(n->OpIn({Op::kNeg, Op::kConcat, Op::kZeroExt, Op::kSignExt})) << n;
+      // Non-associative propagating ops (neg, zero_ext, sign_ext, zero-ext-like
+      // concat) only pass through their last operand. Looking through a
+      // non-zero-ext concat is safe because this is a conservative fast path;
+      // `HandleConcat` will reject it as a leaf later.
+      n = n->operands().back();
+    }
+    return false;
+  }
+
   absl::Status DefaultHandler(Node* n) override {
     XLS_RET_CHECK(n->GetType()->IsBits()) << n;
     // If we reach here we aren't associative.
@@ -898,8 +928,8 @@ class Reassociation {
                  return was_first || current_worklist.contains(n);
                },
                topo_sort_nodes)) {
-        if (!node->GetType()->IsBits()) {
-          VLOG(5) << "Skipping " << node << " due to non-bits types";
+        if (!OneShotReassociationVisitor::MayHaveAssociativeElements(node)) {
+          VLOG(5) << "Skipping " << node << " as non-reassociable leaf";
           continue;
         }
 
@@ -1048,9 +1078,9 @@ class Reassociation {
   bool IsUserNotPartOfSameReassociationSet(Node* node,
                                            const SignednessPair& elements) {
     return absl::c_any_of(node->users(), [&](Node* user) -> bool {
-      if (!user->GetType()->IsBits()) {
-        // Non-bits users can't be reassociated.
-        VLOG(4) << "      - " << node << " has non-bits user: " << user;
+      if (!OneShotReassociationVisitor::MayPropagateReassociation(user)) {
+        // Non-bits and non-reassociable users are always leaf nodes.
+        VLOG(4) << "      - " << node << " has non-reassociable user: " << user;
         return true;
       }
       auto user_elements = *cache_.GetInfo(user).Get({});
@@ -1440,6 +1470,9 @@ class Reassociation {
 absl::StatusOr<bool> ReassociationPass::RunOnFunctionBaseInternal(
     FunctionBase* f, const OptimizationPassOptions& options,
     PassResults* results, OptimizationContext& context) const {
+  if (absl::c_none_of(f->nodes(), IsAssociativeOp)) {
+    return false;
+  }
   UnionQueryEngine query_engine = UnionQueryEngine::Of(
       StatelessQueryEngine(), context.SharedQueryEngine<BitCountQueryEngine>(f),
       context.SharedQueryEngine<LazyTernaryQueryEngine>(f));
