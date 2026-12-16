@@ -291,7 +291,8 @@ std::optional<SharedTernaryTree> StatelessQueryEngine::GetTernary(
     Node* node) const {
   if (node->GetType()->IsBits()) {
     TernaryVector vec;
-    if (!PopulateTernary(node, /*tree_index=*/{}, /*start_bit=*/0,
+    if (node->BitCountOrDie() != 0 &&
+        !PopulateTernary(node, /*tree_index=*/{}, /*start_bit=*/0,
                          LazyTernarySpan(
                              [&vec, size = node->BitCountOrDie()]() {
                                vec.resize(size, TernaryValue::kUnknown);

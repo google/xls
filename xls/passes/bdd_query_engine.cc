@@ -851,6 +851,9 @@ std::optional<SharedLeafTypeTree<TernaryVector>> BddQueryEngine::GetTernary(
   if (!IsTracked(node)) {
     return std::nullopt;
   }
+  if (node->GetType()->IsBits() && node->BitCountOrDie() == 0) {
+    return TernaryTree::CreateSingleElementTree(node->GetType(), {}).AsShared();
+  }
   if (assumption.has_value() && *assumption == bdd().zero()) {
     return std::nullopt;
   }

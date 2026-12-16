@@ -20,6 +20,7 @@
 #include "gtest/gtest.h"
 #include "absl/log/log.h"
 #include "xls/common/status/matchers.h"
+#include "xls/data_structures/leaf_type_tree.h"
 #include "xls/ir/bits.h"
 #include "xls/ir/function.h"
 #include "xls/ir/function_base.h"
@@ -27,6 +28,7 @@
 #include "xls/ir/ir_test_base.h"
 #include "xls/ir/lsb_or_msb.h"
 #include "xls/ir/package.h"
+#include "xls/ir/ternary.h"
 
 namespace xls {
 namespace {
@@ -349,6 +351,19 @@ TEST_F(StatelessQueryEngineTest, KnownNotEqualsOneHot) {
                                            TreeBitLocation(oh3.node(), 2)));
   EXPECT_FALSE(query_engine.KnownNotEquals(TreeBitLocation(oh3.node(), 1),
                                            TreeBitLocation(oh3.node(), 2)));
+}
+
+TEST_F(StatelessQueryEngineTest, ZeroBitGetTernary) {
+  Package p("test_package");
+  FunctionBuilder fb("f", &p);
+  BValue x = fb.Param("x", p.GetBitsType(0));
+  XLS_ASSERT_OK(fb.Build());
+
+  StatelessQueryEngine query_engine;
+  std::optional<SharedLeafTypeTree<TernaryVector>> ternary =
+      query_engine.GetTernary(x.node());
+  ASSERT_TRUE(ternary.has_value());
+  EXPECT_EQ(ternary->Get({}), TernaryVector{});
 }
 
 }  // namespace

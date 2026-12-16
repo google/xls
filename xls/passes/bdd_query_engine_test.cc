@@ -690,5 +690,28 @@ TEST_F(BddQueryEngineTest, ZeroBitShiftAndSelectDoNotCrash) {
   }
 }
 
+TEST_F(BddQueryEngineTest, ZeroBitGetTernaryWithContradictoryAssumption) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue a = fb.Param("a", p->GetBitsType(1));
+  BValue not_a = fb.Not(a);
+  BValue z = fb.Param("z", p->GetBitsType(0));
+  fb.Tuple({a, not_a, z});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  BddQueryEngine qe;
+  XLS_ASSERT_OK(qe.Populate(f).status());
+  absl::btree_map<Node*, ValueKnowledge, Node::NodeIdLessThan> givens;
+  givens[a.node()].ternary = TernaryTree::CreateSingleElementTree(
+      a.node()->GetType(), TernaryVector{TernaryValue::kKnownOne});
+  givens[not_a.node()].ternary = TernaryTree::CreateSingleElementTree(
+      not_a.node()->GetType(), TernaryVector{TernaryValue::kKnownOne});
+  std::unique_ptr<QueryEngine> unsat = qe.SpecializeGiven(givens);
+  std::optional<SharedLeafTypeTree<TernaryVector>> ternary =
+      unsat->GetTernary(z.node());
+  ASSERT_TRUE(ternary.has_value());
+  EXPECT_EQ(ternary->Get({}), TernaryVector{});
+}
+
 }  // namespace
 }  // namespace xls

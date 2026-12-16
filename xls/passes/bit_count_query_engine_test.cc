@@ -1393,6 +1393,19 @@ TEST_F(BitCountQueryEngineTest, ZeroBitAddAndSubDoNotCrash) {
   EXPECT_THAT(qe.KnownLeadingSignBits(diff.node()), Optional(0));
 }
 
+TEST_F(BitCountQueryEngineTest, ZeroBitGetTernary) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(0));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  BitCountQueryEngine qe;
+  XLS_ASSERT_OK(qe.Populate(f).status());
+  std::optional<SharedTernaryTree> ternary = qe.GetTernary(x.node());
+  ASSERT_TRUE(ternary.has_value());
+  EXPECT_EQ(ternary->Get({}), TernaryVector{});
+}
+
 TEST_F(BitCountQueryEngineTest, MergeWithGivenUpgradesLeadingSignBits) {
   class TestBitCountQueryEngine : public BitCountQueryEngine {
    public:

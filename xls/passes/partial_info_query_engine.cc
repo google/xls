@@ -756,6 +756,12 @@ absl::Status PartialInfoQueryEngine::MergeWithGiven(
 
 std::optional<SharedTernaryTree> PartialInfoQueryEngine::GetTernary(
     Node* node) const {
+  if (node->GetType()->IsBits() && node->BitCountOrDie() == 0) {
+    if (!IsTracked(node)) {
+      return std::nullopt;
+    }
+    return TernaryTree::CreateSingleElementTree(node->GetType(), {}).AsShared();
+  }
   std::optional<SharedLeafTypeTree<PartialInformation>> info_tree =
       GetInfo(node);
   if (!info_tree.has_value() ||

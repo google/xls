@@ -2316,6 +2316,19 @@ TEST_F(PartialInfoQueryEngineTest, LeadingBits) {
   EXPECT_EQ(engine.KnownLeadingSignBits(sign.node()), 21);
 }
 
+TEST_F(PartialInfoQueryEngineTest, ZeroBitGetTernary) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(0));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  PartialInfoQueryEngine engine;
+  XLS_ASSERT_OK(engine.Populate(f).status());
+  std::optional<SharedTernaryTree> ternary = engine.GetTernary(x.node());
+  ASSERT_TRUE(ternary.has_value());
+  EXPECT_EQ(ternary->Get({}), TernaryVector{});
+}
+
 class NoTernaryPartialInfoQueryEngine : public PartialInfoQueryEngine {
  public:
   std::optional<SharedLeafTypeTree<TernaryVector>> GetTernary(

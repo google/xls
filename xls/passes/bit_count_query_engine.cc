@@ -396,6 +396,14 @@ class BitCountVisitor : public DataflowVisitor<internal::LeadingBits> {
 
 std::optional<SharedTernaryTree> BitCountQueryEngine::GetTernary(
     Node* node) const {
+  if (node->GetType()->IsBits() && node->BitCountOrDie() == 0) {
+    if (!IsTracked(node)) {
+      return std::nullopt;
+    }
+    return LeafTypeTree<TernaryVector>::CreateSingleElementTree(node->GetType(),
+                                                                {})
+        .AsShared();
+  }
   std::optional<SharedLeafTypeTree<internal::LeadingBits>> bits_tree =
       GetInfo(node);
   if (!bits_tree) {

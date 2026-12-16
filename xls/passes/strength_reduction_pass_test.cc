@@ -1232,6 +1232,19 @@ TEST_F(StrengthReductionPassTest, SinkSelectWithSelectSelector) {
                                      m::Param("case2"), m::Param("case3")})}));
 }
 
+TEST_F(StrengthReductionPassTest, ZeroBitUmulSingleUnknownBitDoesNotCrash) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(0));
+  BValue y = fb.Param("y", p->GetBitsType(1));
+  fb.UMul(x, y, /*result_width=*/4);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  ScopedVerifyEquivalence sve(f);
+  ASSERT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(), m::Select(m::Eq(m::Param("y"), m::Literal(0)),
+                                           {m::Literal(0), m::Literal(0)}));
+}
+
 void IrFuzzStrengthReduction(FuzzPackageWithArgs fuzz_package_with_args) {
   StrengthReductionPass pass;
   OptimizationPassChangesOutputs(std::move(fuzz_package_with_args), pass);
