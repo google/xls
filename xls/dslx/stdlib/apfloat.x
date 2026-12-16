@@ -2014,3 +2014,262 @@ pub fn round<EXP_SZ: u32, FRACTION_SZ: u32, ROUND_STYLE: RoundStyle = {RoundStyl
         _ => round_normal<EXP_SZ, FRACTION_SZ, ROUND_STYLE>(f),
     }
 }
+
+// Helper for `to_int_rne` and `to_uint_rne`: converts `x` to a RESULT_SZ-bit integer (two's
+// complement if RESULT_SIGNED), rounding to nearest with ties to even, and returns its bits.
+fn to_signed_or_unsigned_int_rne<RESULT_SZ: u32, RESULT_SIGNED: bool, EXP_SZ: u32, FRACTION_SZ: u32>
+    (x: APFloat<EXP_SZ, FRACTION_SZ>) -> uN[RESULT_SZ] {
+    // Number of magnitude bits in the result.
+    const W = RESULT_SZ - RESULT_SIGNED as u32;
+    const_assert!(W >= u32:1);
+    const_assert!(EXP_SZ >= u32:2);
+
+    // Let `e` be the unbiased exponent of `x`. Magnitudes below 0.5 (e < -1) always round to zero;
+    // magnitudes of at least 2^W (e >= W) always saturate. In between, `k = e + 1` is in [0, W].
+    // Subnormals always round to zero (as `round` does), even for formats where they can be >= 0.5.
+    const K_SZ = std::clog2(W + u32:1);
+    const CMP_SZ = std::max(EXP_SZ, K_SZ) + u32:1;
+    const MIN_BEXP = bias(sN[EXP_SZ]:-1);
+    const MAX_BEXP = MIN_BEXP as uN[CMP_SZ] + W as uN[CMP_SZ];
+    let too_small = x.bexp == uN[EXP_SZ]:0 || x.bexp < MIN_BEXP;
+    let too_big = is_inf(x) || x.bexp as uN[CMP_SZ] > MAX_BEXP;
+    let k = (x.bexp - MIN_BEXP) as uN[K_SZ];
+
+    // The significand (with implicit leading one) holds the value sig * 2^(e - FRACTION_SZ);
+    // shifting it left by k = e + 1 puts the integer part in bits [FRACTION_SZ + 1, FRACTION_SZ +
+    // 1 + W) and the fractional part in bits [0, FRACTION_SZ + 1).
+    let sig = u1:1 ++ x.fraction;
+    let shifted = (sig as uN[FRACTION_SZ + u32:1 + W]) << k;
+    let int_part = shifted[FRACTION_SZ + u32:1+:uN[W]];
+    let guard = shifted[FRACTION_SZ+:u1];
+    let sticky = shifted[0+:uN[FRACTION_SZ]] != uN[FRACTION_SZ]:0;
+    let round_up = guard && (sticky || int_part[0+:u1]);
+
+    // Rounding up from the maximum representable integer part overflows; for RESULT_SIGNED, this
+    // is only possible for positive values, since -(2^(RESULT_SZ - 1)) is representable.
+    let rounds_to_overflow = and_reduce(int_part) && round_up;
+
+    const INT_MIN =
+        if RESULT_SIGNED { uN[RESULT_SZ]:1 << (RESULT_SZ - u32:1) } else { uN[RESULT_SZ]:0 };
+    const INT_MAX =
+        if RESULT_SIGNED { INT_MIN - uN[RESULT_SZ]:1 } else { all_ones!<uN[RESULT_SZ]>() };
+    if is_nan(x) || too_small || (!RESULT_SIGNED && x.sign) {
+        uN[RESULT_SZ]:0
+    } else if too_big {
+        if x.sign { INT_MIN } else { INT_MAX }
+    } else if !x.sign && rounds_to_overflow {
+        INT_MAX
+    } else {
+        // Conditionally negate `int_part + round_up`, using -(i + r) == !i + !r.
+        let sign_mask = if x.sign { all_ones!<uN[RESULT_SZ]>() } else { uN[RESULT_SZ]:0 };
+        (int_part as uN[RESULT_SZ] ^ sign_mask) + (round_up ^ x.sign) as uN[RESULT_SZ]
+    }
+}
+
+// Converts `x` to a signed integer, rounding to nearest with ties to even. Equivalent to (but
+// smaller and faster than) `to_int<EXP_SZ, FRACTION_SZ, RESULT_SZ>(round(x))`, with `round` using
+// RoundStyle::TIES_TO_EVEN.
+// Exceptional cases:
+// NaN                  -> sN[RESULT_SZ]::ZERO
+// +Inf                 -> sN[RESULT_SZ]::MAX
+// -Inf                 -> sN[RESULT_SZ]::MIN
+// +0, -0, subnormal    -> sN[RESULT_SZ]::ZERO
+// > sN[RESULT_SZ]::MAX -> sN[RESULT_SZ]::MAX
+// < sN[RESULT_SZ]::MIN -> sN[RESULT_SZ]::MIN
+pub fn to_int_rne<RESULT_SZ: u32, EXP_SZ: u32, FRACTION_SZ: u32>
+    (x: APFloat<EXP_SZ, FRACTION_SZ>) -> sN[RESULT_SZ] {
+    to_signed_or_unsigned_int_rne<RESULT_SZ, true>(x) as sN[RESULT_SZ]
+}
+
+// Converts `x` to an unsigned integer, rounding to nearest with ties to even. Equivalent to (but
+// smaller and faster than) `to_uint<RESULT_SZ>(round(x))`, with `round` using
+// RoundStyle::TIES_TO_EVEN.
+// Exceptional cases:
+// NaN                   -> uN[RESULT_SZ]::ZERO
+// +Inf                  -> uN[RESULT_SZ]::MAX
+// -Inf                  -> uN[RESULT_SZ]::ZERO
+// +0, -0, subnormal     -> uN[RESULT_SZ]::ZERO
+// > uN[RESULT_SZ]::MAX  -> uN[RESULT_SZ]::MAX
+// < uN[RESULT_SZ]::ZERO -> uN[RESULT_SZ]::ZERO
+pub fn to_uint_rne<RESULT_SZ: u32, EXP_SZ: u32, FRACTION_SZ: u32>
+    (x: APFloat<EXP_SZ, FRACTION_SZ>) -> uN[RESULT_SZ] {
+    to_signed_or_unsigned_int_rne<RESULT_SZ, false>(x)
+}
+
+// Same as `to_int_rne<result_sz>` (if `result_signed`) or `to_uint_rne<result_sz>`, but with the
+// signedness and width of the result as runtime inputs, so a single converter can serve several
+// result types. The result is sign-extended (if `result_signed`) or zero-extended to
+// MAX_RESULT_SZ bits.
+//
+// `result_sz` must be in [1 + result_signed, MAX_RESULT_SZ]; the result is unspecified otherwise.
+pub fn to_int_or_uint_rne
+    <MAX_RESULT_SZ: u32, EXP_SZ: u32, FRACTION_SZ: u32,
+     RESULT_SZ_BITS: u32 = {std::clog2(MAX_RESULT_SZ + u32:1)}>
+    (x: APFloat<EXP_SZ, FRACTION_SZ>, result_signed: bool, result_sz: uN[RESULT_SZ_BITS])
+    -> uN[MAX_RESULT_SZ] {
+    const_assert!(EXP_SZ >= u32:2);
+    type Result = uN[MAX_RESULT_SZ];
+
+    // Number of magnitude bits in the result, as in `to_signed_or_unsigned_int_rne`.
+    let w = result_sz - result_signed as uN[RESULT_SZ_BITS];
+    const CMP_SZ = std::max(EXP_SZ, RESULT_SZ_BITS) + u32:1;
+    const MIN_BEXP = bias(sN[EXP_SZ]:-1);
+    let too_small = x.bexp == uN[EXP_SZ]:0 || x.bexp < MIN_BEXP;
+    let too_big = is_inf(x) || x.bexp as uN[CMP_SZ] > MIN_BEXP as uN[CMP_SZ] + w as uN[CMP_SZ];
+    let k = (x.bexp - MIN_BEXP) as uN[RESULT_SZ_BITS];
+
+    let sig = u1:1 ++ x.fraction;
+    let shifted = (sig as uN[FRACTION_SZ + u32:1 + MAX_RESULT_SZ]) << k;
+    let int_part = shifted[FRACTION_SZ + u32:1+:Result];
+    let guard = shifted[FRACTION_SZ+:u1];
+    let sticky = shifted[0+:uN[FRACTION_SZ]] != uN[FRACTION_SZ]:0;
+    let round_up = guard && (sticky || int_part[0+:u1]);
+
+    // The largest integer part (2^w - 1) is also the largest result. The smallest result,
+    // -(2^w), sign-extended, is its complement.
+    let int_max = std::keep_lsbs(all_ones!<Result>(), w);
+    let rounds_to_overflow = int_part == int_max && round_up;
+    let int_min = if result_signed { !int_max } else { Result:0 };
+
+    if is_nan(x) || too_small || (!result_signed && x.sign) {
+        Result:0
+    } else if too_big {
+        if x.sign { int_min } else { int_max }
+    } else if !x.sign && rounds_to_overflow {
+        int_max
+    } else {
+        // Since int_part < 2^w, negating it in MAX_RESULT_SZ bits also sign-extends the result.
+        let sign_mask = if x.sign { all_ones!<Result>() } else { Result:0 };
+        (int_part ^ sign_mask) + (round_up ^ x.sign) as Result
+    }
+}
+
+#[test]
+fn to_int_rne_test() {
+    type F32 = APFloat<u32:8, u32:23>;
+    let two = F32 { sign: u1:0, bexp: u8:0x80, fraction: u23:0 };
+    let two_point_five = F32 { fraction: u23:0x200000, ..two };
+    let three_point_five = F32 { fraction: u23:0x600000, ..two };
+    // Ties round to even.
+    assert_eq(to_int_rne<u32:32>(two_point_five), s32:2);
+    assert_eq(to_int_rne<u32:32>(three_point_five), s32:4);
+    assert_eq(to_int_rne<u32:32>(F32 { sign: u1:1, ..two_point_five }), s32:-2);
+    assert_eq(to_int_rne<u32:32>(F32 { sign: u1:1, ..three_point_five }), s32:-4);
+    assert_eq(to_uint_rne<u32:32>(three_point_five), u32:4);
+    assert_eq(to_uint_rne<u32:32>(F32 { sign: u1:1, ..three_point_five }), u32:0);
+    // Saturation, including values that only overflow after rounding (7.5 -> 8 in s4).
+    let seven_point_five = F32 { bexp: u8:0x81, fraction: u23:0x700000, ..two };
+    assert_eq(to_int_rne<u32:4>(seven_point_five), s4:7);
+    assert_eq(to_int_rne<u32:4>(F32 { sign: u1:1, ..seven_point_five }), s4:-8);
+    assert_eq(to_uint_rne<u32:3>(seven_point_five), u3:7);
+    assert_eq(to_int_rne<u32:32>(inf<u32:8, u32:23>(u1:0)), s32::MAX);
+    assert_eq(to_int_rne<u32:32>(inf<u32:8, u32:23>(u1:1)), s32::MIN);
+    assert_eq(to_int_rne<u32:32>(qnan<u32:8, u32:23>()), s32:0);
+    assert_eq(to_uint_rne<u32:32>(qnan<u32:8, u32:23>()), u32:0);
+    // Runtime signedness and width.
+    assert_eq(to_int_or_uint_rne<u32:8>(seven_point_five, true, u4:4), s8:7 as u8);
+    assert_eq(
+        to_int_or_uint_rne<u32:8>(F32 { sign: u1:1, ..seven_point_five }, true, u4:4), s8:-8 as u8);
+    assert_eq(to_int_or_uint_rne<u32:8>(seven_point_five, false, u4:8), u8:8);
+}
+
+// Reference implementations of `to_int_rne` and `to_uint_rne` for the equivalence checks below.
+fn to_int_rne_reference<RESULT_SZ: u32, EXP_SZ: u32, FRACTION_SZ: u32>
+    (x: APFloat<EXP_SZ, FRACTION_SZ>) -> sN[RESULT_SZ] {
+    to_int<EXP_SZ, FRACTION_SZ, RESULT_SZ>(round<EXP_SZ, FRACTION_SZ, RoundStyle::TIES_TO_EVEN>(x))
+}
+
+fn to_uint_rne_reference<RESULT_SZ: u32, EXP_SZ: u32, FRACTION_SZ: u32>
+    (x: APFloat<EXP_SZ, FRACTION_SZ>) -> uN[RESULT_SZ] {
+    to_uint<RESULT_SZ>(round<EXP_SZ, FRACTION_SZ, RoundStyle::TIES_TO_EVEN>(x))
+}
+
+// Checks `to_int_rne` and `to_uint_rne` against their references for a range of result sizes.
+fn to_int_rne_matches_reference_for<EXP_SZ: u32, FRACTION_SZ: u32>
+    (x: APFloat<EXP_SZ, FRACTION_SZ>) -> bool {
+    to_int_rne<u32:2>(x) == to_int_rne_reference<u32:2>(x) &&
+    to_uint_rne<u32:2>(x) == to_uint_rne_reference<u32:2>(x) &&
+    to_int_rne<u32:4>(x) == to_int_rne_reference<u32:4>(x) &&
+    to_uint_rne<u32:4>(x) == to_uint_rne_reference<u32:4>(x) &&
+    to_int_rne<u32:8>(x) == to_int_rne_reference<u32:8>(x) &&
+    to_uint_rne<u32:8>(x) == to_uint_rne_reference<u32:8>(x) &&
+    to_int_rne<u32:16>(x) == to_int_rne_reference<u32:16>(x) &&
+    to_uint_rne<u32:16>(x) == to_uint_rne_reference<u32:16>(x) &&
+    to_int_rne<u32:32>(x) == to_int_rne_reference<u32:32>(x) &&
+    to_uint_rne<u32:32>(x) == to_uint_rne_reference<u32:32>(x)
+}
+
+#[quickcheck(exhaustive)]
+fn to_int_rne_matches_reference_bf16(x: u16) -> bool {
+    to_int_rne_matches_reference_for(unflatten<u32:8, u32:7>(x))
+}
+
+#[quickcheck(exhaustive)]
+fn to_int_rne_matches_reference_f16(x: u16) -> bool {
+    to_int_rne_matches_reference_for(unflatten<u32:5, u32:10>(x))
+}
+
+#[quickcheck(exhaustive)]
+fn to_int_rne_matches_reference_e5m2(x: u8) -> bool {
+    to_int_rne_matches_reference_for(unflatten<u32:5, u32:2>(x))
+}
+
+#[quickcheck(exhaustive)]
+fn to_int_rne_matches_reference_e4m3(x: u8) -> bool {
+    to_int_rne_matches_reference_for(unflatten<u32:4, u32:3>(x))
+}
+
+// A format with EXP_SZ == 2, whose subnormals can be >= 0.5.
+#[quickcheck(exhaustive)]
+fn to_int_rne_matches_reference_e2m1(x: u4) -> bool {
+    to_int_rne_matches_reference_for(unflatten<u32:2, u32:1>(x))
+}
+
+// The value of `to_int_rne<result_sz>(x)` (if `result_signed`) or `to_uint_rne<result_sz>(x)`,
+// sign- or zero-extended to 8 bits, for result_sz in [1, 8].
+fn to_int_or_uint_rne_reference<EXP_SZ: u32, FRACTION_SZ: u32>
+    (x: APFloat<EXP_SZ, FRACTION_SZ>, result_signed: bool, result_sz: u4) -> u8 {
+    if result_signed {
+        match result_sz {
+            u4:2 => to_int_rne<u32:2>(x) as s8 as u8,
+            u4:3 => to_int_rne<u32:3>(x) as s8 as u8,
+            u4:4 => to_int_rne<u32:4>(x) as s8 as u8,
+            u4:5 => to_int_rne<u32:5>(x) as s8 as u8,
+            u4:6 => to_int_rne<u32:6>(x) as s8 as u8,
+            u4:7 => to_int_rne<u32:7>(x) as s8 as u8,
+            _ => to_int_rne<u32:8>(x) as u8,
+        }
+    } else {
+        match result_sz {
+            u4:1 => to_uint_rne<u32:1>(x) as u8,
+            u4:2 => to_uint_rne<u32:2>(x) as u8,
+            u4:3 => to_uint_rne<u32:3>(x) as u8,
+            u4:4 => to_uint_rne<u32:4>(x) as u8,
+            u4:5 => to_uint_rne<u32:5>(x) as u8,
+            u4:6 => to_uint_rne<u32:6>(x) as u8,
+            u4:7 => to_uint_rne<u32:7>(x) as u8,
+            _ => to_uint_rne<u32:8>(x),
+        }
+    }
+}
+
+#[quickcheck(exhaustive)]
+fn to_int_or_uint_rne_matches_static_bf16
+    (x: u16, result_signed: bool, result_sz_minus_one: u3) -> bool {
+    let f = unflatten<u32:8, u32:7>(x);
+    let result_sz = result_sz_minus_one as u4 + u4:1;
+    // Signed results need at least 2 bits.
+    (result_signed && result_sz == u4:1) ||
+    to_int_or_uint_rne<u32:8>(f, result_signed, result_sz) ==
+    to_int_or_uint_rne_reference(f, result_signed, result_sz)
+}
+
+#[quickcheck(exhaustive)]
+fn to_int_or_uint_rne_matches_static_e4m3
+    (x: u8, result_signed: bool, result_sz_minus_one: u3) -> bool {
+    let f = unflatten<u32:4, u32:3>(x);
+    let result_sz = result_sz_minus_one as u4 + u4:1;
+    (result_signed && result_sz == u4:1) ||
+    to_int_or_uint_rne<u32:8>(f, result_signed, result_sz) ==
+    to_int_or_uint_rne_reference(f, result_signed, result_sz)
+}

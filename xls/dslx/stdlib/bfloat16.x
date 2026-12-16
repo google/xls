@@ -108,6 +108,18 @@ pub fn to_uint<RESULT_SZ: u32>(x: BF16) -> uN[RESULT_SZ] { apfloat::to_uint<RESU
 
 pub fn to_uint16(x: BF16) -> u16 { apfloat::to_uint<u32:16>(x) }
 
+// Converts `x` to a signed integer, rounding to nearest with ties to even.
+pub fn to_int_rne<RESULT_SZ: u32>(x: BF16) -> sN[RESULT_SZ] { apfloat::to_int_rne<RESULT_SZ>(x) }
+
+// Converts `x` to an unsigned integer, rounding to nearest with ties to even.
+pub fn to_uint_rne<RESULT_SZ: u32>(x: BF16) -> uN[RESULT_SZ] { apfloat::to_uint_rne<RESULT_SZ>(x) }
+
+pub fn to_int_or_uint_rne
+    <MAX_RESULT_SZ: u32, RESULT_SZ_BITS: u32 = {std::clog2(MAX_RESULT_SZ + u32:1)}>
+    (x: BF16, result_signed: bool, result_sz: uN[RESULT_SZ_BITS]) -> uN[MAX_RESULT_SZ] {
+    apfloat::to_int_or_uint_rne<MAX_RESULT_SZ>(x, result_signed, result_sz)
+}
+
 pub fn tag(f: BF16) -> FloatTag { apfloat::tag(f) }
 
 // Increments the fraction of the input BF16 by one and returns the
@@ -221,6 +233,26 @@ fn round_test() {
     let expected =
         BF16 { sign: u1:1, bexp: bias(sN[BF16::EXP_SIZE]:1), fraction: uN[BF16::FRACTION_SIZE]:0 };
     assert_eq(expected, round<apfloat::RoundStyle::TIES_TO_EVEN>(minus_one_dot_five));
+}
+
+#[quickcheck(exhaustive)]
+fn to_int_rne_matches_reference(x: u16) -> bool {
+    let f = unflatten(x);
+    to_int_rne<u32:8>(f) == to_int<u32:8>(round(f)) &&
+    to_uint_rne<u32:8>(f) == to_uint<u32:8>(round(f)) &&
+    to_int_rne<u32:4>(f) == to_int<u32:4>(round(f)) &&
+    to_uint_rne<u32:4>(f) == to_uint<u32:4>(round(f))
+}
+
+#[quickcheck(exhaustive)]
+fn to_int_or_uint_rne_matches_static(x: u16) -> bool {
+    let f = unflatten(x);
+    to_int_or_uint_rne<u32:8>(f, true, u4:8) == to_int_rne<u32:8>(f) as u8 &&
+    to_int_or_uint_rne<u32:8>(f, false, u4:8) == to_uint_rne<u32:8>(f) &&
+    to_int_or_uint_rne<u32:8>(f, true, u4:4) == to_int_rne<u32:4>(f) as s8 as u8 &&
+    to_int_or_uint_rne<u32:8>(f, false, u4:4) == to_uint_rne<u32:4>(f) as u8 &&
+    to_int_or_uint_rne<u32:4>(f, true, u3:4) == to_int_rne<u32:4>(f) as u4 &&
+    to_int_or_uint_rne<u32:4>(f, false, u3:4) == to_uint_rne<u32:4>(f)
 }
 
 pub fn from_float32(f32: apfloat::APFloat<u32:8, u32:23>) -> BF16 {
