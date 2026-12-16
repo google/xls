@@ -21,9 +21,12 @@
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "absl/log/log.h"
+#include "absl/status/status.h"
+#include "absl/status/status_matchers.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
 #include "xls/codegen/codegen_options.h"
+#include "xls/codegen/ram_configuration.h"
 #include "xls/codegen_v_1_5/block_conversion_pass.h"
 #include "xls/codegen_v_1_5/block_conversion_utils.h"
 #include "xls/codegen_v_1_5/channel_to_port_io_lowering_pass.h"
@@ -41,6 +44,8 @@
 #include "xls/ir/ir_matcher.h"
 #include "xls/ir/ir_test_base.h"
 #include "xls/ir/node.h"
+#include "xls/ir/nodes.h"
+#include "xls/ir/proc.h"
 #include "xls/ir/proc_elaboration.h"
 #include "xls/ir/verifier.h"
 #include "xls/passes/pass_base.h"
@@ -53,9 +58,15 @@ namespace {
 
 namespace m = xls::op_matchers;
 
+using ::absl_testing::IsOkAndHolds;
+using ::absl_testing::StatusIs;
 using ::testing::_;
+using ::testing::Contains;
+using ::testing::ElementsAre;
+using ::testing::Field;
 using ::testing::HasSubstr;
 using ::testing::IsEmpty;
+using ::testing::Not;
 
 class ProcInstantiationLoweringPassTest : public IrTestBase {
  protected:
@@ -98,12 +109,17 @@ class ProcInstantiationLoweringPassTest : public IrTestBase {
     };
   }
 
-  absl::StatusOr<bool> Run(Package* p, int64_t pipeline_stages) {
+  absl::StatusOr<bool> Run(Package* p, int64_t pipeline_stages,
+                           ::xls::verilog::CodegenOptions codegen_options =
+                               ::xls::verilog::CodegenOptions()
+                                   .clock_name("clk")
+                                   .reset("rst", false, false, false)) {
     PassResults results;
     BlockConversionContext context;
 
-    XLS_ASSIGN_OR_RETURN(BlockConversionPassOptions options,
-                         CreateOptions(p, pipeline_stages));
+    XLS_ASSIGN_OR_RETURN(
+        BlockConversionPassOptions options,
+        CreateOptions(p, pipeline_stages, std::move(codegen_options)));
     XLS_RETURN_IF_ERROR(
         SchedulingPass().Run(p, options, &results, context).status());
 
@@ -539,6 +555,383 @@ TEST_F(ProcInstantiationLoweringPassTest,
               UnorderedElementsAre(m::InstantiationOutput("push_ready"),
                                    m::InstantiationOutput("pop_data"),
                                    m::InstantiationOutput("pop_valid")));
+}
+
+TEST_F(ProcInstantiationLoweringPassTest,
+       ForwardedExternalPortsFloppedAtTopOnlyAndRespectExplicitNone) {
+  TokenlessProcBuilder pb_leaf(NewStyleProc(),
+                               absl::StrCat(TestName(), "_leaf"),
+                               /*token_name=*/"tkn", p_.get());
+  {
+    BReceiveChannel in_ch =
+        pb_leaf.AddInputChannel("in_ch", p_->GetBitsType(32));
+    BSendChannel out_ch =
+        pb_leaf.AddOutputChannel("out_ch", p_->GetBitsType(32));
+    pb_leaf.Send(out_ch, pb_leaf.Receive(in_ch));
+  }
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * leaf, pb_leaf.Build());
+
+  TokenlessProcBuilder pb_main(NewStyleProc(), TestName(), /*token_name=*/"tkn",
+                               p_.get());
+  {
+    ChannelConfig fifo_cfg = ChannelConfig().WithFifoConfig(FifoConfig(
+        /*depth=*/1, /*bypass=*/false, /*register_push_outputs=*/true,
+        /*register_pop_outputs=*/false));
+    BChannelWithInterfaces mid_ch = pb_main.AddChannel(
+        "mid_ch", p_->GetBitsType(32), ChannelKind::kStreaming, {}, fifo_cfg);
+    BReceiveChannel flopped_in =
+        pb_main.AddInputChannel("flopped_in", p_->GetBitsType(32));
+    BSendChannel unflopped_out =
+        pb_main.AddOutputChannel("unflopped_out", p_->GetBitsType(32));
+    unflopped_out.channel_interface()->SetFlopKind(FlopKind::kNone);
+
+    pb_main.InstantiateProc("leaf0", leaf, {flopped_in, mid_ch.send_interface});
+    pb_main.InstantiateProc("leaf1", leaf,
+                            {mid_ch.receive_interface, unflopped_out});
+  }
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * main, pb_main.Build());
+  XLS_ASSERT_OK(p_->SetTop(main));
+  XLS_ASSERT_OK(VerifyPackage(p_.get()));
+  p_->AcceptInvalid();
+
+  ::xls::verilog::CodegenOptions codegen_options =
+      ::xls::verilog::CodegenOptions()
+          .clock_name("clk")
+          .reset("rst", false, false, false)
+          .flop_inputs(true)
+          .flop_outputs(true);
+  XLS_ASSERT_OK_AND_ASSIGN(
+      bool changed, Run(p_.get(), /*pipeline_stages=*/2, codegen_options));
+  EXPECT_TRUE(changed);
+
+  XLS_ASSERT_OK_AND_ASSIGN(Block * top_block, p_->GetTopAsBlock());
+  XLS_ASSERT_OK_AND_ASSIGN(Block * leaf_block,
+                           p_->GetBlock(absl::StrCat(TestName(), "_leaf")));
+
+  // Top forwarded input with unset flop_kind gets top-level I/O flops and wires
+  // the post-flop register outputs to leaf0.
+  EXPECT_THAT(top_block->nodes(),
+              Contains(m::RegisterRead(HasSubstr("__flopped_in_reg"))));
+  EXPECT_THAT(top_block->nodes(),
+              Contains(m::RegisterRead(HasSubstr("__flopped_in_valid_reg"))));
+  XLS_ASSERT_OK_AND_ASSIGN(Instantiation * leaf0_inst,
+                           top_block->GetInstantiation("leaf0"));
+  EXPECT_THAT(top_block->GetInstantiationInputs(leaf0_inst),
+              Contains(m::InstantiationInput(
+                  m::RegisterRead(HasSubstr("__flopped_in_reg")), "in_ch")));
+  EXPECT_THAT(
+      top_block->GetInstantiationInputs(leaf0_inst),
+      Contains(m::InstantiationInput(
+          m::RegisterRead(HasSubstr("__flopped_in_valid_reg")), "in_ch_vld")));
+
+  // Explicit FlopKind::kNone on unflopped_out suppresses the global
+  // flop_outputs=true default.
+  EXPECT_THAT(top_block->nodes(),
+              Not(Contains(m::RegisterRead(HasSubstr("__unflopped_out")))));
+
+  // Internal FIFO and child proc interfaces must NOT get spurious I/O flops.
+  EXPECT_THAT(top_block->nodes(),
+              Not(Contains(m::RegisterRead(HasSubstr("__mid_ch")))));
+  EXPECT_THAT(leaf_block->nodes(),
+              Not(Contains(m::RegisterRead(HasSubstr("__in_ch")))));
+  EXPECT_THAT(leaf_block->nodes(),
+              Not(Contains(m::RegisterRead(HasSubstr("__out_ch")))));
+}
+
+TEST_F(ProcInstantiationLoweringPassTest,
+       MultiLevelForwardedPortsFloppedOnlyAtTop) {
+  TokenlessProcBuilder pb_leaf(NewStyleProc(),
+                               absl::StrCat(TestName(), "_leaf"),
+                               /*token_name=*/"tkn", p_.get());
+  {
+    BReceiveChannel leaf_in =
+        pb_leaf.AddInputChannel("leaf_in", p_->GetBitsType(32));
+    BSendChannel leaf_out =
+        pb_leaf.AddOutputChannel("leaf_out", p_->GetBitsType(32));
+    pb_leaf.Send(leaf_out, pb_leaf.Receive(leaf_in));
+  }
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * leaf, pb_leaf.Build());
+
+  TokenlessProcBuilder pb_mid(NewStyleProc(), absl::StrCat(TestName(), "_mid"),
+                              /*token_name=*/"tkn", p_.get());
+  {
+    BReceiveChannel mid_in =
+        pb_mid.AddInputChannel("mid_in", p_->GetBitsType(32));
+    BSendChannel mid_out =
+        pb_mid.AddOutputChannel("mid_out", p_->GetBitsType(32));
+    pb_mid.InstantiateProc("leaf_inst", leaf, {mid_in, mid_out});
+  }
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * mid, pb_mid.Build());
+
+  TokenlessProcBuilder pb_top(NewStyleProc(), TestName(), /*token_name=*/"tkn",
+                              p_.get());
+  {
+    BReceiveChannel top_in =
+        pb_top.AddInputChannel("top_in", p_->GetBitsType(32));
+    BSendChannel top_out =
+        pb_top.AddOutputChannel("top_out", p_->GetBitsType(32));
+    pb_top.InstantiateProc("mid_inst", mid, {top_in, top_out});
+  }
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * top, pb_top.Build());
+  XLS_ASSERT_OK(p_->SetTop(top));
+  XLS_ASSERT_OK(VerifyPackage(p_.get()));
+  p_->AcceptInvalid();
+
+  EXPECT_THAT(Run(p_.get(), /*pipeline_stages=*/2,
+                  ::xls::verilog::CodegenOptions()
+                      .clock_name("clk")
+                      .reset("rst", false, false, false)
+                      .flop_inputs(true)
+                      .flop_outputs(true)),
+              IsOkAndHolds(true));
+
+  XLS_ASSERT_OK_AND_ASSIGN(Block * top_block, p_->GetTopAsBlock());
+  XLS_ASSERT_OK_AND_ASSIGN(Block * mid_block,
+                           p_->GetBlock(absl::StrCat(TestName(), "_mid")));
+
+  // The top boundary is flopped, and `mid_inst` is driven by the flop.
+  XLS_ASSERT_OK_AND_ASSIGN(Instantiation * mid_inst,
+                           top_block->GetInstantiation("mid_inst"));
+  EXPECT_THAT(top_block->GetInstantiationInputs(mid_inst),
+              Contains(m::InstantiationInput(m::RegisterRead("__top_in_reg"),
+                                             "mid_in")));
+  XLS_ASSERT_OK_AND_ASSIGN(OutputPort * top_out,
+                           top_block->GetOutputPort("top_out"));
+  EXPECT_THAT(top_out,
+              m::OutputPort("top_out", m::RegisterRead("__top_out_reg")));
+
+  // The forwarded ports of the intermediate proc are not top-level ports, so
+  // they get neither flops nor a flop kind in their metadata.
+  EXPECT_THAT(mid_block->nodes(),
+              Not(Contains(m::RegisterRead(HasSubstr("__mid_")))));
+  EXPECT_THAT(
+      mid_block->GetChannelPortMetadata("mid_in", ChannelDirection::kReceive),
+      IsOkAndHolds(Field(&ChannelPortMetadata::flop_kind, FlopKind::kNone)));
+  EXPECT_THAT(
+      mid_block->GetChannelPortMetadata("mid_out", ChannelDirection::kSend),
+      IsOkAndHolds(Field(&ChannelPortMetadata::flop_kind, FlopKind::kNone)));
+}
+
+TEST_F(ProcInstantiationLoweringPassTest,
+       ForwardedSingleValuePortFollowsFlopSingleValueChannels) {
+  for (bool flop_single_value_channels : {false, true}) {
+    p_ = CreatePackage();
+    TokenlessProcBuilder pb_leaf(NewStyleProc(),
+                                 absl::StrCat(TestName(), "_leaf"),
+                                 /*token_name=*/"tkn", p_.get());
+    {
+      BReceiveChannel leaf_cfg = pb_leaf.AddInputChannel(
+          "leaf_cfg", p_->GetBitsType(32), ChannelKind::kSingleValue);
+      BSendChannel leaf_out =
+          pb_leaf.AddOutputChannel("leaf_out", p_->GetBitsType(32));
+      pb_leaf.Send(leaf_out, pb_leaf.Receive(leaf_cfg));
+    }
+    XLS_ASSERT_OK_AND_ASSIGN(Proc * leaf, pb_leaf.Build());
+
+    TokenlessProcBuilder pb_top(NewStyleProc(), TestName(),
+                                /*token_name=*/"tkn", p_.get());
+    {
+      BReceiveChannel cfg = pb_top.AddInputChannel("cfg", p_->GetBitsType(32),
+                                                   ChannelKind::kSingleValue);
+      BSendChannel out = pb_top.AddOutputChannel("out", p_->GetBitsType(32));
+      pb_top.InstantiateProc("leaf_inst", leaf, {cfg, out});
+    }
+    XLS_ASSERT_OK_AND_ASSIGN(Proc * top, pb_top.Build());
+    XLS_ASSERT_OK(p_->SetTop(top));
+    XLS_ASSERT_OK(VerifyPackage(p_.get()));
+    p_->AcceptInvalid();
+
+    EXPECT_THAT(
+        Run(p_.get(), /*pipeline_stages=*/1,
+            ::xls::verilog::CodegenOptions()
+                .clock_name("clk")
+                .reset("rst", false, false, false)
+                .flop_inputs(true)
+                .flop_single_value_channels(flop_single_value_channels)),
+        IsOkAndHolds(true));
+
+    XLS_ASSERT_OK_AND_ASSIGN(Block * top_block, p_->GetTopAsBlock());
+    XLS_ASSERT_OK_AND_ASSIGN(Instantiation * leaf_inst,
+                             top_block->GetInstantiation("leaf_inst"));
+    if (flop_single_value_channels) {
+      EXPECT_THAT(top_block->GetInstantiationInputs(leaf_inst),
+                  Contains(m::InstantiationInput(m::RegisterRead("__cfg_reg"),
+                                                 "leaf_cfg")));
+    } else {
+      EXPECT_THAT(
+          top_block->GetInstantiationInputs(leaf_inst),
+          Contains(m::InstantiationInput(m::InputPort("cfg"), "leaf_cfg")));
+    }
+  }
+}
+
+TEST_F(ProcInstantiationLoweringPassTest,
+       SingleValuePortUsedLocallyAndForwardedGetsOneFlop) {
+  TokenlessProcBuilder pb_leaf(NewStyleProc(),
+                               absl::StrCat(TestName(), "_leaf"),
+                               /*token_name=*/"tkn", p_.get());
+  {
+    BReceiveChannel leaf_cfg = pb_leaf.AddInputChannel(
+        "leaf_cfg", p_->GetBitsType(32), ChannelKind::kSingleValue);
+    BSendChannel leaf_out =
+        pb_leaf.AddOutputChannel("leaf_out", p_->GetBitsType(32));
+    pb_leaf.Send(leaf_out, pb_leaf.Receive(leaf_cfg));
+  }
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * leaf, pb_leaf.Build());
+
+  TokenlessProcBuilder pb_top(NewStyleProc(), TestName(), /*token_name=*/"tkn",
+                              p_.get());
+  {
+    BReceiveChannel cfg = pb_top.AddInputChannel("cfg", p_->GetBitsType(32),
+                                                 ChannelKind::kSingleValue);
+    BSendChannel local_out =
+        pb_top.AddOutputChannel("local_out", p_->GetBitsType(32));
+    BSendChannel leaf_out =
+        pb_top.AddOutputChannel("leaf_out", p_->GetBitsType(32));
+    pb_top.Send(local_out, pb_top.Receive(cfg));
+    pb_top.InstantiateProc("leaf_inst", leaf, {cfg, leaf_out});
+  }
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * top, pb_top.Build());
+  XLS_ASSERT_OK(p_->SetTop(top));
+  XLS_ASSERT_OK(VerifyPackage(p_.get()));
+  p_->AcceptInvalid();
+
+  EXPECT_THAT(Run(p_.get(), /*pipeline_stages=*/1,
+                  ::xls::verilog::CodegenOptions()
+                      .clock_name("clk")
+                      .reset("rst", false, false, false)
+                      .flop_inputs(true)
+                      .flop_single_value_channels(true)),
+              IsOkAndHolds(true));
+
+  XLS_ASSERT_OK_AND_ASSIGN(Block * top_block, p_->GetTopAsBlock());
+  // Exactly one flop: the port feeds only its register, and both the local
+  // logic and the instantiation read the register.
+  XLS_ASSERT_OK_AND_ASSIGN(InputPort * cfg_port,
+                           top_block->GetInputPort("cfg"));
+  EXPECT_THAT(cfg_port->users(), ElementsAre(m::RegisterWrite("__cfg_reg")));
+  XLS_ASSERT_OK_AND_ASSIGN(Instantiation * leaf_inst,
+                           top_block->GetInstantiation("leaf_inst"));
+  EXPECT_THAT(top_block->GetInstantiationInputs(leaf_inst),
+              Contains(m::InstantiationInput(m::RegisterRead("__cfg_reg"),
+                                             "leaf_cfg")));
+}
+
+TEST_F(ProcInstantiationLoweringPassTest,
+       StreamingPortUsedLocallyAndForwardedIsError) {
+  TokenlessProcBuilder pb_leaf(NewStyleProc(),
+                               absl::StrCat(TestName(), "_leaf"),
+                               /*token_name=*/"tkn", p_.get());
+  {
+    BReceiveChannel leaf_in =
+        pb_leaf.AddInputChannel("leaf_in", p_->GetBitsType(32));
+    BSendChannel leaf_out =
+        pb_leaf.AddOutputChannel("leaf_out", p_->GetBitsType(32));
+    pb_leaf.Send(leaf_out, pb_leaf.Receive(leaf_in));
+  }
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * leaf, pb_leaf.Build());
+
+  TokenlessProcBuilder pb_top(NewStyleProc(), TestName(), /*token_name=*/"tkn",
+                              p_.get());
+  {
+    BReceiveChannel in = pb_top.AddInputChannel("in", p_->GetBitsType(32));
+    BSendChannel local_out =
+        pb_top.AddOutputChannel("local_out", p_->GetBitsType(32));
+    BSendChannel leaf_out =
+        pb_top.AddOutputChannel("leaf_out", p_->GetBitsType(32));
+    pb_top.Send(local_out, pb_top.Receive(in));
+    pb_top.InstantiateProc("leaf_inst", leaf, {in, leaf_out});
+  }
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * top, pb_top.Build());
+  XLS_ASSERT_OK(p_->SetTop(top));
+  p_->AcceptInvalid();
+
+  EXPECT_THAT(Run(p_.get(), /*pipeline_stages=*/1),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("only single-value receive interfaces may "
+                                 "be shared")));
+}
+
+TEST_F(ProcInstantiationLoweringPassTest,
+       StreamingPortForwardedToTwoInstantiationsIsError) {
+  TokenlessProcBuilder pb_leaf(NewStyleProc(),
+                               absl::StrCat(TestName(), "_leaf"),
+                               /*token_name=*/"tkn", p_.get());
+  {
+    BReceiveChannel leaf_in =
+        pb_leaf.AddInputChannel("leaf_in", p_->GetBitsType(32));
+    BSendChannel leaf_out =
+        pb_leaf.AddOutputChannel("leaf_out", p_->GetBitsType(32));
+    pb_leaf.Send(leaf_out, pb_leaf.Receive(leaf_in));
+  }
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * leaf, pb_leaf.Build());
+
+  TokenlessProcBuilder pb_top(NewStyleProc(), TestName(), /*token_name=*/"tkn",
+                              p_.get());
+  {
+    BReceiveChannel in = pb_top.AddInputChannel("in", p_->GetBitsType(32));
+    BSendChannel out0 = pb_top.AddOutputChannel("out0", p_->GetBitsType(32));
+    BSendChannel out1 = pb_top.AddOutputChannel("out1", p_->GetBitsType(32));
+    pb_top.InstantiateProc("leaf0", leaf, {in, out0});
+    pb_top.InstantiateProc("leaf1", leaf, {in, out1});
+  }
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * top, pb_top.Build());
+  XLS_ASSERT_OK(p_->SetTop(top));
+  p_->AcceptInvalid();
+
+  EXPECT_THAT(Run(p_.get(), /*pipeline_stages=*/1),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("only single-value receive interfaces may "
+                                 "be shared")));
+}
+
+TEST_F(ProcInstantiationLoweringPassTest, ForwardedRamChannelsAreNotFlopped) {
+  TokenlessProcBuilder pb_leaf(NewStyleProc(),
+                               absl::StrCat(TestName(), "_leaf"),
+                               /*token_name=*/"tkn", p_.get());
+  {
+    BReceiveChannel resp =
+        pb_leaf.AddInputChannel("leaf_resp", p_->GetBitsType(32));
+    BSendChannel req =
+        pb_leaf.AddOutputChannel("leaf_req", p_->GetBitsType(32));
+    pb_leaf.Send(req, pb_leaf.Receive(resp));
+  }
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * leaf, pb_leaf.Build());
+
+  TokenlessProcBuilder pb_top(NewStyleProc(), TestName(), /*token_name=*/"tkn",
+                              p_.get());
+  {
+    BReceiveChannel resp =
+        pb_top.AddInputChannel("ram_resp", p_->GetBitsType(32));
+    BSendChannel req = pb_top.AddOutputChannel("ram_req", p_->GetBitsType(32));
+    pb_top.InstantiateProc("leaf_inst", leaf, {resp, req});
+  }
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * top, pb_top.Build());
+  XLS_ASSERT_OK(p_->SetTop(top));
+  XLS_ASSERT_OK(VerifyPackage(p_.get()));
+  p_->AcceptInvalid();
+
+  XLS_ASSERT_OK_AND_ASSIGN(::xls::verilog::RamConfiguration ram_config,
+                           ::xls::verilog::ParseRamConfiguration(
+                               "ram:1RW:ram_req:ram_resp:ram_wr_comp"));
+  EXPECT_THAT(Run(p_.get(), /*pipeline_stages=*/1,
+                  ::xls::verilog::CodegenOptions()
+                      .clock_name("clk")
+                      .reset("rst", false, false, false)
+                      .flop_inputs(true)
+                      .flop_outputs(true)
+                      .ram_configurations({ram_config})),
+              IsOkAndHolds(true));
+
+  XLS_ASSERT_OK_AND_ASSIGN(Block * top_block, p_->GetTopAsBlock());
+  EXPECT_THAT(top_block->nodes(),
+              Not(Contains(m::RegisterRead(HasSubstr("__ram_")))));
+  EXPECT_THAT(
+      top_block->GetChannelPortMetadata("ram_resp", ChannelDirection::kReceive),
+      IsOkAndHolds(Field(&ChannelPortMetadata::flop_kind, FlopKind::kNone)));
+  EXPECT_THAT(
+      top_block->GetChannelPortMetadata("ram_req", ChannelDirection::kSend),
+      IsOkAndHolds(Field(&ChannelPortMetadata::flop_kind, FlopKind::kNone)));
 }
 
 }  // namespace

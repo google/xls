@@ -14,12 +14,14 @@
 
 #include "xls/codegen_v_1_5/io_flop_utils.h"
 
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <variant>
 #include <vector>
 
+#include "absl/algorithm/container.h"
 #include "absl/base/optimization.h"
 #include "absl/container/flat_hash_set.h"
 #include "absl/status/status.h"
@@ -39,6 +41,8 @@
 #include "xls/ir/node.h"
 #include "xls/ir/nodes.h"
 #include "xls/ir/op.h"
+#include "xls/ir/proc.h"
+#include "xls/ir/proc_instantiation.h"
 #include "xls/ir/register.h"
 #include "xls/ir/source_location.h"
 #include "xls/ir/type.h"
@@ -406,23 +410,17 @@ absl::Status AddIOFlopsForReceive(Block* block, FlopKind flop_kind,
                                   std::optional<Node*> consumer_ready,
                                   const BlockConversionPassOptions& options) {
   const bool reset_data_path = ResetDataPath(block, options);
-  // NOTE: We control the flop insertion for single-value channels globally,
-  // ignoring the flop_kind parameter. This matches the behavior in codegen v1.
-  if (channel_kind == ChannelKind::kSingleValue) {
-    if (options.codegen_options.flop_inputs() &&
-        options.codegen_options.flop_single_value_channels()) {
-      return AddRegisterAfterNode(/*name_prefix=*/data->GetName(),
-                                  /*load_enable=*/std::nullopt,
-                                  /*reset_register=*/reset_data_path, data)
-          .status();
-    }
-    // No flops needed
-    return absl::OkStatus();
-  }
-  XLS_RET_CHECK_EQ(channel_kind, ChannelKind::kStreaming);
   if (flop_kind == FlopKind::kNone) {
     return absl::OkStatus();
   }
+  if (channel_kind == ChannelKind::kSingleValue) {
+    // Single-value channels have no flow control; just register the data.
+    return AddRegisterAfterNode(/*name_prefix=*/data->GetName(),
+                                /*load_enable=*/std::nullopt,
+                                /*reset_register=*/reset_data_path, data)
+        .status();
+  }
+  XLS_RET_CHECK_EQ(channel_kind, ChannelKind::kStreaming);
   XLS_RET_CHECK(valid.has_value()) << "Streaming receive on channel `"
                                    << channel_name << "` has no valid signal.";
 
@@ -448,17 +446,6 @@ absl::Status AddIOFlopsForSend(Block* block, FlopKind flop_kind,
                                std::optional<Node*> valid,
                                std::optional<Node*> ready,
                                const BlockConversionPassOptions& options) {
-  // NOTE: We control the flop insertion for single-value channels globally,
-  // ignoring the flop_kind parameter. This matches the behavior in codegen v1.
-  if (channel_kind == ChannelKind::kSingleValue) {
-    if (options.codegen_options.flop_outputs() &&
-        options.codegen_options.flop_single_value_channels()) {
-      flop_kind = FlopKind::kFlop;
-    } else {
-      flop_kind = FlopKind::kNone;
-    }
-  }
-
   if (flop_kind == FlopKind::kNone) {
     return absl::OkStatus();
   }
@@ -547,6 +534,15 @@ absl::Status AddIOFlopsForChannelPorts(
   ABSL_UNREACHABLE();
   return absl::InternalError(
       absl::StrFormat("Unknown channel direction %d", metadata.direction));
+}
+
+bool IsForwardedToProcInstantiation(const Proc* proc,
+                                    const ChannelInterface* interface) {
+  return absl::c_any_of(
+      proc->proc_instantiations(),
+      [&](const std::unique_ptr<ProcInstantiation>& instantiation) {
+        return absl::c_linear_search(instantiation->channel_args(), interface);
+      });
 }
 
 }  // namespace xls::codegen

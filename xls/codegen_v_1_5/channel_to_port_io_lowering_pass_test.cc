@@ -28,6 +28,7 @@
 #include "cppitertools/reversed.hpp"
 #include "cppitertools/zip.hpp"
 #include "xls/codegen/codegen_options.h"
+#include "xls/codegen/ram_configuration.h"
 #include "xls/codegen_v_1_5/block_conversion_pass.h"
 #include "xls/codegen_v_1_5/scheduled_block_conversion_pass.h"
 #include "xls/common/status/matchers.h"
@@ -43,6 +44,7 @@
 #include "xls/ir/nodes.h"
 #include "xls/ir/op.h"
 #include "xls/ir/package.h"
+#include "xls/ir/proc.h"
 #include "xls/ir/register.h"
 #include "xls/ir/scheduled_builder.h"
 #include "xls/ir/value.h"
@@ -821,7 +823,8 @@ TEST_F(ChannelToPortIoLoweringPassTest, SingleValueInputFlop) {
 
   BValue tkn = pb.Literal(Value::Token());
   pb.Receive(a_in, tkn);
-  XLS_ASSERT_OK(pb.Build());
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+  XLS_ASSERT_OK(p->SetTop(proc));
 
   BlockConversionPassOptions options;
   options.codegen_options.flop_inputs(true);
@@ -843,7 +846,8 @@ TEST_F(ChannelToPortIoLoweringPassTest, SingleValueOutputFlop) {
   BValue tkn = pb.Literal(Value::Token());
   BValue lit = pb.Literal(Value(UBits(123, 32)));
   pb.Send(a_out, tkn, lit);
-  XLS_ASSERT_OK(pb.Build());
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+  XLS_ASSERT_OK(p->SetTop(proc));
 
   BlockConversionPassOptions options;
   options.codegen_options.flop_outputs(true);
@@ -1462,7 +1466,8 @@ TEST_F(ChannelToPortIoLoweringPassTest,
     BValue tkn = pb.Literal(Value::Token());
     BValue recv = pb.Receive(a_in, tkn);
     pb.Send(a_out, pb.TupleIndex(recv, 0), pb.TupleIndex(recv, 1));
-    XLS_ASSERT_OK(pb.Build());
+    XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+    XLS_ASSERT_OK(p->SetTop(proc));
 
     BlockConversionPassOptions options;
     options.codegen_options.flop_inputs(true);
@@ -1502,7 +1507,8 @@ TEST_F(ChannelToPortIoLoweringPassTest,
   BValue send_stream = pb.Send(stream_out, pb.TupleIndex(recv_sv, 0),
                                pb.TupleIndex(recv_stream, 1));
   pb.Send(sv_out, send_stream, pb.TupleIndex(recv_sv, 1));
-  XLS_ASSERT_OK(pb.Build());
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+  XLS_ASSERT_OK(p->SetTop(proc));
 
   PassResults results;
   BlockConversionContext context;
@@ -1530,6 +1536,263 @@ TEST_F(ChannelToPortIoLoweringPassTest,
   for (Register* reg : block->GetRegisters()) {
     ExpectRegisterReset(block, reg->name(), /*expect_reset=*/false);
   }
+}
+
+TEST_F(ChannelToPortIoLoweringPassTest,
+       UnsetFlopKindInheritsCodegenOptionsForTopBoundaryPorts) {
+  auto p = std::make_unique<Package>("test");
+  ScheduledProcBuilder pb(NewStyleProc(), "test_main", p.get());
+  BReceiveChannel a_in = pb.AddInputChannel("a_in", p->GetBitsType(32));
+  BSendChannel a_out = pb.AddOutputChannel("a_out", p->GetBitsType(32));
+  ASSERT_EQ(a_in.channel_interface()->flop_kind(), std::nullopt);
+  ASSERT_EQ(a_out.channel_interface()->flop_kind(), std::nullopt);
+
+  BValue tkn = pb.Literal(Value::Token());
+  BValue recv = pb.Receive(a_in, tkn);
+  pb.Send(a_out, pb.TupleIndex(recv, 0), pb.TupleIndex(recv, 1));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+  XLS_ASSERT_OK(p->SetTop(proc));
+
+  BlockConversionPassOptions options;
+  options.codegen_options.flop_inputs(true);
+  options.codegen_options.flop_inputs_kind(
+      verilog::CodegenOptions::IOKind::kZeroLatencyBuffer);
+  options.codegen_options.flop_outputs(true);
+  options.codegen_options.flop_outputs_kind(
+      verilog::CodegenOptions::IOKind::kSkidBuffer);
+
+  ASSERT_THAT(Run(p.get(), options), IsOkAndHolds(true));
+  XLS_ASSERT_OK_AND_ASSIGN(Block * block, p->GetBlock("test_main"));
+
+  EXPECT_THAT(block->nodes(),
+              Contains(m::RegisterRead(HasSubstr("__a_in_skid_reg"))));
+  EXPECT_THAT(block->nodes(),
+              Not(Contains(m::RegisterRead(HasSubstr("__a_in_reg")))));
+  EXPECT_THAT(block->nodes(),
+              Contains(m::RegisterRead(HasSubstr("__a_out_reg"))));
+  EXPECT_THAT(block->nodes(),
+              Contains(m::RegisterRead(HasSubstr("__a_out_skid_reg"))));
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ChannelPortMetadata in_meta,
+      block->GetChannelPortMetadata("a_in", ChannelDirection::kReceive));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ChannelPortMetadata out_meta,
+      block->GetChannelPortMetadata("a_out", ChannelDirection::kSend));
+  EXPECT_EQ(in_meta.flop_kind, FlopKind::kZeroLatency);
+  EXPECT_EQ(out_meta.flop_kind, FlopKind::kSkid);
+}
+
+TEST_F(ChannelToPortIoLoweringPassTest,
+       ExplicitFlopKindNoneOverridesCodegenOptions) {
+  auto p = std::make_unique<Package>("test");
+  ScheduledProcBuilder pb(NewStyleProc(), "test_main", p.get());
+  BReceiveChannel unflopped_in =
+      pb.AddInputChannel("unflopped_in", p->GetBitsType(32));
+  BReceiveChannel default_in =
+      pb.AddInputChannel("default_in", p->GetBitsType(32));
+  BSendChannel unflopped_out =
+      pb.AddOutputChannel("unflopped_out", p->GetBitsType(32));
+  BSendChannel default_out =
+      pb.AddOutputChannel("default_out", p->GetBitsType(32));
+
+  unflopped_in.channel_interface()->SetFlopKind(FlopKind::kNone);
+  unflopped_out.channel_interface()->SetFlopKind(FlopKind::kNone);
+
+  BValue tkn = pb.Literal(Value::Token());
+  BValue r0 = pb.Receive(unflopped_in, tkn);
+  BValue r1 = pb.Receive(default_in, pb.TupleIndex(r0, 0));
+  BValue s0 =
+      pb.Send(unflopped_out, pb.TupleIndex(r1, 0), pb.TupleIndex(r0, 1));
+  pb.Send(default_out, s0, pb.TupleIndex(r1, 1));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+  XLS_ASSERT_OK(p->SetTop(proc));
+
+  BlockConversionPassOptions options;
+  options.codegen_options.flop_inputs(true);
+  options.codegen_options.flop_outputs(true);
+
+  ASSERT_THAT(Run(p.get(), options), IsOkAndHolds(true));
+  XLS_ASSERT_OK_AND_ASSIGN(Block * block, p->GetBlock("test_main"));
+
+  EXPECT_THAT(block->nodes(),
+              Not(Contains(m::RegisterRead(HasSubstr("__unflopped_in_reg")))));
+  EXPECT_THAT(
+      block->nodes(),
+      Not(Contains(m::RegisterRead(HasSubstr("__unflopped_in_valid_reg")))));
+  EXPECT_THAT(block->nodes(),
+              Not(Contains(m::RegisterRead(HasSubstr("__unflopped_out_reg")))));
+  EXPECT_THAT(
+      block->nodes(),
+      Not(Contains(m::RegisterRead(HasSubstr("__unflopped_out_valid_reg")))));
+  EXPECT_THAT(block->nodes(),
+              Contains(m::RegisterRead(HasSubstr("__default_in_reg"))));
+  EXPECT_THAT(block->nodes(),
+              Contains(m::RegisterRead(HasSubstr("__default_out_reg"))));
+
+  XLS_ASSERT_OK_AND_ASSIGN(ChannelPortMetadata unflopped_in_meta,
+                           block->GetChannelPortMetadata(
+                               "unflopped_in", ChannelDirection::kReceive));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ChannelPortMetadata unflopped_out_meta,
+      block->GetChannelPortMetadata("unflopped_out", ChannelDirection::kSend));
+  EXPECT_EQ(unflopped_in_meta.flop_kind, FlopKind::kNone);
+  EXPECT_EQ(unflopped_out_meta.flop_kind, FlopKind::kNone);
+}
+
+TEST_F(ChannelToPortIoLoweringPassTest,
+       InternalFifoConnectorDoesNotInheritGlobalFlopOptions) {
+  auto p = std::make_unique<Package>("test");
+  ScheduledProcBuilder pb(NewStyleProc(), "test_main", p.get());
+  BReceiveChannel ext_in = pb.AddInputChannel("ext_in", p->GetBitsType(32));
+  BSendChannel ext_out = pb.AddOutputChannel("ext_out", p->GetBitsType(32));
+  BChannelWithInterfaces internal_ch = pb.AddChannel(
+      "internal_ch", p->GetBitsType(32), ChannelKind::kStreaming, {},
+      ChannelConfig().WithFifoConfig(FifoConfig(
+          /*depth=*/1, /*bypass=*/false, /*register_push_outputs=*/true,
+          /*register_pop_outputs=*/false)));
+
+  BValue tkn = pb.Literal(Value::Token());
+  BValue r_ext = pb.Receive(ext_in, tkn);
+  BValue r_int = pb.Receive(internal_ch.receive_interface, tkn);
+  pb.Send(internal_ch.send_interface, pb.TupleIndex(r_ext, 0),
+          pb.TupleIndex(r_ext, 1));
+  pb.Send(ext_out, pb.TupleIndex(r_int, 0), pb.TupleIndex(r_int, 1));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+  XLS_ASSERT_OK(p->SetTop(proc));
+
+  BlockConversionPassOptions options;
+  options.codegen_options.flop_inputs(true);
+  options.codegen_options.flop_outputs(true);
+
+  ASSERT_THAT(Run(p.get(), options), IsOkAndHolds(true));
+  XLS_ASSERT_OK_AND_ASSIGN(Block * block, p->GetBlock("test_main"));
+
+  // External boundary ports get I/O flops.
+  EXPECT_THAT(block->nodes(),
+              Contains(m::RegisterRead(HasSubstr("__ext_in_reg"))));
+  EXPECT_THAT(block->nodes(),
+              Contains(m::RegisterRead(HasSubstr("__ext_out_reg"))));
+  // Internal FIFO connectors must NOT get spurious I/O flops.
+  EXPECT_THAT(block->nodes(),
+              Not(Contains(m::RegisterRead(HasSubstr("__internal_ch_reg")))));
+  EXPECT_THAT(
+      block->nodes(),
+      Not(Contains(m::RegisterRead(HasSubstr("__internal_ch_valid_reg")))));
+}
+
+TEST_F(ChannelToPortIoLoweringPassTest, UnusedTopInterfaceRecordsFlopKindNone) {
+  auto p = std::make_unique<Package>("test");
+  ScheduledProcBuilder pb(NewStyleProc(), "test_main", p.get());
+  BReceiveChannel used_in = pb.AddInputChannel("used_in", p->GetBitsType(32));
+  pb.AddInputChannel("unused_in", p->GetBitsType(32));
+  pb.AddOutputChannel("unused_out", p->GetBitsType(32));
+
+  BValue tkn = pb.Literal(Value::Token());
+  pb.Receive(used_in, tkn);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+  XLS_ASSERT_OK(p->SetTop(proc));
+
+  BlockConversionPassOptions options;
+  options.codegen_options.flop_inputs(true);
+  options.codegen_options.flop_outputs(true);
+
+  ASSERT_THAT(Run(p.get(), options), IsOkAndHolds(true));
+  XLS_ASSERT_OK_AND_ASSIGN(Block * block, p->GetBlock("test_main"));
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ChannelPortMetadata used_in_meta,
+      block->GetChannelPortMetadata("used_in", ChannelDirection::kReceive));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ChannelPortMetadata unused_in_meta,
+      block->GetChannelPortMetadata("unused_in", ChannelDirection::kReceive));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ChannelPortMetadata unused_out_meta,
+      block->GetChannelPortMetadata("unused_out", ChannelDirection::kSend));
+  EXPECT_EQ(used_in_meta.flop_kind, FlopKind::kFlop);
+  EXPECT_EQ(unused_in_meta.flop_kind, FlopKind::kNone);
+  EXPECT_EQ(unused_out_meta.flop_kind, FlopKind::kNone);
+}
+
+TEST_F(ChannelToPortIoLoweringPassTest,
+       UnusedTopInterfaceWithExplicitFlopKindRecordsFlopKindNone) {
+  auto p = std::make_unique<Package>("test");
+  ScheduledProcBuilder pb(NewStyleProc(), "test_main", p.get());
+  BReceiveChannel used_in = pb.AddInputChannel("used_in", p->GetBitsType(32));
+  BReceiveChannel unused_in =
+      pb.AddInputChannel("unused_in", p->GetBitsType(32));
+  BSendChannel unused_out =
+      pb.AddOutputChannel("unused_out", p->GetBitsType(32));
+  unused_in.channel_interface()->SetFlopKind(FlopKind::kSkid);
+  unused_out.channel_interface()->SetFlopKind(FlopKind::kSkid);
+
+  BValue tkn = pb.Literal(Value::Token());
+  pb.Receive(used_in, tkn);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+  XLS_ASSERT_OK(p->SetTop(proc));
+
+  BlockConversionPassOptions options;
+  options.codegen_options.flop_inputs(true);
+  options.codegen_options.flop_outputs(true);
+
+  ASSERT_THAT(Run(p.get(), options), IsOkAndHolds(true));
+  XLS_ASSERT_OK_AND_ASSIGN(Block * block, p->GetBlock("test_main"));
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ChannelPortMetadata unused_in_meta,
+      block->GetChannelPortMetadata("unused_in", ChannelDirection::kReceive));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ChannelPortMetadata unused_out_meta,
+      block->GetChannelPortMetadata("unused_out", ChannelDirection::kSend));
+  EXPECT_EQ(unused_in_meta.flop_kind, FlopKind::kNone);
+  EXPECT_EQ(unused_out_meta.flop_kind, FlopKind::kNone);
+}
+
+TEST_F(ChannelToPortIoLoweringPassTest,
+       GlobalRamChannelMetadataRecordsFlopKindNone) {
+  auto p = std::make_unique<Package>("test");
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ram_req,
+      p->CreateStreamingChannel("ram_req", ChannelOps::kSendOnly,
+                                p->GetBitsType(32)));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ram_resp,
+      p->CreateStreamingChannel("ram_resp", ChannelOps::kReceiveOnly,
+                                p->GetBitsType(32)));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ram_wr_comp,
+      p->CreateStreamingChannel("ram_wr_comp", ChannelOps::kReceiveOnly,
+                                p->GetTupleType({})));
+
+  ScheduledProcBuilder pb("test_main", p.get());
+  BValue tkn = pb.Literal(Value::Token());
+  BValue r = pb.Receive(ram_resp, tkn);
+  BValue wc = pb.Receive(ram_wr_comp, pb.TupleIndex(r, 0));
+  pb.Send(ram_req, pb.TupleIndex(wc, 0), pb.TupleIndex(r, 1));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+  XLS_ASSERT_OK(p->SetTop(proc));
+
+  BlockConversionPassOptions options;
+  options.codegen_options.flop_inputs(true);
+  options.codegen_options.flop_outputs(true);
+  options.codegen_options.ram_configurations({verilog::Ram1RWConfiguration(
+      "ram", /*latency=*/1, "ram_req", "ram_resp", "ram_wr_comp")});
+
+  ASSERT_THAT(Run(p.get(), options), IsOkAndHolds(true));
+  XLS_ASSERT_OK_AND_ASSIGN(Block * block, p->GetBlock("test_main"));
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ChannelPortMetadata req_meta,
+      block->GetChannelPortMetadata("ram_req", ChannelDirection::kSend));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ChannelPortMetadata resp_meta,
+      block->GetChannelPortMetadata("ram_resp", ChannelDirection::kReceive));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ChannelPortMetadata wr_comp_meta,
+      block->GetChannelPortMetadata("ram_wr_comp", ChannelDirection::kReceive));
+  EXPECT_EQ(req_meta.flop_kind, FlopKind::kNone);
+  EXPECT_EQ(resp_meta.flop_kind, FlopKind::kNone);
+  EXPECT_EQ(wr_comp_meta.flop_kind, FlopKind::kNone);
 }
 
 }  // namespace

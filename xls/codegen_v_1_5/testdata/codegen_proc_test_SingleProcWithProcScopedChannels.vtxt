@@ -8,21 +8,45 @@ module myleaf(
   output wire [31:0] out,
   output wire out_vld
 );
+  reg [31:0] __in_reg;
+  reg __in_valid_reg;
+  reg [31:0] __out_reg;
+  reg __out_valid_reg;
   reg p1_inputs_valid;
+  wire out_valid_inv;
+  wire out_flop_rdy;
   wire p0_stage_done;
-  wire [31:0] add_64;
-  wire or_66;
-  assign p0_stage_done = in_vld & out_rdy;
-  assign add_64 = in + 32'h0000_0001;
-  assign or_66 = p0_stage_done | p1_inputs_valid;
+  wire in_valid_inv;
+  wire in_flop_rdy;
+  wire in_load_en;
+  wire [31:0] __out_buf;
+  wire out_load_en;
+  wire or_101;
+  assign out_valid_inv = ~__out_valid_reg;
+  assign out_flop_rdy = out_rdy | out_valid_inv;
+  assign p0_stage_done = __in_valid_reg & out_flop_rdy;
+  assign in_valid_inv = ~__in_valid_reg;
+  assign in_flop_rdy = p0_stage_done | in_valid_inv;
+  assign in_load_en = in_vld & in_flop_rdy;
+  assign __out_buf = __in_reg + 32'h0000_0001;
+  assign out_load_en = __in_valid_reg & out_flop_rdy;
+  assign or_101 = p0_stage_done | p1_inputs_valid;
+  always @ (posedge clk) begin
+    __in_reg <= in_load_en ? in : __in_reg;
+    __out_reg <= out_load_en ? __out_buf : __out_reg;
+  end
   always @ (posedge clk) begin
     if (rst) begin
+      __in_valid_reg <= 1'h0;
+      __out_valid_reg <= 1'h0;
       p1_inputs_valid <= 1'h0;
     end else begin
-      p1_inputs_valid <= or_66 ? p0_stage_done : p1_inputs_valid;
+      __in_valid_reg <= in_flop_rdy ? in_vld : __in_valid_reg;
+      __out_valid_reg <= out_flop_rdy ? __in_valid_reg : __out_valid_reg;
+      p1_inputs_valid <= or_101 ? p0_stage_done : p1_inputs_valid;
     end
   end
-  assign in_rdy = p0_stage_done;
-  assign out = add_64;
-  assign out_vld = in_vld;
+  assign in_rdy = in_flop_rdy;
+  assign out = __out_reg;
+  assign out_vld = __out_valid_reg;
 endmodule

@@ -15,11 +15,13 @@
 #include "xls/codegen_v_1_5/io_flop_utils.h"
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/str_cat.h"
 #include "xls/codegen/ram_configuration.h"
 #include "xls/codegen_v_1_5/block_conversion_pass.h"
 #include "xls/common/status/matchers.h"
@@ -32,6 +34,7 @@
 #include "xls/ir/ir_test_base.h"
 #include "xls/ir/node.h"
 #include "xls/ir/nodes.h"
+#include "xls/ir/proc.h"
 
 namespace m = ::xls::op_matchers;
 
@@ -436,6 +439,42 @@ TEST_F(IoFlopUtilsTest, SingleValueSendWithFlop) {
                                   std::nullopt, std::nullopt, options));
 
   EXPECT_THAT(data.node(), m::OutputPort(m::RegisterRead("__x_reg")));
+}
+
+TEST_F(IoFlopUtilsTest, IsForwardedToProcInstantiation) {
+  auto p = CreatePackage();
+  TokenlessProcBuilder pb_leaf(NewStyleProc(),
+                               absl::StrCat(TestName(), "_leaf"),
+                               /*token_name=*/"tkn", p.get());
+  BReceiveChannel leaf_in = pb_leaf.AddInputChannel("in", p->GetBitsType(32));
+  BSendChannel leaf_out = pb_leaf.AddOutputChannel("out", p->GetBitsType(32));
+  pb_leaf.Send(leaf_out, pb_leaf.Receive(leaf_in));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * leaf, pb_leaf.Build());
+
+  TokenlessProcBuilder pb_top(NewStyleProc(), TestName(), /*token_name=*/"tkn",
+                              p.get());
+  BReceiveChannel forwarded_in =
+      pb_top.AddInputChannel("forwarded_in", p->GetBitsType(32));
+  BSendChannel forwarded_out =
+      pb_top.AddOutputChannel("forwarded_out", p->GetBitsType(32));
+  BReceiveChannel local_in =
+      pb_top.AddInputChannel("local_in", p->GetBitsType(32));
+  BSendChannel local_out =
+      pb_top.AddOutputChannel("local_out", p->GetBitsType(32));
+  pb_top.Send(local_out, pb_top.Receive(local_in));
+  pb_top.InstantiateProc("leaf_inst", leaf, {forwarded_in, forwarded_out});
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * top, pb_top.Build());
+
+  EXPECT_TRUE(
+      IsForwardedToProcInstantiation(top, forwarded_in.channel_interface()));
+  EXPECT_TRUE(
+      IsForwardedToProcInstantiation(top, forwarded_out.channel_interface()));
+  EXPECT_FALSE(
+      IsForwardedToProcInstantiation(top, local_in.channel_interface()));
+  EXPECT_FALSE(
+      IsForwardedToProcInstantiation(top, local_out.channel_interface()));
+  EXPECT_FALSE(
+      IsForwardedToProcInstantiation(leaf, leaf_in.channel_interface()));
 }
 
 TEST_F(IoFlopUtilsTest, AddIOFlopsForChannelPortsMovesConsumersBehindFlop) {

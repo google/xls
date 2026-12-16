@@ -105,8 +105,8 @@ absl::Status DeclareChannelInProc(Proc* proc, Channel* channel) {
       .status();
 }
 
-absl::Status AddInterfaceChannel(Proc* proc, Channel* channel,
-                                 ChannelDirection direction) {
+absl::StatusOr<ChannelInterface*> AddInterfaceChannel(
+    Proc* proc, Channel* channel, ChannelDirection direction) {
   std::optional<ChannelStrictness> strictness;
   FlowControl flow_control = FlowControl::kNone;
   if (StreamingChannel* streaming_channel =
@@ -115,15 +115,11 @@ absl::Status AddInterfaceChannel(Proc* proc, Channel* channel,
     flow_control = streaming_channel->flow_control();
   }
   if (direction == ChannelDirection::kSend) {
-    return proc
-        ->AddOutputChannel(channel->name(), channel->type(), channel->kind(),
-                           flow_control, strictness)
-        .status();
+    return proc->AddOutputChannel(channel->name(), channel->type(),
+                                  channel->kind(), flow_control, strictness);
   }
-  return proc
-      ->AddInputChannel(channel->name(), channel->type(), channel->kind(),
-                        flow_control, strictness)
-      .status();
+  return proc->AddInputChannel(channel->name(), channel->type(),
+                               channel->kind(), flow_control, strictness);
 }
 
 }  // namespace
@@ -153,12 +149,21 @@ absl::Status ConvertPackageToNewStyleProcs(Package* package) {
   for (Channel* channel : package->channels()) {
     if (channel->supported_ops() != ChannelOps::kSendReceive) {
       // This is a channel on the interface of the design. Add as interface
-      // channels on the top proc.
-      XLS_RETURN_IF_ERROR(
-          AddInterfaceChannel(top, channel,
-                              channel->supported_ops() == ChannelOps::kSendOnly
-                                  ? ChannelDirection::kSend
-                                  : ChannelDirection::kReceive));
+      // channels on the top proc, carrying over any I/O flop kind configured
+      // on the external channel.
+      const ChannelDirection direction =
+          channel->supported_ops() == ChannelOps::kSendOnly
+              ? ChannelDirection::kSend
+              : ChannelDirection::kReceive;
+      XLS_ASSIGN_OR_RETURN(ChannelInterface * interface,
+                           AddInterfaceChannel(top, channel, direction));
+      if (StreamingChannel* streaming_channel =
+              dynamic_cast<StreamingChannel*>(channel)) {
+        interface->SetFlopKind(
+            direction == ChannelDirection::kSend
+                ? streaming_channel->channel_config().output_flop_kind()
+                : streaming_channel->channel_config().input_flop_kind());
+      }
     } else if (channel_map.IsLoopbackChannel(channel)) {
       // Loopback channels are declared in the procs in which they are used.
       XLS_RET_CHECK_EQ(channel_map.channel_to_procs[channel].size(), 1);
@@ -190,7 +195,8 @@ absl::Status ConvertPackageToNewStyleProcs(Package* package) {
       }
       ChannelDirection direction =
           *channel_map.directions.at({proc.get(), channel}).begin();
-      XLS_RETURN_IF_ERROR(AddInterfaceChannel(proc.get(), channel, direction));
+      XLS_RETURN_IF_ERROR(
+          AddInterfaceChannel(proc.get(), channel, direction).status());
       XLS_ASSIGN_OR_RETURN(
           ChannelInterface * arg,
           top->GetChannelInterface(channel->name(), direction));

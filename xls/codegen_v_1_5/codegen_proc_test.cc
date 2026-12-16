@@ -682,8 +682,8 @@ TEST_P(CodegenProcResetDataPathTest,
       Codegen(
           &package,
           verilog::CodegenOptions()
-              .flop_inputs(true)
-              .flop_outputs(true)
+              .flop_inputs(false)
+              .flop_outputs(false)
               .clock_name("clk")
               .emit_as_pipeline(true)
               .register_merge_strategy(
@@ -810,8 +810,8 @@ TEST_P(CodegenProcResetDataPathTest,
       Codegen(
           &package,
           verilog::CodegenOptions()
-              .flop_inputs(true)
-              .flop_outputs(true)
+              .flop_inputs(false)
+              .flop_outputs(false)
               .clock_name("clk")
               .emit_as_pipeline(true)
               .register_merge_strategy(
@@ -924,8 +924,8 @@ TEST_P(CodegenProcTest, WriteOnlyZeroReadStateElementSimulates) {
       verilog::CodegenResult result,
       Codegen(&package,
               verilog::CodegenOptions()
-                  .flop_inputs(true)
-                  .flop_outputs(true)
+                  .flop_inputs(false)
+                  .flop_outputs(false)
                   .clock_name("clk")
                   .emit_as_pipeline(true)
                   .reset("rst", /*asynchronous=*/false, /*active_low=*/false,
@@ -1024,7 +1024,7 @@ TEST_P(CodegenProcResetDataPathTest,
           &package,
           verilog::CodegenOptions()
               .flop_inputs(false)
-              .flop_outputs(true)
+              .flop_outputs(false)
               .clock_name("clk")
               .emit_as_pipeline(true)
               .register_merge_strategy(

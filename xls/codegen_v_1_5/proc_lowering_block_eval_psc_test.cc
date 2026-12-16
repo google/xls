@@ -105,6 +105,7 @@ using ::testing::ElementsAreArray;
 using ::testing::Eq;
 using ::testing::HasSubstr;
 using ::testing::IsSupersetOf;
+using ::testing::Not;
 using ::testing::Pair;
 using ::testing::UnorderedElementsAre;
 
@@ -5481,6 +5482,174 @@ top proc foo<data_in: bits[32] in, data_out: bits[32] out>(__state: (), init={()
   XLS_ASSERT_OK_AND_ASSIGN(Block * top_block, p->GetBlock("foo"));
   EXPECT_THAT(EvalBlock(top_block, {{"data_in", {6, 10}}}),
               IsOkAndHolds(BlockOutputsEq({{"data_out", {6, 10}}})));
+}
+
+TEST_F(ProcLoweringBlockEvalTest, ForwardedExternalPortsWithIoFlops) {
+  for (verilog::CodegenOptions::IOKind io_kind :
+       {verilog::CodegenOptions::IOKind::kFlop,
+        verilog::CodegenOptions::IOKind::kZeroLatencyBuffer,
+        verilog::CodegenOptions::IOKind::kSkidBuffer}) {
+    auto p = CreatePackage();
+    Type* u32 = p->GetBitsType(32);
+
+    TokenlessProcBuilder pb_child(NewStyleProc(), "child", "tkn", p.get());
+    BReceiveChannel c_in = pb_child.AddInputChannel("c_in", u32);
+    BSendChannel c_out = pb_child.AddOutputChannel("c_out", u32);
+    pb_child.Send(c_out, pb_child.Add(pb_child.Receive(c_in),
+                                      pb_child.Literal(UBits(1, 32))));
+    XLS_ASSERT_OK_AND_ASSIGN(Proc * child, pb_child.Build());
+
+    TokenlessProcBuilder pb_top(NewStyleProc(), "top_proc", "tkn", p.get());
+    BReceiveChannel in = pb_top.AddInputChannel("in", u32);
+    BSendChannel out = pb_top.AddOutputChannel("out", u32);
+    pb_top.InstantiateProc("child_inst", child, {in, out});
+    XLS_ASSERT_OK_AND_ASSIGN(Proc * top, pb_top.Build());
+    XLS_ASSERT_OK(p->SetTop(top));
+
+    verilog::CodegenOptions options = DefaultCodegenOptions()
+                                          .flop_inputs(true)
+                                          .flop_inputs_kind(io_kind)
+                                          .flop_outputs(true)
+                                          .flop_outputs_kind(io_kind);
+    ASSERT_THAT(
+        RunPasses(p.get(), /*top_name=*/"top_proc",
+                  /*scheduling_options=*/DefaultSchedulingOptions(), options),
+        IsOkAndHolds(true));
+
+    XLS_ASSERT_OK_AND_ASSIGN(Block * top_block, p->GetBlock("top_proc"));
+    XLS_ASSERT_OK_AND_ASSIGN(Block * child_block, p->GetBlock("child"));
+    EXPECT_FALSE(top_block->GetRegisters().empty());
+    // Child proc should not have received top-level I/O flops.
+    EXPECT_THAT(child_block->nodes(),
+                Not(Contains(m::RegisterRead(HasSubstr("__c_in")))));
+    EXPECT_THAT(child_block->nodes(),
+                Not(Contains(m::RegisterRead(HasSubstr("__c_out")))));
+
+    EXPECT_THAT(EvalBlock(top_block, {{"in", {1, 5, 41}}}),
+                IsOkAndHolds(BlockOutputsEq({{"out", {2, 6, 42}}})));
+  }
+}
+
+TEST_F(ProcLoweringBlockEvalTest,
+       ConvertedMultiProcHonorsExternalFlopKindOnNonTopProc) {
+  auto p = CreatePackage();
+  Type* u32 = p->GetBitsType(32);
+  XLS_ASSERT_OK_AND_ASSIGN(
+      StreamingChannel * in_ch,
+      p->CreateStreamingChannel(
+          "in", ChannelOps::kReceiveOnly, u32, /*initial_values=*/{},
+          ChannelConfig().WithInputFlopKind(FlopKind::kFlop),
+          FlowControl::kReadyValid,
+          ChannelStrictness::kProvenMutuallyExclusive));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      StreamingChannel * out_ch,
+      p->CreateStreamingChannel(
+          "out", ChannelOps::kSendOnly, u32, /*initial_values=*/{},
+          ChannelConfig().WithOutputFlopKind(FlopKind::kSkid),
+          FlowControl::kReadyValid,
+          ChannelStrictness::kProvenMutuallyExclusive));
+
+  // Empty top proc and a non-top worker proc that consumes/produces the
+  // external channels; ConvertPackageToNewStyleProcs puts the external
+  // flop_kind on `top` and forwards the channels to `worker`.
+  TokenlessProcBuilder pb_top("top_proc", "tkn", p.get());
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * top, pb_top.Build());
+  XLS_ASSERT_OK(p->SetTop(top));
+
+  TokenlessProcBuilder pb_worker("worker", "tkn", p.get());
+  pb_worker.Send(out_ch, pb_worker.Add(pb_worker.Receive(in_ch),
+                                       pb_worker.Literal(UBits(10, 32))));
+  XLS_ASSERT_OK(pb_worker.Build());
+
+  ASSERT_THAT(
+      RunPasses(p.get(), /*top_name=*/"top_proc",
+                /*scheduling_options=*/DefaultSchedulingOptions(),
+                DefaultCodegenOptions().flop_inputs(false).flop_outputs(false)),
+      IsOkAndHolds(true));
+
+  XLS_ASSERT_OK_AND_ASSIGN(Block * top_block, p->GetBlock("top_proc"));
+  XLS_ASSERT_OK_AND_ASSIGN(Block * worker_block, p->GetBlock("worker"));
+  EXPECT_THAT(top_block->nodes(),
+              Contains(m::RegisterRead(HasSubstr("__in_reg"))));
+  EXPECT_THAT(top_block->nodes(),
+              Contains(m::RegisterRead(HasSubstr("__out_skid_reg"))));
+  EXPECT_THAT(worker_block->nodes(),
+              Not(Contains(m::RegisterRead(HasSubstr("__in")))));
+  EXPECT_THAT(worker_block->nodes(),
+              Not(Contains(m::RegisterRead(HasSubstr("__out")))));
+
+  EXPECT_THAT(EvalBlock(top_block, {{"in", {1, 2, 3}}}),
+              IsOkAndHolds(BlockOutputsEq({{"out", {11, 12, 13}}})));
+}
+
+TEST_F(ProcLoweringBlockEvalTest,
+       ForwardedValidDataPortsWithZeroLatencyAndSkidDoNotDuplicateOrDrop) {
+  for (verilog::CodegenOptions::IOKind io_kind :
+       {verilog::CodegenOptions::IOKind::kFlop,
+        verilog::CodegenOptions::IOKind::kZeroLatencyBuffer,
+        verilog::CodegenOptions::IOKind::kSkidBuffer}) {
+    auto p = CreatePackage();
+    Type* u32 = p->GetBitsType(32);
+
+    TokenlessProcBuilder pb_child(NewStyleProc(), "child", "tkn", p.get());
+    BReceiveChannel c_in = pb_child.AddInputChannel(
+        "c_in", u32, ChannelKind::kStreaming, /*initial_values=*/{},
+        FlowControl::kValidData);
+    BSendChannel c_out = pb_child.AddOutputChannel(
+        "c_out", u32, ChannelKind::kStreaming, /*initial_values=*/{},
+        FlowControl::kValidData);
+    pb_child.Send(c_out, pb_child.Add(pb_child.Receive(c_in),
+                                      pb_child.Literal(UBits(1, 32))));
+    XLS_ASSERT_OK_AND_ASSIGN(Proc * child, pb_child.Build());
+
+    TokenlessProcBuilder pb_top(NewStyleProc(), "top_proc", "tkn", p.get());
+    BReceiveChannel in =
+        pb_top.AddInputChannel("in", u32, ChannelKind::kStreaming,
+                               /*initial_values=*/{}, FlowControl::kValidData);
+    BSendChannel out =
+        pb_top.AddOutputChannel("out", u32, ChannelKind::kStreaming,
+                                /*initial_values=*/{}, FlowControl::kValidData);
+    pb_top.InstantiateProc("child_inst", child, {in, out});
+    XLS_ASSERT_OK_AND_ASSIGN(Proc * top, pb_top.Build());
+    XLS_ASSERT_OK(p->SetTop(top));
+
+    verilog::CodegenOptions options = DefaultCodegenOptions()
+                                          .flop_inputs(true)
+                                          .flop_inputs_kind(io_kind)
+                                          .flop_outputs(true)
+                                          .flop_outputs_kind(io_kind);
+    ASSERT_THAT(
+        RunPasses(p.get(), /*top_name=*/"top_proc",
+                  /*scheduling_options=*/DefaultSchedulingOptions(), options),
+        IsOkAndHolds(true));
+
+    XLS_ASSERT_OK_AND_ASSIGN(Block * top_block, p->GetBlock("top_proc"));
+    // Drive 4 back-to-back valid items (10, 20, 30, 40) after reset, followed
+    // by 4 idle cycles, and verify exact 1-to-1 output sequence (11, 21, 31,
+    // 41) with no duplication or drops.
+    using PortMap = absl::flat_hash_map<std::string, uint64_t>;
+    std::vector<PortMap> inputs = {
+        {{"rst", 1}, {"in_data", 0}, {"in_valid", 0}},
+        {{"rst", 0}, {"in_data", 10}, {"in_valid", 1}},
+        {{"rst", 0}, {"in_data", 20}, {"in_valid", 1}},
+        {{"rst", 0}, {"in_data", 30}, {"in_valid", 1}},
+        {{"rst", 0}, {"in_data", 40}, {"in_valid", 1}},
+        {{"rst", 0}, {"in_data", 0}, {"in_valid", 0}},
+        {{"rst", 0}, {"in_data", 0}, {"in_valid", 0}},
+        {{"rst", 0}, {"in_data", 0}, {"in_valid", 0}},
+        {{"rst", 0}, {"in_data", 0}, {"in_valid", 0}},
+    };
+    XLS_ASSERT_OK_AND_ASSIGN(
+        std::vector<PortMap> outputs,
+        InterpreterBlockEvaluator().EvaluateSequentialBlock(top_block, inputs));
+    std::vector<uint64_t> seen;
+    for (size_t c = 1; c < outputs.size(); ++c) {
+      if (outputs[c].at("out_valid") == 1) {
+        seen.push_back(outputs[c].at("out_data"));
+      }
+    }
+    EXPECT_THAT(seen, ::testing::ElementsAre(11, 21, 31, 41));
+  }
 }
 
 }  // namespace

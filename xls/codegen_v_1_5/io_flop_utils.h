@@ -25,6 +25,7 @@
 #include "xls/ir/block.h"
 #include "xls/ir/channel.h"
 #include "xls/ir/node.h"
+#include "xls/ir/proc.h"
 
 namespace xls::codegen {
 
@@ -49,8 +50,8 @@ absl::flat_hash_set<std::string> GetRamChannelNames(
 // and `FlopKind::kSkid` degrades to a plain pipeline register
 // (`FlopKind::kFlop`).
 //
-// Single-value channels ignore `flop_kind` and are flopped iff both
-// `--flop_inputs` and `--flop_single_value_channels` are set.
+// Single-value channels have no flow control, so any `flop_kind` other than
+// `kNone` inserts a plain register on `data`.
 absl::Status AddIOFlopsForReceive(Block* block, FlopKind flop_kind,
                                   ChannelKind channel_kind,
                                   std::string_view channel_name, Node* data,
@@ -72,8 +73,8 @@ absl::Status AddIOFlopsForReceive(Block* block, FlopKind flop_kind,
 // and `FlopKind::kSkid` degrades to a plain pipeline register
 // (`FlopKind::kFlop`).
 //
-// Single-value channels ignore `flop_kind` and are flopped iff both
-// `--flop_outputs` and `--flop_single_value_channels` are set.
+// Single-value channels have no flow control, so any `flop_kind` other than
+// `kNone` inserts a plain register on `data`.
 absl::Status AddIOFlopsForSend(Block* block, FlopKind flop_kind,
                                ChannelKind channel_kind,
                                std::string_view channel_name, Node* data,
@@ -91,6 +92,11 @@ absl::Status AddIOFlopsForChannelPorts(
     Block* block, const ChannelPortMetadata& metadata,
     const BlockConversionPassOptions& options,
     std::optional<Node*> consumer_ready = std::nullopt);
+
+// Returns true if `interface` is passed as a channel argument to any of the
+// proc instantiations in `proc`.
+bool IsForwardedToProcInstantiation(const Proc* proc,
+                                    const ChannelInterface* interface);
 
 }  // namespace xls::codegen
 

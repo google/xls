@@ -281,13 +281,36 @@ FlopKind GetDefaultFlopKind(bool enabled,
   return ::xls::verilog::CodegenOptions::IOKindToFlopKind(kind);
 }
 
+// Returns true if `interface` is on the interface of the top-level proc, i.e.,
+// if it is lowered to boundary ports of the top block. Global
+// `--flop_inputs`/`--flop_outputs` defaults apply only to these ports, never to
+// proc-internal channels or to the interfaces of instantiated procs.
+bool IsTopExternalChannelInterface(ChannelInterface* interface,
+                                   ScheduledBlock* block) {
+  return block->package()->IsTop(block) && block->source() != nullptr &&
+         block->source()->IsProc() &&
+         block->source()->AsProcOrDie()->IsOnProcInterface(interface);
+}
+
 absl::StatusOr<FlopKind> GetFlopKind(
     ChannelRef channel, ChannelDirection direction, ScheduledBlock* block,
+    const absl::flat_hash_set<std::string>& ram_channel_names,
     const BlockConversionPassOptions& options) {
+  if (ram_channel_names.contains(ChannelRefName(channel))) {
+    // RAM channels are buffered by RamRewritePass, never by I/O flops.
+    return FlopKind::kNone;
+  }
+
   if (ChannelRefKind(channel) == ChannelKind::kSingleValue) {
     // NOTE: We control the flop insertion for single-value channels globally,
     // with no per-channel configuration. This matches the behavior in codegen
-    // v1.0.
+    // v1.0. For proc-scoped channels, only top-level boundary ports are
+    // flopped.
+    if (std::holds_alternative<ChannelInterface*>(channel) &&
+        !IsTopExternalChannelInterface(std::get<ChannelInterface*>(channel),
+                                       block)) {
+      return FlopKind::kNone;
+    }
     if (!options.codegen_options.flop_single_value_channels()) {
       return FlopKind::kNone;
     }
@@ -329,15 +352,32 @@ absl::StatusOr<FlopKind> GetFlopKind(
     ABSL_UNREACHABLE();
     return absl::InternalError(
         absl::StrFormat("Unknown channel direction %d", direction));
-  } else {
-    return std::get<ChannelInterface*>(channel)->flop_kind().value_or(
-        FlopKind::kNone);
   }
+
+  ChannelInterface* interface = std::get<ChannelInterface*>(channel);
+  if (interface->flop_kind().has_value()) {
+    return *interface->flop_kind();
+  }
+  if (!IsTopExternalChannelInterface(interface, block)) {
+    return FlopKind::kNone;
+  }
+  switch (direction) {
+    case ChannelDirection::kSend:
+      return GetDefaultFlopKind(options.codegen_options.flop_outputs(),
+                                options.codegen_options.flop_outputs_kind());
+    case ChannelDirection::kReceive:
+      return GetDefaultFlopKind(options.codegen_options.flop_inputs(),
+                                options.codegen_options.flop_inputs_kind());
+  }
+  ABSL_UNREACHABLE();
+  return absl::InternalError(
+      absl::StrFormat("Unknown channel direction %d", direction));
 }
 
 absl::StatusOr<Connector> AddPortsForSend(
     ChannelRef channel, ScheduledBlock* block,
-    const BlockConversionPassOptions& options) {
+    const absl::flat_hash_set<std::string>& ram_channel_names,
+    const BlockConversionPassOptions& options, bool is_used = true) {
   std::string_view data_suffix =
       (ChannelRefKind(channel) == ChannelKind::kStreaming)
           ? options.codegen_options.streaming_channel_data_suffix()
@@ -393,9 +433,12 @@ absl::StatusOr<Connector> AddPortsForSend(
                       .ready = ready,
                       .commit = placeholder_commit};
 
-  XLS_ASSIGN_OR_RETURN(
-      FlopKind flop_kind,
-      GetFlopKind(channel, ChannelDirection::kSend, block, options));
+  FlopKind flop_kind = FlopKind::kNone;
+  if (is_used) {
+    XLS_ASSIGN_OR_RETURN(flop_kind,
+                         GetFlopKind(channel, ChannelDirection::kSend, block,
+                                     ram_channel_names, options));
+  }
   XLS_RETURN_IF_ERROR(block->AddChannelPortMetadata(
       ChannelPortMetadata{.channel_name = std::string(ChannelRefName(channel)),
                           .type = ChannelRefType(channel),
@@ -411,7 +454,8 @@ absl::StatusOr<Connector> AddPortsForSend(
 
 absl::StatusOr<Connector> AddPortsForReceive(
     ChannelRef channel, ScheduledBlock* block,
-    const BlockConversionPassOptions& options) {
+    const absl::flat_hash_set<std::string>& ram_channel_names,
+    const BlockConversionPassOptions& options, bool is_used = true) {
   std::string_view data_suffix =
       (ChannelRefKind(channel) == ChannelKind::kStreaming)
           ? options.codegen_options.streaming_channel_data_suffix()
@@ -459,9 +503,12 @@ absl::StatusOr<Connector> AddPortsForReceive(
                       .valid = valid,
                       .ready = ready};
 
-  XLS_ASSIGN_OR_RETURN(
-      FlopKind flop_kind,
-      GetFlopKind(channel, ChannelDirection::kReceive, block, options));
+  FlopKind flop_kind = FlopKind::kNone;
+  if (is_used) {
+    XLS_ASSIGN_OR_RETURN(flop_kind,
+                         GetFlopKind(channel, ChannelDirection::kReceive, block,
+                                     ram_channel_names, options));
+  }
   XLS_RETURN_IF_ERROR(block->AddChannelPortMetadata(
       ChannelPortMetadata{.channel_name = std::string(ChannelRefName(channel)),
                           .type = ChannelRefType(channel),
@@ -534,8 +581,10 @@ absl::StatusOr<ConnectorPair> AddFifoInstantiation(StreamingChannel* channel,
 
 absl::StatusOr<
     std::pair<bool, absl::flat_hash_map<DirectedChannelRef, Connector>>>
-LowerChannelsToConnectors(ScheduledBlock* block,
-                          const BlockConversionPassOptions& options) {
+LowerChannelsToConnectors(
+    ScheduledBlock* block,
+    const absl::flat_hash_set<std::string>& ram_channel_names,
+    const BlockConversionPassOptions& options) {
   std::pair<bool, absl::flat_hash_map<DirectedChannelRef, Connector>> result =
       std::make_pair(false,
                      absl::flat_hash_map<DirectedChannelRef, Connector>());
@@ -547,6 +596,19 @@ LowerChannelsToConnectors(ScheduledBlock* block,
 
   Proc* source = block->source()->AsProcOrDie();
   if (source->is_new_style_proc()) {
+    absl::flat_hash_set<ChannelInterface*> locally_used_interfaces;
+    for (Node* node : block->nodes()) {
+      if (!node->Is<ChannelNode>()) {
+        continue;
+      }
+      XLS_ASSIGN_OR_RETURN(ChannelRef channel_ref,
+                           node->As<ChannelNode>()->GetChannelRef());
+      if (std::holds_alternative<ChannelInterface*>(channel_ref)) {
+        locally_used_interfaces.insert(
+            std::get<ChannelInterface*>(channel_ref));
+      }
+    }
+
     // Iterate through interface and add data/valid/ready ports as needed.
     for (ChannelInterface* interface : source->interface()) {
       if (block->HasChannelPortMetadata(interface->name(),
@@ -560,16 +622,25 @@ LowerChannelsToConnectors(ScheduledBlock* block,
             DirectedChannelRef{interface, interface->direction()}, connector);
         continue;
       }
+      // Unused interfaces receive no I/O flops in either LowerIoToPorts or
+      // ProcInstantiationLoweringPass, so record FlopKind::kNone to keep
+      // ChannelPortMetadata and the generated signature consistent with RTL.
+      const bool is_used = locally_used_interfaces.contains(interface) ||
+                           IsForwardedToProcInstantiation(source, interface);
       if (interface->direction() == ChannelDirection::kSend) {
-        XLS_ASSIGN_OR_RETURN(Connector connection,
-                             AddPortsForSend(interface, block, options));
+        XLS_ASSIGN_OR_RETURN(
+            Connector connection,
+            AddPortsForSend(interface, block, ram_channel_names, options,
+                            is_used));
         changed = true;
         connections.emplace(
             DirectedChannelRef{interface, interface->direction()}, connection);
       } else {
         CHECK_EQ(interface->direction(), ChannelDirection::kReceive);
-        XLS_ASSIGN_OR_RETURN(Connector connection,
-                             AddPortsForReceive(interface, block, options));
+        XLS_ASSIGN_OR_RETURN(
+            Connector connection,
+            AddPortsForReceive(interface, block, ram_channel_names, options,
+                               is_used));
         changed = true;
         connections.emplace(
             DirectedChannelRef{interface, interface->direction()}, connection);
@@ -696,13 +767,15 @@ LowerChannelsToConnectors(ScheduledBlock* block,
     }
     for (auto [channel, direction] : channels) {
       if (direction == ChannelDirection::kReceive) {
-        XLS_ASSIGN_OR_RETURN(Connector connection,
-                             AddPortsForReceive(channel, block, options));
+        XLS_ASSIGN_OR_RETURN(
+            Connector connection,
+            AddPortsForReceive(channel, block, ram_channel_names, options));
         changed = true;
         connections.emplace(DirectedChannelRef{channel, direction}, connection);
       } else {
-        XLS_ASSIGN_OR_RETURN(Connector connection,
-                             AddPortsForSend(channel, block, options));
+        XLS_ASSIGN_OR_RETURN(
+            Connector connection,
+            AddPortsForSend(channel, block, ram_channel_names, options));
         changed = true;
         connections.emplace(DirectedChannelRef{channel, direction}, connection);
       }
@@ -1377,9 +1450,10 @@ absl::Status AddOneShotLogicForNonBlockingReceive(Receive* receive,
       .status();
 }
 
-absl::Status AddIOFlopsForConnector(Connector& connector, ChannelRef channel,
-                                    ScheduledBlock* block,
-                                    const BlockConversionPassOptions& options) {
+absl::Status AddIOFlopsForConnector(
+    Connector& connector, ChannelRef channel, ScheduledBlock* block,
+    const absl::flat_hash_set<std::string>& ram_channel_names,
+    const BlockConversionPassOptions& options) {
   if (connector.kind == ConnectionKind::kExternal) {
     XLS_ASSIGN_OR_RETURN(ChannelPortMetadata metadata,
                          block->GetChannelPortMetadata(ChannelRefName(channel),
@@ -1390,9 +1464,9 @@ absl::Status AddIOFlopsForConnector(Connector& connector, ChannelRef channel,
 
   // Internal connectors (e.g., FIFO endpoints) have no ports or port metadata,
   // so flop their signals directly.
-  XLS_ASSIGN_OR_RETURN(
-      FlopKind flop_kind,
-      GetFlopKind(channel, connector.direction, block, options));
+  XLS_ASSIGN_OR_RETURN(FlopKind flop_kind,
+                       GetFlopKind(channel, connector.direction, block,
+                                   ram_channel_names, options));
   switch (connector.direction) {
     case ChannelDirection::kReceive:
       return AddIOFlopsForReceive(block, flop_kind, ChannelRefKind(channel),
@@ -1587,11 +1661,9 @@ absl::StatusOr<bool> AddOneShotLogicIfNeeded(
 absl::StatusOr<bool> LowerIoToPorts(
     ScheduledBlock* block,
     absl::flat_hash_map<DirectedChannelRef, Connector>& connections,
+    const absl::flat_hash_set<std::string>& ram_channel_names,
     const BlockConversionPassOptions& options,
     BlockConversionContext& context) {
-  absl::flat_hash_set<std::string> ram_channel_names =
-      GetRamChannelNames(options);
-
   absl::btree_map<DirectedChannelRef, std::vector<Node*>, DirectedNameLessThan>
       io_ops;
   for (Node* node : block->nodes()) {
@@ -1629,12 +1701,32 @@ absl::StatusOr<bool> LowerIoToPorts(
           io_ops_for_channel, connector, block, options));
     }
 
-    // Add any configured I/O flops.
-    // However, if this is a RAM channel, then we don't want to add any I/O
-    // flops, as RamRewritePass manages the appropriate buffering.
-    if (!ram_channel_names.contains(ChannelRefName(directed_channel.first))) {
-      XLS_RETURN_IF_ERROR(AddIOFlopsForConnector(
-          connector, directed_channel.first, block, options));
+    // Add any configured I/O flops. RAM channels resolve to `FlopKind::kNone`
+    // in `GetFlopKind` (RamRewritePass manages their buffering), so
+    // `AddIOFlopsForConnector` is a no-op for them. Ports that are also
+    // forwarded to a proc instantiation are flopped by
+    // ProcInstantiationLoweringPass once the instantiation is connected, so
+    // that the local logic and the instantiation share the same flop. Only a
+    // single-value receive interface may be shared that way.
+    const bool forwarded =
+        std::holds_alternative<ChannelInterface*>(directed_channel.first) &&
+        IsForwardedToProcInstantiation(
+            block->source()->AsProcOrDie(),
+            std::get<ChannelInterface*>(directed_channel.first));
+    if (forwarded) {
+      XLS_RET_CHECK(ChannelRefKind(directed_channel.first) ==
+                        ChannelKind::kSingleValue &&
+                    directed_channel.second == ChannelDirection::kReceive)
+          << "Channel interface `" << ChannelRefName(directed_channel.first)
+          << "` of proc `" << block->source()->name()
+          << "` is used by local I/O operations and passed to a proc "
+             "instantiation; only single-value receive interfaces may be "
+             "shared.";
+    }
+    if (!forwarded) {
+      XLS_RETURN_IF_ERROR(AddIOFlopsForConnector(connector,
+                                                 directed_channel.first, block,
+                                                 ram_channel_names, options));
     }
 
     changed = true;
@@ -1648,6 +1740,8 @@ absl::StatusOr<bool> LowerIoToPorts(
 absl::StatusOr<bool> ChannelToPortIoLoweringPass::RunInternal(
     Package* package, const BlockConversionPassOptions& options,
     PassResults* results, BlockConversionContext& context) const {
+  const absl::flat_hash_set<std::string> ram_channel_names =
+      GetRamChannelNames(options);
   bool changed = false;
   for (const std::unique_ptr<Block>& block : package->blocks()) {
     if (!block->IsScheduled()) {
@@ -1660,13 +1754,14 @@ absl::StatusOr<bool> ChannelToPortIoLoweringPass::RunInternal(
       continue;
     }
 
-    XLS_ASSIGN_OR_RETURN((auto [changed_connections, connections]),
-                         LowerChannelsToConnectors(scheduled_block, options));
+    XLS_ASSIGN_OR_RETURN(
+        (auto [changed_connections, connections]),
+        LowerChannelsToConnectors(scheduled_block, ram_channel_names, options));
     changed |= changed_connections;
 
-    XLS_ASSIGN_OR_RETURN(
-        bool changed_io,
-        LowerIoToPorts(scheduled_block, connections, options, context));
+    XLS_ASSIGN_OR_RETURN(bool changed_io,
+                         LowerIoToPorts(scheduled_block, connections,
+                                        ram_channel_names, options, context));
     changed |= changed_io;
   }
 
