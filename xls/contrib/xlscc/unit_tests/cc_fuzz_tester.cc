@@ -107,7 +107,7 @@ class GeneratedTester : public XlsccTestBase {
       XLS_ASSIGN_OR_RETURN(xls::Function * main, package_->GetTopAsFunction());
       XLS_ASSIGN_OR_RETURN(xls::InterpreterResult<xls::Value> result,
                            xls::InterpretFunctionKwargs(main, args));
-      XLS_RETURN_IF_ERROR(xls::InterpreterEventsToStatus(result.events));
+      XLS_RETURN_IF_ERROR(result.events.ToStatus());
       return result.value;
     }
   }
@@ -149,7 +149,7 @@ class GeneratedTester : public XlsccTestBase {
       XLS_ASSIGN_OR_RETURN(xls::Function * entry, package_->GetTopAsFunction());
       XLS_ASSIGN_OR_RETURN(xls::InterpreterResult<xls::Value> result,
                            xls::InterpretFunctionKwargs(entry, args));
-      XLS_RETURN_IF_ERROR(xls::InterpreterEventsToStatus(result.events));
+      XLS_RETURN_IF_ERROR(result.events.ToStatus());
       unopt_events = result.events;
       if (expected != result.value) {
         return result.value;
