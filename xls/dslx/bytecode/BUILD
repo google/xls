@@ -337,6 +337,7 @@ cc_test(
         "//xls/ir:bits",
         "//xls/ir:format_preference",
         "//xls/ir:format_strings",
+        "@abseil-cpp//absl/container:flat_hash_map",
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:status_matchers",

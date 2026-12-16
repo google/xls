@@ -651,6 +651,28 @@ fn f() -> u32 {
   ;
 }
 
+TEST_F(TypecheckV2Test, UseOfConstantAndFunctionInLambda) {
+  constexpr std::string_view kImported = R"(
+pub const MY_CONSTANT: u32 = u32:42;
+pub fn add_one(x: u32) -> u32 { x + u32:1 }
+)";
+  constexpr std::string_view kProgram = R"(#![feature(use_syntax)]
+use imported::{MY_CONSTANT, add_one};
+
+fn f(a: u32[2]) -> u32[2] {
+  map(a, |x| add_one(x) + MY_CONSTANT)
+}
+)";
+  absl::flat_hash_map<std::filesystem::path, std::string> files = {
+      {std::filesystem::path("/imported.x"), std::string(kImported)},
+      {std::filesystem::path("/fake_main_path.x"), std::string(kProgram)},
+  };
+  auto vfs = std::make_unique<FakeFilesystem>(
+      files, /*cwd=*/std::filesystem::path("/"));
+  ImportData import_data = CreateImportDataForTest(std::move(vfs));
+  XLS_EXPECT_OK(Typecheck(kProgram, "fake_main_path", &import_data).status());
+}
+
 TEST_F(TypecheckV2Test, UseOfStdlibModule) {
   constexpr std::string_view kProgram = R"(#![feature(use_syntax)]
 use std;

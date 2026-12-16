@@ -14,6 +14,7 @@
 #include "xls/dslx/bytecode/bytecode_interpreter.h"
 
 #include <cstdint>
+#include <filesystem>
 #include <ios>
 #include <memory>
 #include <optional>
@@ -24,6 +25,7 @@
 
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
+#include "absl/container/flat_hash_map.h"
 #include "absl/log/log.h"
 #include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
@@ -3235,6 +3237,36 @@ fn main() -> bool {
 )";
   XLS_ASSERT_OK_AND_ASSIGN(InterpValue value, Interpret(kProgram, "main"));
   EXPECT_EQ(value, InterpValue::MakeBool(true));
+}
+
+TEST_F(BytecodeInterpreterTest, UseOfConstantAndFunctionInLambda) {
+  constexpr std::string_view kImported = R"(
+pub const MY_CONSTANT: u32 = u32:42;
+pub fn add_one(x: u32) -> u32 { x + u32:1 }
+)";
+  constexpr std::string_view kProgram = R"(#![feature(use_syntax)]
+use imported::{MY_CONSTANT, add_one};
+
+fn f(a: u32[2]) -> u32[2] {
+  map(a, |x| add_one(x) + MY_CONSTANT)
+}
+)";
+  absl::flat_hash_map<std::filesystem::path, std::string> files = {
+      {std::filesystem::path("/imported.x"), std::string(kImported)},
+      {std::filesystem::path("/test.x"), std::string(kProgram)},
+  };
+  auto vfs = std::make_unique<FakeFilesystem>(
+      files, /*cwd=*/std::filesystem::path("/"));
+  ImportData import_data = CreateImportDataForTest(std::move(vfs));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      InterpValue arg, InterpValue::MakeArray(
+                           {InterpValue::MakeU32(1), InterpValue::MakeU32(2)}));
+  XLS_ASSERT_OK_AND_ASSIGN(InterpValue expected,
+                           InterpValue::MakeArray({InterpValue::MakeU32(44),
+                                                   InterpValue::MakeU32(45)}));
+  EXPECT_THAT(Interpret(kProgram, "f", {arg}, BytecodeInterpreterOptions(),
+                        &import_data),
+              IsOkAndHolds(expected));
 }
 
 }  // namespace
