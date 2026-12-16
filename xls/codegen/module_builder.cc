@@ -428,9 +428,9 @@ absl::StatusOr<LogicRef*> ModuleBuilder::AddInputPort(
 absl::StatusOr<LogicRef*> ModuleBuilder::AddInputPort(
     std::string_view name, int64_t bit_count,
     std::optional<std::string_view> sv_type, std::optional<SourceInfo> loc) {
-  // Check preconditions before reserving `name` so failures do not leak it.
+  // Check preconditions before claiming `name` so failures do not leak it.
   XLS_RET_CHECK(bit_count > 0);
-  XLS_RETURN_IF_ERROR(ReserveExactName(name, ExactNameKind::kInputPort));
+  XLS_RETURN_IF_ERROR(ClaimExactName(name, ExactNameKind::kInputPort));
   auto* raw_bits_type = file_->BitVectorType(bit_count, SourceInfo());
   if (sv_type && options_.emit_sv_types()) {
     XLS_ASSIGN_OR_RETURN(
@@ -460,13 +460,13 @@ absl::StatusOr<LogicRef*> ModuleBuilder::AddInputPort(
 absl::Status ModuleBuilder::AddOutputPort(
     std::string_view name, Type* type, Expression* value,
     std::optional<std::string_view> sv_type) {
-  // Check preconditions before reserving `name` so failures do not leak it.
+  // Check preconditions before claiming `name` so failures do not leak it.
   if (sv_type && options_.emit_sv_types() && type->IsArray()) {
     return absl::UnimplementedError(
         "Codegen packs arrays at port boundaries, see "
         "https://github.com/google/xls/issues/1637.");
   }
-  XLS_RETURN_IF_ERROR(ReserveExactName(name, ExactNameKind::kOutputPort));
+  XLS_RETURN_IF_ERROR(ClaimExactName(name, ExactNameKind::kOutputPort));
 
   LogicRef* output_port;
   DataType* bits_type =
@@ -498,7 +498,7 @@ absl::Status ModuleBuilder::AddOutputPort(
 absl::Status ModuleBuilder::AddOutputPort(
     std::string_view name, int64_t bit_count, Expression* value,
     std::optional<std::string_view> sv_type) {
-  XLS_RETURN_IF_ERROR(ReserveExactName(name, ExactNameKind::kOutputPort));
+  XLS_RETURN_IF_ERROR(ClaimExactName(name, ExactNameKind::kOutputPort));
 
   LogicRef* output_port;
   DataType* bits_type = file_->BitVectorType(bit_count, SourceInfo());
@@ -777,6 +777,32 @@ std::string ModuleBuilder::SanitizeAndUniquifyName(std::string_view name,
 
 absl::Status ModuleBuilder::ReserveExactName(std::string_view name,
                                              ExactNameKind kind) {
+  XLS_RETURN_IF_ERROR(ReserveExactNameInUniquer(name, kind));
+  // `ReserveExactNameInUniquer` succeeded, so `name` was available in
+  // `name_uniquer_` and thus cannot already be awaiting a claim.
+  bool inserted =
+      unclaimed_exact_names_.emplace(std::string(name), kind).second;
+  XLS_RET_CHECK(inserted) << absl::StreamFormat(
+      "Name `%s` is already reserved on module `%s`", name, module_name_);
+  return absl::OkStatus();
+}
+
+absl::Status ModuleBuilder::ClaimExactName(std::string_view name,
+                                           ExactNameKind kind) {
+  // Consume a matching reservation, leaving `name` reserved in `name_uniquer_`.
+  // A reservation of a different kind stays in place so that the identifier it
+  // was made for can still claim it; the claim below then fails as a collision
+  // blaming `kind`.
+  auto it = unclaimed_exact_names_.find(name);
+  if (it != unclaimed_exact_names_.end() && it->second == kind) {
+    unclaimed_exact_names_.erase(it);
+    return absl::OkStatus();
+  }
+  return ReserveExactNameInUniquer(name, kind);
+}
+
+absl::Status ModuleBuilder::ReserveExactNameInUniquer(std::string_view name,
+                                                      ExactNameKind kind) {
   std::string_view kind_str;
   switch (kind) {
     case ExactNameKind::kInputPort:
@@ -1183,7 +1209,7 @@ absl::StatusOr<NodeRepresentation> ModuleBuilder::EmitAssert(
   // `Assert::label()` returns by value, so hold an owning copy.
   std::optional<std::string> label = asrt->label();
   if (label.has_value()) {
-    XLS_RETURN_IF_ERROR(ReserveExactName(*label, ExactNameKind::kAssertLabel));
+    XLS_RETURN_IF_ERROR(ClaimExactName(*label, ExactNameKind::kAssertLabel));
   }
 
   // Since XLS provides no guarantees RE: X-propagation, disable the assert if

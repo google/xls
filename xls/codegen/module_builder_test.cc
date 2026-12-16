@@ -23,6 +23,7 @@
 #include "gtest/gtest.h"
 #include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
+#include "absl/strings/str_cat.h"
 #include "absl/types/span.h"
 #include "xls/codegen/codegen_options.h"
 #include "xls/codegen/module_signature.pb.h"
@@ -1450,6 +1451,104 @@ TEST_P(ModuleBuilderTest, DialectKeywordsForPortsAndOverriddenAsserts) {
     }
     XLS_ASSERT_OK(mb.EmitAssert(asrt_ok.node()->As<Assert>(), one));
   }
+}
+
+TEST_P(ModuleBuilderTest, ReserveAndClaimExactName) {
+  VerilogFile file = NewVerilogFile();
+  Package p(TestBaseName());
+  Type* u1 = p.GetBitsType(1);
+  Type* u32 = p.GetBitsType(32);
+  FunctionBuilder fb(TestBaseName(), &p);
+  BValue cond = fb.Param("cond", u1);
+  BValue asrt_out = fb.Assert(fb.AfterAll({}), cond, "fail", "out");
+  BValue asrt_lbl = fb.Assert(fb.AfterAll({}), cond, "fail", "lbl");
+  XLS_ASSERT_OK(fb.Build());
+
+  auto collision_for = [](std::string_view kind, std::string_view name) {
+    return StatusIs(absl::StatusCode::kInvalidArgument,
+                    AllOf(HasSubstr(absl::StrCat("Unable to name ", kind, " `",
+                                                 name, "` on module")),
+                          HasSubstr("collides with another identifier")));
+  };
+
+  ModuleBuilder mb(TestBaseName(), &file, codegen_options());
+  XLS_ASSERT_OK(
+      mb.ReserveExactName("in", ModuleBuilder::ExactNameKind::kInputPort));
+  XLS_ASSERT_OK(
+      mb.ReserveExactName("out", ModuleBuilder::ExactNameKind::kOutputPort));
+
+  // Flexible variables are uniquified around a pre-reserved port, while the
+  // matching port claims the exact name once.
+  XLS_ASSERT_OK_AND_ASSIGN(LogicRef * in_var, mb.DeclareVariable("in", u32));
+  EXPECT_EQ(in_var->GetName(), "in__1");
+  XLS_ASSERT_OK_AND_ASSIGN(LogicRef * in, mb.AddInputPort("in", u32));
+  EXPECT_EQ(in->GetName(), "in");
+  EXPECT_THAT(mb.AddInputPort("in", u32), collision_for("input port", "in"));
+
+  // Wrong-kind claims cannot steal a pre-reserved output port slot.
+  Expression* one = file.Literal1(1, SourceInfo());
+  if (UseSystemVerilog()) {
+    EXPECT_THAT(mb.EmitAssert(asrt_out.node()->As<Assert>(), one),
+                AllOf(collision_for("assert label", "out"),
+                      StatusIs(absl::StatusCode::kInvalidArgument,
+                               Not(HasSubstr("output port")))));
+  }
+  EXPECT_THAT(mb.AddInputPort("out", u32), collision_for("input port", "out"));
+
+  // Matching output port consumes the reservation once; both overloads then
+  // reject duplicates.
+  XLS_ASSERT_OK(mb.AddOutputPort("out", u32, in));
+  EXPECT_THAT(mb.AddOutputPort("out", u32, in),
+              collision_for("output port", "out"));
+  EXPECT_THAT(mb.AddOutputPort("out", 32, in),
+              collision_for("output port", "out"));
+
+  if (UseSystemVerilog()) {
+    XLS_ASSERT_OK(
+        mb.ReserveExactName("lbl", ModuleBuilder::ExactNameKind::kAssertLabel));
+    XLS_ASSERT_OK(mb.EmitAssert(asrt_lbl.node()->As<Assert>(), one));
+    EXPECT_THAT(mb.EmitAssert(asrt_lbl.node()->As<Assert>(), one),
+                collision_for("assert label", "lbl"));
+  }
+}
+
+TEST_P(ModuleBuilderTest, FailedReserveExactNameDoesNotMutateState) {
+  VerilogFile file = NewVerilogFile();
+  Package p(TestBaseName());
+  Type* u32 = p.GetBitsType(32);
+  ModuleBuilder mb(TestBaseName(), &file, codegen_options());
+
+  auto collision = StatusIs(absl::StatusCode::kInvalidArgument,
+                            HasSubstr("collides with another identifier"));
+
+  // Duplicate and wrong-kind pre-reservations fail without replacing or
+  // consuming the original `kInputPort` slot.
+  XLS_ASSERT_OK(
+      mb.ReserveExactName("x", ModuleBuilder::ExactNameKind::kInputPort));
+  EXPECT_THAT(
+      mb.ReserveExactName("x", ModuleBuilder::ExactNameKind::kInputPort),
+      collision);
+  EXPECT_THAT(
+      mb.ReserveExactName("x", ModuleBuilder::ExactNameKind::kOutputPort),
+      collision);
+  EXPECT_THAT(
+      mb.AddOutputPort("x", 32, file.Literal(UBits(0, 32), SourceInfo())),
+      collision);
+  XLS_ASSERT_OK_AND_ASSIGN(LogicRef * x, mb.AddInputPort("x", u32));
+  EXPECT_EQ(x->GetName(), "x");
+  EXPECT_THAT(mb.AddInputPort("x", u32), collision);
+
+  // A name already taken by a wire cannot be reserved, and the failure does not
+  // let a later port claim it either.
+  XLS_ASSERT_OK_AND_ASSIGN(LogicRef * w, mb.DeclareVariable("w", u32));
+  EXPECT_EQ(w->GetName(), "w");
+  EXPECT_THAT(
+      mb.ReserveExactName("w", ModuleBuilder::ExactNameKind::kOutputPort),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("collides with another identifier")));
+  EXPECT_THAT(mb.AddOutputPort("w", u32, x),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("collides with another identifier")));
 }
 
 INSTANTIATE_TEST_SUITE_P(ModuleBuilderTestInstantiation, ModuleBuilderTest,

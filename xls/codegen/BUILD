@@ -1135,6 +1135,7 @@ cc_test(
         "//xls/simulation:verilog_test_base",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:status_matchers",
+        "@abseil-cpp//absl/strings",
         "@abseil-cpp//absl/types:span",
         "@googletest//:gtest",
     ],

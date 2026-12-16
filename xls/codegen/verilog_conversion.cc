@@ -396,6 +396,7 @@ class BlockGenerator {
     if (block_residual_data_ != nullptr) {
       block_residual_data_->set_block_name(std::string(block_->name()));
     }
+    XLS_RETURN_IF_ERROR(ReserveFixedNames());
     XLS_RETURN_IF_ERROR(EmitInputPorts());
     // TODO(meheff): 2021/11/04 Emit instantiations in pipeline stages if
     // possible.
@@ -490,6 +491,64 @@ class BlockGenerator {
 
     XLS_RETURN_IF_ERROR(EmitOutputPorts());
 
+    return absl::OkStatus();
+  }
+
+  // Reserves the names of all identifiers which must appear verbatim in the
+  // emitted module (ports and assert labels) before any wires, registers, or
+  // other generated identifiers are declared. Otherwise, whether such a fixed
+  // name collides with a generated identifier would depend on emission order
+  // (which may be randomized) rather than only on the names themselves.
+  //
+  // This iterates in a deterministic order and intentionally does not consume
+  // `rng_`, so that the randomized emission order for a given seed is
+  // unaffected.
+  absl::Status ReserveFixedNames() {
+    for (const Block::Port& port : block_->GetPorts()) {
+      // `ClockPort`s are skipped here because the clock port is added by the
+      // ModuleBuilder constructor.
+      if (!std::holds_alternative<InputPort*>(port)) {
+        continue;
+      }
+      InputPort* input_port = std::get<InputPort*>(port);
+      // The reset port is also added by the ModuleBuilder constructor, and
+      // unrepresentable ports are not emitted (see `EmitInputPorts`).
+      if ((reset_proto_.has_value() &&
+           input_port->GetName() == reset_proto_->name()) ||
+          !IsRepresentable(input_port->GetType())) {
+        continue;
+      }
+      XLS_RETURN_IF_ERROR(mb_.ReserveExactName(
+          input_port->GetName(), ModuleBuilder::ExactNameKind::kInputPort));
+    }
+    for (const Block::Port& port : block_->GetPorts()) {
+      if (!std::holds_alternative<OutputPort*>(port)) {
+        continue;
+      }
+      OutputPort* output_port = std::get<OutputPort*>(port);
+      // Unrepresentable ports are not emitted (see `EmitOutputPorts`).
+      if (!IsRepresentable(output_port->operand(0)->GetType())) {
+        continue;
+      }
+      XLS_RETURN_IF_ERROR(mb_.ReserveExactName(
+          output_port->GetName(), ModuleBuilder::ExactNameKind::kOutputPort));
+    }
+    // Assert labels are only emitted verbatim by `ModuleBuilder::EmitAssert`,
+    // which is used if SystemVerilog is enabled and asserts are not overridden.
+    if (options_.use_system_verilog() &&
+        !options_.GetOpOverride(Op::kAssert).has_value()) {
+      for (Node* node : block_->nodes()) {
+        if (!node->Is<xls::Assert>()) {
+          continue;
+        }
+        // `Assert::label()` returns by value, so hold an owning copy.
+        std::optional<std::string> label = node->As<xls::Assert>()->label();
+        if (label.has_value()) {
+          XLS_RETURN_IF_ERROR(mb_.ReserveExactName(
+              *label, ModuleBuilder::ExactNameKind::kAssertLabel));
+        }
+      }
+    }
     return absl::OkStatus();
   }
 
