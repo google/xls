@@ -33,6 +33,7 @@
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "absl/types/optional_ref.h"
+#include "xls/common/attribute_data.h"
 #include "xls/common/status/ret_check.h"
 #include "xls/common/status/status_macros.h"
 #include "xls/dslx/conversion_record.h"
@@ -191,6 +192,11 @@ class ConversionRecordVisitor : public AstNodeRecursiveVisitor {
     if (!include_tests_ && IsTestFn(f)) {
       VLOG(5) << "include_tests_ is false; skipping test function "
               << f->identifier();
+      return absl::OkStatus();
+    }
+
+    if (GetAttribute(f, AttributeKind::kTabulateRowMdFn).has_value()) {
+      VLOG(5) << "Skipping #[tabulate] row_md_fn function " << f->identifier();
       return absl::OkStatus();
     }
 

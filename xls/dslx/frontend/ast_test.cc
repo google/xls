@@ -544,6 +544,23 @@ TEST_F(AstTest, AttributeToStringTabulateDomains) {
   EXPECT_EQ(attr->ToString(), "#[tabulate(domains = `u32:0..4`)]");
 }
 
+TEST_F(AstTest, AttributeToStringTabulateRowMdFnAndHeaders) {
+  AttributeData::StringKeyValueArgument row_md_arg{.first = "row_md_fn",
+                                                   .second = "row_md_for_add",
+                                                   .is_backticked = false,
+                                                   .is_identifier = true};
+  AttributeData::StringKeyValueArgument headers_arg{.first = "headers",
+                                                    .second = "A | B | Sum",
+                                                    .is_backticked = false,
+                                                    .is_identifier = false};
+  Attribute* attr = m.Make<Attribute>(
+      fake_span, fake_span,
+      AttributeData(AttributeKind::kTabulate, {row_md_arg, headers_arg}));
+  EXPECT_EQ(attr->ToString(),
+            "#[tabulate(row_md_fn = row_md_for_add, headers = \"A | B | "
+            "Sum\")]");
+}
+
 TEST_F(AstTest, IsIrrefutablePatternWithRestOfTuple) {
   NameDef* x =
       m.Make<NameDef>(fake_span, std::string("x"), /*definer=*/nullptr);

@@ -76,6 +76,7 @@ enum {
   xls_dslx_attribute_kind_quickcheck,
   xls_dslx_attribute_kind_trivial_next,
   xls_dslx_attribute_kind_tabulate,
+  xls_dslx_attribute_kind_tabulate_row_md_fn,
 };
 
 typedef int32_t xls_dslx_attribute_argument_kind;

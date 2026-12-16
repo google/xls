@@ -6718,24 +6718,27 @@ TEST_F(ParserTest, TabulateAttributeInvalidIntegerValueFailure) {
   EXPECT_THAT(
       Parse(R"(#[tabulate(domains = 1)] fn f(x: u4) -> u4 { x })"),
       StatusIs(absl::StatusCode::kInvalidArgument,
-               HasSubstr("The 'tabulate' attribute only accepts an optional "
-                         "'domains' argument that is a backtick-quoted DSLX "
-                         "string.")));
+               HasSubstr("The 'tabulate' attribute only accepts optional "
+                         "'domains' (backtick-quoted DSLX string), "
+                         "'row_md_fn' (identifier), and 'headers' (quoted "
+                         "string) arguments.")));
 }
 
 TEST_F(ParserTest, TabulateAttributeUnexpectedArgFailure) {
   EXPECT_THAT(
       Parse(R"(#[tabulate(unknown_key = "foo")] fn f(x: u4) -> u4 { x })"),
       StatusIs(absl::StatusCode::kInvalidArgument,
-               HasSubstr("The 'tabulate' attribute only accepts an optional "
-                         "'domains' argument that is a backtick-quoted DSLX "
-                         "string.")));
+               HasSubstr("The 'tabulate' attribute only accepts optional "
+                         "'domains' (backtick-quoted DSLX string), "
+                         "'row_md_fn' (identifier), and 'headers' (quoted "
+                         "string) arguments.")));
   EXPECT_THAT(
       Parse(R"(#[tabulate(foo = `u4:0..2`)] fn f(x: u4) -> u4 { x })"),
       StatusIs(absl::StatusCode::kInvalidArgument,
-               HasSubstr("The 'tabulate' attribute only accepts an optional "
-                         "'domains' argument that is a backtick-quoted DSLX "
-                         "string.")));
+               HasSubstr("The 'tabulate' attribute only accepts optional "
+                         "'domains' (backtick-quoted DSLX string), "
+                         "'row_md_fn' (identifier), and 'headers' (quoted "
+                         "string) arguments.")));
 }
 
 TEST_F(ParserTest, TabulateAttributeOnProcFailure) {
@@ -6760,9 +6763,10 @@ fn f(x: u4) -> u4 {
   EXPECT_THAT(
       Parse(kProgram),
       StatusIs(absl::StatusCode::kInvalidArgument,
-               HasSubstr("The 'tabulate' attribute only accepts an optional "
-                         "'domains' argument that is a backtick-quoted DSLX "
-                         "string.")));
+               HasSubstr("The 'tabulate' attribute only accepts optional "
+                         "'domains' (backtick-quoted DSLX string), "
+                         "'row_md_fn' (identifier), and 'headers' (quoted "
+                         "string) arguments.")));
 }
 
 TEST_F(ParserTest, TabulateAttributeDuplicateDomainsFailure) {
@@ -6797,6 +6801,39 @@ struct S {
   EXPECT_THAT(Parse(kProgram),
               StatusIs(absl::StatusCode::kInvalidArgument,
                        HasSubstr("#[tabulate] is only valid on a function.")));
+}
+
+TEST_F(ParserTest, TabulateAttributeDuplicateRowMdFnFailure) {
+  EXPECT_THAT(
+      Parse(R"(#[tabulate(row_md_fn=a, row_md_fn=b)] fn f(x: u4) -> u4 { x })"),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Duplicate 'row_md_fn' argument in 'tabulate' "
+                         "attribute.")));
+}
+
+TEST_F(ParserTest, TabulateAttributeDuplicateHeadersFailure) {
+  EXPECT_THAT(
+      Parse(
+          R"(#[tabulate(headers="a|b", headers="c|d")] fn f(x: u4) -> u4 { x })"),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Duplicate 'headers' argument in 'tabulate' "
+                         "attribute.")));
+}
+
+TEST_F(ParserTest, TabulateAttributeInvalidRowMdFnQuotedFailure) {
+  EXPECT_THAT(
+      Parse(R"(#[tabulate(row_md_fn="fmt_f")] fn f(x: u4) -> u4 { x })"),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("'row_md_fn' (identifier)")));
+}
+
+TEST_F(ParserTest, TabulateAttributeInvalidHeadersNotQuotedFailure) {
+  EXPECT_THAT(Parse(R"(#[tabulate(headers=foo)] fn f(x: u4) -> u4 { x })"),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("'headers' (quoted string)")));
+  EXPECT_THAT(Parse(R"(#[tabulate(headers=`a|b`)] fn f(x: u4) -> u4 { x })"),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("'headers' (quoted string)")));
 }
 
 TEST_F(ParserTest, EmitFmtAndEmitCellsMacros) {

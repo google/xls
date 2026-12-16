@@ -315,6 +315,32 @@ cc_test(
 )
 
 cc_library(
+    name = "tabulate_utils",
+    srcs = ["tabulate_utils.cc"],
+    hdrs = ["tabulate_utils.h"],
+    deps = [
+        ":ast",
+        "//xls/common:attribute_data",
+        "@abseil-cpp//absl/strings",
+    ],
+)
+
+cc_test(
+    name = "tabulate_utils_test",
+    srcs = ["tabulate_utils_test.cc"],
+    deps = [
+        ":ast",
+        ":module",
+        ":pos",
+        ":tabulate_utils",
+        "//xls/common:xls_gunit_main",
+        "//xls/common/status:matchers",
+        "//xls/dslx:parse_and_typecheck",
+        "@googletest//:gtest",
+    ],
+)
+
+cc_library(
     name = "token_utils",
     srcs = [
         "scanner_keywords.inc",
@@ -859,6 +885,7 @@ cc_library(
         ":lambda_rewriter",
         ":module",
         ":pos",
+        ":tabulate_utils",
         ":token_utils",
         "//xls/codegen/vast:verilog_keywords",
         "//xls/common:attribute_data",

@@ -593,6 +593,7 @@ cc_library(
         ":function_converter",
         ":ir_conversion_utils",
         ":proc_config_ir_converter",
+        "//xls/common:attribute_data",
         "//xls/common/status:ret_check",
         "//xls/common/status:status_macros",
         "//xls/dslx:command_line_utils",
@@ -642,6 +643,7 @@ cc_library(
     srcs = ["extract_conversion_order.cc"],
     hdrs = ["extract_conversion_order.h"],
     deps = [
+        "//xls/common:attribute_data",
         "//xls/common:visitor",
         "//xls/common/status:ret_check",
         "//xls/common/status:status_macros",

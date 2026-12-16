@@ -706,6 +706,9 @@ std::string Attribute::ToString() const {
                 if (arg.is_backticked) {
                   return absl::Substitute("$0 = `$1`", arg.first, arg.second);
                 }
+                if (arg.is_identifier) {
+                  return absl::Substitute("$0 = $1", arg.first, arg.second);
+                }
                 return absl::Substitute("$0 = \"$1\"", arg.first, arg.second);
               },
               [](const AttributeData::IntKeyValueArgument& arg) {

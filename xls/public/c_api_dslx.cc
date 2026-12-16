@@ -829,6 +829,8 @@ xls_dslx_attribute_kind xls_dslx_attribute_get_kind(
       return xls_dslx_attribute_kind_trivial_next;
     case xls::AttributeKind::kTabulate:
       return xls_dslx_attribute_kind_tabulate;
+    case xls::AttributeKind::kTabulateRowMdFn:
+      return xls_dslx_attribute_kind_tabulate_row_md_fn;
     default:
       CHECK(false) << "Unhandled attribute kind";
   }

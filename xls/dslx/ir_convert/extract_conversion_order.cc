@@ -36,6 +36,7 @@
 #include "absl/types/optional_ref.h"
 #include "absl/types/span.h"
 #include "absl/types/variant.h"
+#include "xls/common/attribute_data.h"
 #include "xls/common/status/ret_check.h"
 #include "xls/common/status/status_macros.h"
 #include "xls/common/visitor.h"
@@ -727,6 +728,10 @@ absl::StatusOr<std::vector<ConversionRecord>> GetOrder(Module* module,
 
     // Skip converting functions used in tests unless requested
     if (f->is_test_utility() && !include_tests) {
+      return absl::OkStatus();
+    }
+
+    if (GetAttribute(f, AttributeKind::kTabulateRowMdFn).has_value()) {
       return absl::OkStatus();
     }
 

@@ -46,6 +46,7 @@
 #include "absl/types/span.h"
 #include "cppitertools/filter.hpp"
 #include "cppitertools/imap.hpp"
+#include "xls/common/attribute_data.h"
 #include "xls/common/status/ret_check.h"
 #include "xls/common/status/status_macros.h"
 #include "xls/dslx/command_line_utils.h"
@@ -223,6 +224,11 @@ absl::Status ConvertOneFunctionInternal(PackageData& package_data,
   }
 
   Function* f = record.f();
+  if (GetAttribute(f, AttributeKind::kTabulateRowMdFn).has_value()) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Cannot convert #[tabulate] row_md_fn function '%s' to IR",
+        f->identifier()));
+  }
   if (f->is_test_utility() && !options.convert_tests) {
     return absl::InvalidArgumentError(absl::StrFormat(
         "Tried to convert a %s used in tests, but test conversion is disabled",
@@ -531,6 +537,12 @@ absl::Status ConvertOneFunctionIntoPackage(Module* module,
 
   std::optional<Function*> fn_or = module->GetFunction(entry_function_name);
   if (fn_or.has_value()) {
+    if (GetAttribute(*fn_or, AttributeKind::kTabulateRowMdFn).has_value()) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "Cannot convert #[tabulate] row_md_fn function \"%s\" from module %s "
+          "to IR.",
+          entry_function_name, module->name()));
+    }
     if (fn_or.value()->is_test_utility() && !options.convert_tests) {
       return absl::InvalidArgumentError(absl::StrFormat(
           "IR conversion of tests is disabled, but conversion of a test "

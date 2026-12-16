@@ -38,6 +38,9 @@ enum class AttributeKind : uint8_t {
   kFuzzDomain,
   kTrivialNext,
   kTabulate,
+  // Internal synthetic attribute attached by SemanticsAnalysis to functions
+  // referenced by a `#[tabulate(row_md_fn=...)]` attribute.
+  kTabulateRowMdFn,
 };
 
 // Converts an AttributeKind to a string, e.g., "fuzz_test"
@@ -45,13 +48,15 @@ std::string AttributeKindToString(AttributeKind kind);
 
 class AttributeData {
  public:
-  // Represents a key (first)-value (second) pair to an attribute where both
-  // key and value are strings. The value string is either back-ticked
-  // or quoted, indicated by the is_backticked field.
+  // Represents a key (first)-value (second) pair to an attribute where the
+  // value is a quoted string (default), a backtick-quoted string
+  // (`is_backticked == true`), or an unquoted identifier
+  // (`is_identifier == true`).
   struct StringKeyValueArgument {
     std::string first;
     std::string second;
-    bool is_backticked;
+    bool is_backticked = false;
+    bool is_identifier = false;
   };
 
   using IntKeyValueArgument = std::pair<std::string, int64_t>;

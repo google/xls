@@ -970,9 +970,11 @@ cc_library(
         "//xls/dslx/frontend:ast",
         "//xls/dslx/frontend:module",
         "//xls/dslx/frontend:pos",
+        "//xls/dslx/frontend:tabulate_utils",
         "//xls/dslx/type_system:type",
         "//xls/dslx/type_system:type_info",
         "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/strings",
     ],
 )
 

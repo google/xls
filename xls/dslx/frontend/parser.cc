@@ -929,9 +929,17 @@ Parser::ParseAttributeArguments() {
       XLS_ASSIGN_OR_RETURN(Token rhs, PopToken());
       if (rhs.kind() == TokenKind::kString ||
           rhs.kind() == TokenKind::kBacktickString) {
-        result.push_back(AttributeData::StringKeyValueArgument(
-            lhs.GetStringValue(), rhs.GetStringValue(),
-            rhs.kind() == TokenKind::kBacktickString));
+        result.push_back(AttributeData::StringKeyValueArgument{
+            .first = lhs.GetStringValue(),
+            .second = rhs.GetStringValue(),
+            .is_backticked = rhs.kind() == TokenKind::kBacktickString,
+            .is_identifier = false});
+      } else if (rhs.kind() == TokenKind::kIdentifier) {
+        result.push_back(AttributeData::StringKeyValueArgument{
+            .first = lhs.GetStringValue(),
+            .second = rhs.GetStringValue(),
+            .is_backticked = false,
+            .is_identifier = true});
       } else if (rhs.kind() == TokenKind::kNumber) {
         absl::StatusOr<int64_t> int_value = rhs.GetValueAsInt64();
         if (!int_value.ok()) {
@@ -1039,6 +1047,53 @@ absl::Status Parser::ValidateOptionalDomainsAttribute(
             "The '%s' attribute only accepts an optional 'domains' argument "
             "that is a backtick-quoted DSLX string.",
             AttributeKindToString(attribute.attribute_kind())));
+  }
+  return absl::OkStatus();
+}
+
+absl::Status Parser::ValidateTabulateAttribute(const Attribute& attribute) {
+  if (attribute.args().empty()) {
+    return absl::OkStatus();
+  }
+  bool seen_domains = false;
+  bool seen_row_md_fn = false;
+  bool seen_headers = false;
+  for (const AttributeData::Argument& arg : attribute.args()) {
+    if (const auto* kv =
+            std::get_if<AttributeData::StringKeyValueArgument>(&arg)) {
+      if (kv->first == "domains" && kv->is_backticked) {
+        if (seen_domains) {
+          return ParseErrorStatus(
+              *attribute.GetSpan(),
+              "Duplicate 'domains' argument in 'tabulate' attribute.");
+        }
+        seen_domains = true;
+        continue;
+      }
+      if (kv->first == "row_md_fn" && kv->is_identifier) {
+        if (seen_row_md_fn) {
+          return ParseErrorStatus(
+              *attribute.GetSpan(),
+              "Duplicate 'row_md_fn' argument in 'tabulate' attribute.");
+        }
+        seen_row_md_fn = true;
+        continue;
+      }
+      if (kv->first == "headers" && !kv->is_backticked && !kv->is_identifier) {
+        if (seen_headers) {
+          return ParseErrorStatus(
+              *attribute.GetSpan(),
+              "Duplicate 'headers' argument in 'tabulate' attribute.");
+        }
+        seen_headers = true;
+        continue;
+      }
+    }
+    return ParseErrorStatus(
+        *attribute.GetSpan(),
+        "The 'tabulate' attribute only accepts optional 'domains' "
+        "(backtick-quoted DSLX string), 'row_md_fn' (identifier), and "
+        "'headers' (quoted string) arguments.");
   }
   return absl::OkStatus();
 }
@@ -1168,7 +1223,7 @@ absl::StatusOr<ModuleMember> Parser::ApplyFunctionAttributes(
       }
 
       case AttributeKind::kTabulate:
-        XLS_RETURN_IF_ERROR(ValidateOptionalDomainsAttribute(*next));
+        XLS_RETURN_IF_ERROR(ValidateTabulateAttribute(*next));
         tabulate_attribute = next;
         break;
 
@@ -1381,7 +1436,8 @@ absl::StatusOr<ModuleMember> Parser::ApplyProcAttributes(
         auto* arg = std::get_if<AttributeData::StringKeyValueArgument>(
             &next->args()[0]);
         if (!arg || next->args().size() > 1 ||
-            arg->first != "expected_fail_label") {
+            arg->first != "expected_fail_label" || arg->is_identifier ||
+            arg->is_backticked) {
           return ParseErrorStatus(*next->GetSpan(),
                                   "#[test_proc] attribute only supports "
                                   "expected_fail_label as an argument.");

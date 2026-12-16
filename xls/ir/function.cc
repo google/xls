@@ -365,6 +365,9 @@ std::vector<std::string> Function::AttributeIrStrings() const {
                   if (s.is_backticked) {
                     return absl::StrCat(s.first, "=`", s.second, "`");
                   }
+                  if (s.is_identifier) {
+                    return absl::StrCat(s.first, "=", s.second);
+                  }
                   return absl::StrCat(s.first, "=\"", s.second, "\"");
                 },
                 [](const AttributeData::IntKeyValueArgument& s) {

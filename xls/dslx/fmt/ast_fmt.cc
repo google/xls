@@ -526,6 +526,9 @@ DocRef Formatter::FormatAttribute(const Attribute& n) {
                 if (arg.is_backticked) {
                   pieces.push_back(arena_.MakeText(
                       absl::Substitute("$0=`$1`", arg.first, arg.second)));
+                } else if (arg.is_identifier) {
+                  pieces.push_back(arena_.MakeText(
+                      absl::Substitute("$0=$1", arg.first, arg.second)));
                 } else {
                   pieces.push_back(arena_.MakeText(
                       absl::Substitute("$0=\"$1\"", arg.first, arg.second)));

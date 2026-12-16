@@ -1188,6 +1188,7 @@ cc_library(
     deps = [
         ":conversion_record",
         ":interp_value",
+        "//xls/common:attribute_data",
         "//xls/common/status:ret_check",
         "//xls/common/status:status_macros",
         "//xls/dslx/frontend:ast",

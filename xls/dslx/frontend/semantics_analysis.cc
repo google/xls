@@ -29,6 +29,7 @@
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
 #include "absl/status/status.h"
+#include "absl/strings/ascii.h"
 #include "absl/strings/match.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
@@ -47,6 +48,7 @@
 #include "xls/dslx/frontend/lambda_rewriter.h"
 #include "xls/dslx/frontend/module.h"
 #include "xls/dslx/frontend/pos.h"
+#include "xls/dslx/frontend/tabulate_utils.h"
 #include "xls/dslx/frontend/token_utils.h"
 #include "xls/dslx/import_data.h"
 #include "xls/dslx/import_routines.h"
@@ -204,8 +206,18 @@ void WarnIfConfusinglyNamedLikeTest(const Function& f,
   }
 }
 
-absl::Status ValidateTabulateAttribute(const Function& f,
-                                       const FileTable& file_table) {
+// Validates `f`'s `#[tabulate(...)]` attribute, if present: `f` must be
+// non-parametric with at least one parameter, `domains` (if given) must match
+// `f`'s parameter count, `headers` (if given) must not be empty or whitespace
+// only, and any referenced `row_md_fn` must exist in `module`, differ from `f`,
+// and be non-parametric.
+//
+// When `row_md_fn` is specified, "marks" the target function by attaching the
+// internal synthetic `AttributeKind::kTabulateRowMdFn` attribute (if not
+// already present) so downstream passes (such as conversion-record collection
+// and IR conversion) identify it and skip or reject lowering it to IR.
+absl::Status ValidateAndMarkTabulateAttribute(const Function& f, Module& module,
+                                              const FileTable& file_table) {
   std::optional<const Attribute*> tabulate_attr =
       GetAttribute(&f, AttributeKind::kTabulate);
   if (!tabulate_attr.has_value()) {
@@ -241,8 +253,67 @@ absl::Status ValidateTabulateAttribute(const Function& f,
           file_table);
     }
   }
+  if (std::optional<std::string_view> headers = GetTabulateHeaders(f);
+      headers.has_value()) {
+    if (absl::StripAsciiWhitespace(*headers).empty()) {
+      return TypeInferenceErrorStatus(
+          *(*tabulate_attr)->GetSpan(), nullptr,
+          "tabulate attribute 'headers' cannot be empty", file_table);
+    }
+  }
+  if (std::optional<std::string_view> row_md_fn_name = GetTabulateRowMdFn(f);
+      row_md_fn_name.has_value()) {
+    std::optional<Function*> row_md_fn = module.GetFunction(*row_md_fn_name);
+    if (!row_md_fn.has_value()) {
+      return TypeInferenceErrorStatus(
+          *(*tabulate_attr)->GetSpan(), nullptr,
+          absl::StrFormat("tabulate attribute references unknown row_md_fn "
+                          "`%s`",
+                          *row_md_fn_name),
+          file_table);
+    }
+    if (*row_md_fn == &f) {
+      return TypeInferenceErrorStatus(
+          *(*tabulate_attr)->GetSpan(), nullptr,
+          absl::StrFormat("tabulate row_md_fn `%s` cannot be the tabulated "
+                          "function itself",
+                          *row_md_fn_name),
+          file_table);
+    }
+    if ((*row_md_fn)->IsParametric()) {
+      return TypeInferenceErrorStatus(
+          (*row_md_fn)->span(), nullptr,
+          absl::StrFormat("tabulate row_md_fn `%s` cannot be parametric",
+                          *row_md_fn_name),
+          file_table);
+    }
+    if (!GetAttribute(*row_md_fn, AttributeKind::kTabulateRowMdFn)
+             .has_value()) {
+      (*row_md_fn)
+          ->AddAttribute(module.Make<Attribute>(
+              Span::None(), Span::None(),
+              AttributeData(AttributeKind::kTabulateRowMdFn,
+                            std::vector<AttributeData::Argument>{})));
+    }
+  }
   return absl::OkStatus();
 }
+
+class ValidateTabulateAttributesVisitor : public AstNodeRecursiveVisitor {
+ public:
+  ValidateTabulateAttributesVisitor(Module& module, const FileTable& file_table)
+      : module_(module), file_table_(file_table) {}
+
+  absl::Status HandleFunction(const Function* node) override {
+    XLS_RETURN_IF_ERROR(
+        ValidateAndMarkTabulateAttribute(*node, module_, file_table_));
+    return DefaultHandler(node);
+  }
+
+ private:
+  Module& module_;
+  const FileTable& file_table_;
+};
 
 // Warn folks if it's not following
 // https://doc.rust-lang.org/1.0.0/style/style/naming/README.html
@@ -441,7 +512,6 @@ class PreTypecheckPass : public AstNodeRecursiveVisitor {
 
   absl::Status HandleFunction(const Function* node) override {
     WarnIfConfusinglyNamedLikeTest(*node, warning_collector_);
-    XLS_RETURN_IF_ERROR(ValidateTabulateAttribute(*node, file_table_));
     if (node->tabulate_domains().has_value()) {
       for (const Expr* domain : (*node->tabulate_domains())->members()) {
         XLS_RETURN_IF_ERROR(domain->Accept(this));
@@ -844,6 +914,10 @@ absl::Status SemanticsAnalysis::RunPreTypeCheckPass(
   ConfiguredValueUsageVisitor configured_value_usage_visitor(module.name(),
                                                              import_data);
   XLS_RETURN_IF_ERROR(module.Accept(&configured_value_usage_visitor));
+
+  ValidateTabulateAttributesVisitor tabulate_visitor(module,
+                                                     import_data.file_table());
+  XLS_RETURN_IF_ERROR(module.Accept(&tabulate_visitor));
 
   if (suppress_warnings_) {
     return absl::OkStatus();

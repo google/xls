@@ -1382,6 +1382,55 @@ fn f(x: u2, flag: bool) -> u2 {
               TypecheckSucceeds(::testing::_));
 }
 
+TEST(TypecheckV2FunctionTest, TabulateRowMdFnUnknownFunctionFails) {
+  EXPECT_THAT(
+      R"(
+#[tabulate(row_md_fn=does_not_exist)]
+fn add(a: u3, b: u3) -> u3 {
+    a + b
+}
+)",
+      TypecheckFails(HasSubstr("unknown row_md_fn `does_not_exist`")));
+}
+
+TEST(TypecheckV2FunctionTest, TabulateRowMdFnSelfReferenceFails) {
+  EXPECT_THAT(
+      R"(
+#[tabulate(row_md_fn=add)]
+fn add(a: u3, b: u3) -> u3 {
+    a + b
+}
+)",
+      TypecheckFails(
+          HasSubstr("tabulate row_md_fn `add` cannot be the tabulated "
+                    "function itself")));
+}
+
+TEST(TypecheckV2FunctionTest, TabulateEmptyHeadersFails) {
+  EXPECT_THAT(
+      R"(
+#[tabulate(headers="   ")]
+fn add(a: u3, b: u3) -> u3 {
+    a + b
+}
+)",
+      TypecheckFails(
+          HasSubstr("tabulate attribute 'headers' cannot be empty")));
+}
+
+TEST(TypecheckV2FunctionTest, TabulateHeadersWithoutRowMdFnCountMismatchFails) {
+  EXPECT_THAT(
+      R"(
+#[tabulate(headers="A | B")]
+fn add(a: u3, b: u3) -> u3 {
+    a + b
+}
+)",
+      TypecheckFails(
+          HasSubstr("tabulate attribute header count (2) does not match column "
+                    "count (3) for function `add`")));
+}
+
 TEST(TypecheckV2FunctionTest, EmitFmtArgCountMismatchFails) {
   EXPECT_THAT(
       R"(
