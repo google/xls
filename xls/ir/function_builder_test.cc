@@ -27,6 +27,7 @@
 #include "xls/common/status/matchers.h"
 #include "xls/ir/bits.h"
 #include "xls/ir/block.h"
+#include "xls/ir/channel.h"
 #include "xls/ir/channel_ops.h"
 #include "xls/ir/fileno.h"
 #include "xls/ir/format_preference.h"
@@ -1389,6 +1390,28 @@ TEST(FunctionBuilderTest, BValueEqualityAndHash) {
   EXPECT_TRUE(set.contains(x));
   EXPECT_TRUE(set.contains(y));
   EXPECT_FALSE(set.contains(BValue()));
+}
+
+TEST(FunctionBuilderTest, ProcBuilderAddChannelStrictnessAndFlowControl) {
+  Package p("p");
+  ProcBuilder pb(NewStyleProc(), "my_proc", &p);
+  BChannelWithInterfaces ch = pb.AddChannel(
+      "ch", p.GetBitsType(32), ChannelKind::kStreaming, /*initial_values=*/{},
+      ChannelOptions{
+          .channel_config =
+              ChannelConfig(FifoConfig(/*depth=*/2, /*bypass=*/false,
+                                       /*register_push_outputs=*/true,
+                                       /*register_pop_outputs=*/false)),
+          .strictness = ChannelStrictness::kTotalOrder,
+          .flow_control = FlowControl::kValidData,
+      });
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+  ASSERT_NE(proc, nullptr);
+  auto* streaming = dynamic_cast<StreamingChannel*>(ch.channel.channel());
+  ASSERT_NE(streaming, nullptr);
+  EXPECT_EQ(streaming->strictness(), ChannelStrictness::kTotalOrder);
+  EXPECT_EQ(streaming->flow_control(), FlowControl::kValidData);
+  EXPECT_EQ(streaming->channel_config().fifo_config()->depth(), 2);
 }
 
 }  // namespace xls

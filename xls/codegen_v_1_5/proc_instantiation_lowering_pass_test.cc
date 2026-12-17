@@ -240,10 +240,12 @@ TEST_F(ProcInstantiationLoweringPassTest, OneInstantiation) {
 
     BChannelWithInterfaces internal_ch_to_leaf = pb_main.AddChannel(
         "internal_ch_to_leaf", p_->GetBitsType(32), ChannelKind::kStreaming,
-        /*initial_values=*/{}, channel_config);
+        /*initial_values=*/{},
+        ChannelOptions{.channel_config = channel_config});
     BChannelWithInterfaces internal_ch_from_leaf = pb_main.AddChannel(
         "internal_ch_from_leaf", p_->GetBitsType(32), ChannelKind::kStreaming,
-        /*initial_values=*/{}, channel_config);
+        /*initial_values=*/{},
+        ChannelOptions{.channel_config = channel_config});
     BReceiveChannel in_ch =
         pb_main.AddInputChannel("in_ch", p_->GetBitsType(32));
     BSendChannel out_ch =
@@ -330,17 +332,21 @@ TEST_F(ProcInstantiationLoweringPassTest, MultiInstantiation) {
 
     BChannelWithInterfaces internal_ch_to_leaf1 = pb_main.AddChannel(
         "internal_ch_to_leaf1", p_->GetBitsType(32), ChannelKind::kStreaming,
-        /*initial_values=*/{}, channel_config);
+        /*initial_values=*/{},
+        ChannelOptions{.channel_config = channel_config});
     BChannelWithInterfaces internal_ch_from_leaf1 = pb_main.AddChannel(
         "internal_ch_from_leaf1", p_->GetBitsType(32), ChannelKind::kStreaming,
-        /*initial_values=*/{}, channel_config);
+        /*initial_values=*/{},
+        ChannelOptions{.channel_config = channel_config});
 
     BChannelWithInterfaces internal_ch_to_leaf2 = pb_main.AddChannel(
         "internal_ch_to_leaf2", p_->GetBitsType(32), ChannelKind::kStreaming,
-        /*initial_values=*/{}, channel_config);
+        /*initial_values=*/{},
+        ChannelOptions{.channel_config = channel_config});
     BChannelWithInterfaces internal_ch_from_leaf2 = pb_main.AddChannel(
         "internal_ch_from_leaf2", p_->GetBitsType(32), ChannelKind::kStreaming,
-        /*initial_values=*/{}, channel_config);
+        /*initial_values=*/{},
+        ChannelOptions{.channel_config = channel_config});
 
     BReceiveChannel in_ch =
         pb_main.AddInputChannel("in_ch", p_->GetBitsType(32));
@@ -444,7 +450,8 @@ TEST_F(ProcInstantiationLoweringPassTest,
 
     BChannelWithInterfaces internal_ch_to_leaf = pb_main.AddChannel(
         "internal_ch_to_leaf", p_->GetBitsType(32), ChannelKind::kStreaming,
-        /*initial_values=*/{}, channel_config);
+        /*initial_values=*/{},
+        ChannelOptions{.channel_config = channel_config});
     BReceiveChannel in_ch =
         pb_main.AddInputChannel("in_ch", p_->GetBitsType(32));
     BSendChannel out_ch = pb_main.AddOutputChannel(
@@ -514,7 +521,8 @@ TEST_F(ProcInstantiationLoweringPassTest,
 
     BChannelWithInterfaces internal_ch_from_leaf = pb_main.AddChannel(
         "internal_ch_from_leaf", p_->GetBitsType(32), ChannelKind::kStreaming,
-        /*initial_values=*/{}, channel_config);
+        /*initial_values=*/{},
+        ChannelOptions{.channel_config = channel_config});
     BReceiveChannel in_ch = pb_main.AddInputChannel(
         "in_ch", p_->GetBitsType(32), ChannelKind::kSingleValue);
     BSendChannel out_ch =
@@ -579,7 +587,8 @@ TEST_F(ProcInstantiationLoweringPassTest,
         /*depth=*/1, /*bypass=*/false, /*register_push_outputs=*/true,
         /*register_pop_outputs=*/false));
     BChannelWithInterfaces mid_ch = pb_main.AddChannel(
-        "mid_ch", p_->GetBitsType(32), ChannelKind::kStreaming, {}, fifo_cfg);
+        "mid_ch", p_->GetBitsType(32), ChannelKind::kStreaming, {},
+        ChannelOptions{.channel_config = fifo_cfg});
     BReceiveChannel flopped_in =
         pb_main.AddInputChannel("flopped_in", p_->GetBitsType(32));
     BSendChannel unflopped_out =

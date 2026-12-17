@@ -841,6 +841,7 @@ cc_test(
     ],
     deps = [
         ":bits",
+        ":channel",
         ":channel_ops",
         ":format_preference",
         ":format_strings",
