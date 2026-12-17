@@ -159,6 +159,18 @@ class ReassociationPassTest : public IrTestBase {
   }
 };
 
+TEST_F(ReassociationPassTest, ZeroWidthAddAndSub) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(0));
+  BValue y = fb.Param("y", p->GetBitsType(0));
+  fb.Tuple({fb.Add(x, y), fb.Subtract(x, y)});
+  XLS_ASSERT_OK(fb.Build().status());
+
+  // Exercise overflow analysis without first simplifying the operands.
+  EXPECT_THAT(Run(p.get()), IsOkAndHolds(false));
+}
+
 TEST_F(ReassociationPassTest, SingleAdd) {
   auto p = CreatePackage();
   FunctionBuilder fb(TestName(), p.get());

@@ -286,6 +286,30 @@ TEST_F(BitSliceSimplificationPassTest, SliceOfSignExtCaseCaseThree) {
               m::SignExt(m::BitSlice(m::Param(), /*start=*/7, /*width=*/1)));
 }
 
+TEST_F(BitSliceSimplificationPassTest, ZeroWidthSlicesConvergeWithoutDce) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(8));
+  BValue y = fb.Param("y", p->GetBitsType(8));
+  BValue start = fb.Param("start", p->GetBitsType(3));
+  BValue sum = fb.Add(x, y);
+  fb.Tuple({fb.BitSlice(sum, /*start=*/0, /*width=*/0),
+            fb.DynamicBitSlice(sum, start, /*width=*/0)});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  // Run the pass directly so DCE doesn't remove the replaced slices.
+  BitSliceSimplificationPass pass;
+  OptimizationPassOptions options;
+  PassResults results;
+  OptimizationContext context;
+  ASSERT_THAT(pass.RunOnFunctionBase(f, options, &results, context),
+              IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(),
+              m::Tuple(m::Literal(UBits(0, 0)), m::Literal(UBits(0, 0))));
+  EXPECT_THAT(pass.RunOnFunctionBase(f, options, &results, context),
+              IsOkAndHolds(false));
+}
+
 TEST_F(BitSliceSimplificationPassTest, DynamicBitSliceLiteralStart) {
   auto p = CreatePackage();
   XLS_ASSERT_OK_AND_ASSIGN(Function * f, ParseFunction(R"(

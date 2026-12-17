@@ -129,6 +129,20 @@ class OptimizationPipelineTest : public IrTestBase {
   }
 };
 
+TEST_F(OptimizationPipelineTest, ZeroWidthSliceOfSum) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue a = fb.Param("a", p->GetBitsType(8));
+  BValue b = fb.Param("b", p->GetBitsType(8));
+  fb.BitSlice(fb.Add(a, b), /*start=*/0, /*width=*/0);
+  XLS_ASSERT_OK(fb.SetAsTop());
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  ScopedVerifyEquivalence sve(f, kProverTimeout);
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(), m::Literal(UBits(0, 0)));
+}
+
 TEST_F(OptimizationPipelineTest, IdentityRemoval) {
   auto p = CreatePackage();
   std::unique_ptr<OptimizationCompoundPass> pass_mgr =
