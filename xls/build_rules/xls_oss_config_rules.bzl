@@ -14,6 +14,8 @@
 
 """This module contains oss configurations for XLS build rules."""
 
+load("@rules_hdl//synthesis:build_defs.bzl", "benchmark_synth", "synthesize_rtl")
+
 CONFIG = {
     "xls_outs_attrs": {
         "outs": attr.string_list(
@@ -68,3 +70,51 @@ def delay_model_to_standard_cells(delay_model):
         # No real delay model used; default to ASAP7 for now.
         return Label("@org_theopenroadproject_asap7sc7p5t_27//:asap7-sc7p5t_rev27_rvt_4x")
     fail("No cells known for delay model: {}".format(delay_model))
+
+def xls_benchmark_synth(
+        name,
+        deps = None,
+        top_module = None,
+        standard_cells = None,
+        synth_target = None,
+        synth_name = None,
+        tags = None,
+        exec_properties = None):
+    """Creates a synthesis benchmark target using synthesize_rtl and benchmark_synth.
+
+    Args:
+      name: A unique name for this target.
+      deps: Verilog library targets to synthesize when synth_target is omitted.
+      top_module: Name of the top-level module when synth_target is omitted.
+      standard_cells: Optional standard-cell library label; omitted when None so
+        synthesize_rtl uses its default.
+      synth_target: Optional existing synthesize_rtl target to benchmark.
+      synth_name: Optional name for the generated synthesize_rtl target when
+        synth_target is omitted (defaults to `name + "_synth"`).
+      tags: Optional list of tags applied to the generated target(s).
+      exec_properties: Unused in the OSS configuration.
+    """
+    _ = exec_properties
+    target = synth_target
+    if target == None:
+        if not deps:
+            fail("xls_benchmark_synth requires non-empty deps when synth_target is not set.")
+        if not top_module:
+            fail("xls_benchmark_synth requires non-empty top_module when synth_target is not set.")
+        resolved_synth_name = synth_name or (name + "_synth")
+        synth_kwargs = {}
+        if standard_cells != None:
+            synth_kwargs["standard_cells"] = standard_cells
+        synthesize_rtl(
+            name = resolved_synth_name,
+            deps = deps,
+            top_module = top_module,
+            tags = tags,
+            **synth_kwargs
+        )
+        target = ":" + resolved_synth_name
+    benchmark_synth(
+        name = name,
+        synth_target = target,
+        tags = tags,
+    )

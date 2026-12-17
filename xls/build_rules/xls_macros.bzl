@@ -19,7 +19,6 @@ This module contains build macros for XLS.
 load("@bazel_skylib//rules:build_test.bzl", "build_test")
 load("@bazel_skylib//rules:diff_test.bzl", "diff_test")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
-load("@rules_hdl//synthesis:build_defs.bzl", "benchmark_synth", "synthesize_rtl")
 load("@rules_hdl//verilog:providers.bzl", "verilog_library")
 load(
     "//xls/build_rules:xls_codegen_rules.bzl",
@@ -38,6 +37,7 @@ load(
     "DEFAULT_BENCHMARK_SYNTH_DELAY_MODEL",
     "delay_model_to_standard_cells",
     "enable_generated_file_wrapper",
+    _xls_benchmark_synth = "xls_benchmark_synth",
 )
 load(
     "//xls/build_rules:xls_dslx_rules.bzl",
@@ -463,6 +463,42 @@ def xls_dslx_cpp_type_library(
         ] + cpp_deps,
     )
 
+def xls_benchmark_synth(
+        name,
+        deps = None,
+        top_module = None,
+        standard_cells = None,
+        synth_target = None,
+        synth_name = None,
+        tags = None,
+        exec_properties = None):
+    """Creates a synthesis benchmark target for (System)Verilog libraries.
+
+    Args:
+        name: A unique name for this target.
+        deps: Verilog library targets to synthesize.
+        top_module: Name of the top-level module to synthesize.
+        standard_cells: Optional label for the standard-cell library to target.
+            Uses the backend default when omitted.
+        synth_target: Optional existing synthesis target to reuse when supported
+            by the configured backend.
+        synth_name: Optional name for an intermediate synthesis target created
+            when `synth_target` is omitted.
+        tags: Optional list of tags applied to the generated target(s).
+        exec_properties: Optional execution properties dictionary forwarded to
+            the synthesis action when supported by the configured backend.
+    """
+    _xls_benchmark_synth(
+        name = name,
+        deps = deps,
+        top_module = top_module,
+        standard_cells = standard_cells,
+        synth_target = synth_target,
+        synth_name = synth_name,
+        tags = tags,
+        exec_properties = exec_properties,
+    )
+
 def xls_synthesis_metrics(
         name,
         srcs,
@@ -699,18 +735,13 @@ Examples:
         ],
         tags = tags,
     )
-    synth_target = "{}.default_{}.synth".format(name, delay_model)
-    synthesize_rtl(
-        name = synth_target,
-        standard_cells = standard_cells,
-        top_module = codegen_args["module_name"],
+    xls_benchmark_synth(
+        name = "{}.default_{}.benchmark_synth".format(name, delay_model),
         deps = [
             ":" + verilog_target,
         ] + verilog_deps,
-        tags = synth_tags + tags,
-    )
-    benchmark_synth(
-        name = "{}.default_{}.benchmark_synth".format(name, delay_model),
-        synth_target = ":" + synth_target,
+        top_module = codegen_args["module_name"],
+        standard_cells = standard_cells,
+        synth_name = "{}.default_{}.synth".format(name, delay_model),
         tags = synth_tags + tags,
     )
