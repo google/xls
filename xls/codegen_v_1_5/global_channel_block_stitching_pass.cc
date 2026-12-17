@@ -93,7 +93,8 @@ absl::Status InstantiateBlocksInContainer(
                                   instantiation, (*block_reset)->GetName())
                               .status());
     } else {
-      XLS_RET_CHECK(!options.reset().has_value());
+      XLS_RET_CHECK(options.generate_combinational() ||
+                    !options.reset().has_value());
     }
     // Connect idle output if it exists.
     if (options.add_idle_output()) {
@@ -506,8 +507,10 @@ absl::StatusOr<bool> GlobalChannelBlockStitchingPass::RunInternal(
                        AddBlockWithName(package, top_block_name));
 
   XLS_RETURN_IF_ERROR(package->SetTop(top_block));
-  XLS_RETURN_IF_ERROR(top_block->AddClockPort("clk"));
-  XLS_RETURN_IF_ERROR(MaybeAddResetPort(top_block, options.codegen_options));
+  if (!options.codegen_options.generate_combinational()) {
+    XLS_RETURN_IF_ERROR(MaybeAddClockPort(top_block, options.codegen_options));
+    XLS_RETURN_IF_ERROR(MaybeAddResetPort(top_block, options.codegen_options));
+  }
 
   VLOG(2) << "Stitching blocks for " << top_block->name();
   XLS_RETURN_IF_ERROR(StitchBlocks(package, options.codegen_options));
