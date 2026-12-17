@@ -759,10 +759,9 @@ TEST_P(SelectSimplificationPassTest, OneBitMuxSel) {
                                                        p.get()));
   EXPECT_EQ(f->return_value()->op(), Op::kSel);
 
+  solvers::ScopedVerifyEquivalence stays_equivalent{f};
   EXPECT_THAT(Run(f), IsOkAndHolds(true));
-  EXPECT_THAT(f->return_value(),
-              m::Or(m::And(m::Param("s"), m::Param("a")),
-                    m::And(m::Not(m::Param("s")), m::Param("s"))));
+  EXPECT_THAT(f->return_value(), m::And(m::Param("s"), m::Param("a")));
 }
 
 TEST_P(SelectSimplificationPassTest, OneBitMuxPrioritySel) {
@@ -775,10 +774,161 @@ TEST_P(SelectSimplificationPassTest, OneBitMuxPrioritySel) {
                                                        p.get()));
   EXPECT_EQ(f->return_value()->op(), Op::kPrioritySel);
 
+  solvers::ScopedVerifyEquivalence stays_equivalent{f};
   EXPECT_THAT(Run(f), IsOkAndHolds(true));
-  EXPECT_THAT(f->return_value(),
-              m::Or(m::And(m::Param("s"), m::Param("s")),
-                    m::And(m::Not(m::Param("s")), m::Param("a"))));
+  EXPECT_THAT(f->return_value(), m::Or(m::Param("s"), m::Param("a")));
+}
+
+TEST_P(SelectSimplificationPassTest, OneBitMuxPrioritySelConstantArms) {
+  {
+    auto p = CreatePackage();
+    FunctionBuilder fb(TestName(), p.get());
+    BValue s = fb.Param("s", p->GetBitsType(1));
+    BValue d = fb.Param("d", p->GetBitsType(1));
+    fb.PrioritySelect(s, {fb.Literal(UBits(1, 1))}, d);
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+    solvers::ScopedVerifyEquivalence stays_equivalent{f};
+    EXPECT_THAT(Run(f), IsOkAndHolds(true));
+    EXPECT_THAT(f->return_value(), m::Or(m::Param("s"), m::Param("d")));
+  }
+  {
+    auto p = CreatePackage();
+    FunctionBuilder fb(TestName(), p.get());
+    BValue s = fb.Param("s", p->GetBitsType(1));
+    BValue d = fb.Param("d", p->GetBitsType(1));
+    fb.PrioritySelect(s, {fb.Literal(UBits(0, 1))}, d);
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+    solvers::ScopedVerifyEquivalence stays_equivalent{f};
+    EXPECT_THAT(Run(f), IsOkAndHolds(true));
+    EXPECT_THAT(f->return_value(),
+                m::And(m::Not(m::Param("s")), m::Param("d")));
+  }
+  {
+    auto p = CreatePackage();
+    FunctionBuilder fb(TestName(), p.get());
+    BValue s = fb.Param("s", p->GetBitsType(1));
+    BValue c = fb.Param("c", p->GetBitsType(1));
+    fb.PrioritySelect(s, {c}, fb.Literal(UBits(1, 1)));
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+    solvers::ScopedVerifyEquivalence stays_equivalent{f};
+    EXPECT_THAT(Run(f), IsOkAndHolds(true));
+    EXPECT_THAT(f->return_value(), m::Or(m::Not(m::Param("s")), m::Param("c")));
+  }
+  {
+    auto p = CreatePackage();
+    FunctionBuilder fb(TestName(), p.get());
+    BValue s = fb.Param("s", p->GetBitsType(1));
+    BValue c = fb.Param("c", p->GetBitsType(1));
+    fb.PrioritySelect(s, {c}, fb.Literal(UBits(0, 1)));
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+    solvers::ScopedVerifyEquivalence stays_equivalent{f};
+    EXPECT_THAT(Run(f), IsOkAndHolds(true));
+    EXPECT_THAT(f->return_value(), m::And(m::Param("s"), m::Param("c")));
+  }
+}
+
+TEST_P(SelectSimplificationPassTest, OneBitMuxPrioritySelBothConstantArms) {
+  {
+    auto p = CreatePackage();
+    FunctionBuilder fb(TestName(), p.get());
+    BValue s = fb.Param("s", p->GetBitsType(1));
+    fb.PrioritySelect(s, {fb.Literal(UBits(1, 1))}, fb.Literal(UBits(0, 1)));
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+    solvers::ScopedVerifyEquivalence stays_equivalent{f};
+    EXPECT_THAT(Run(f), IsOkAndHolds(true));
+    EXPECT_THAT(f->return_value(), m::Param("s"));
+  }
+  {
+    auto p = CreatePackage();
+    FunctionBuilder fb(TestName(), p.get());
+    BValue s = fb.Param("s", p->GetBitsType(1));
+    fb.PrioritySelect(s, {fb.Literal(UBits(0, 1))}, fb.Literal(UBits(1, 1)));
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+    solvers::ScopedVerifyEquivalence stays_equivalent{f};
+    EXPECT_THAT(Run(f), IsOkAndHolds(true));
+    EXPECT_THAT(f->return_value(), m::Not(m::Param("s")));
+  }
+  {
+    auto p = CreatePackage();
+    FunctionBuilder fb(TestName(), p.get());
+    BValue s = fb.Param("s", p->GetBitsType(1));
+    fb.PrioritySelect(s, {fb.Literal(UBits(1, 1))}, fb.Literal(UBits(1, 1)));
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+    solvers::ScopedVerifyEquivalence stays_equivalent{f};
+    EXPECT_THAT(Run(f), IsOkAndHolds(true));
+    EXPECT_THAT(f->return_value(), m::Literal(UBits(1, 1)));
+  }
+  {
+    auto p = CreatePackage();
+    FunctionBuilder fb(TestName(), p.get());
+    BValue s = fb.Param("s", p->GetBitsType(1));
+    fb.PrioritySelect(s, {fb.Literal(UBits(0, 1))}, fb.Literal(UBits(0, 1)));
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+    solvers::ScopedVerifyEquivalence stays_equivalent{f};
+    EXPECT_THAT(Run(f), IsOkAndHolds(true));
+    EXPECT_THAT(f->return_value(), m::Literal(UBits(0, 1)));
+  }
+}
+
+TEST_P(SelectSimplificationPassTest, OneBitMuxSelConstantAndComplementArms) {
+  {
+    auto p = CreatePackage();
+    FunctionBuilder fb(TestName(), p.get());
+    BValue s = fb.Param("s", p->GetBitsType(1));
+    BValue d = fb.Param("d", p->GetBitsType(1));
+    fb.Select(s, {d, fb.Literal(UBits(1, 1))});
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+    solvers::ScopedVerifyEquivalence stays_equivalent{f};
+    EXPECT_THAT(Run(f), IsOkAndHolds(true));
+    EXPECT_THAT(f->return_value(), m::Or(m::Param("s"), m::Param("d")));
+  }
+  {
+    auto p = CreatePackage();
+    FunctionBuilder fb(TestName(), p.get());
+    BValue s = fb.Param("s", p->GetBitsType(1));
+    BValue d = fb.Param("d", p->GetBitsType(1));
+    fb.Select(s, {d, fb.Not(s)});
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+    solvers::ScopedVerifyEquivalence stays_equivalent{f};
+    EXPECT_THAT(Run(f), IsOkAndHolds(true));
+    EXPECT_THAT(f->return_value(),
+                m::And(m::Not(m::Param("s")), m::Param("d")));
+  }
+  {
+    auto p = CreatePackage();
+    FunctionBuilder fb(TestName(), p.get());
+    BValue s = fb.Param("s", p->GetBitsType(1));
+    BValue c = fb.Param("c", p->GetBitsType(1));
+    fb.PrioritySelect(s, {c}, fb.Not(s));
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+    solvers::ScopedVerifyEquivalence stays_equivalent{f};
+    EXPECT_THAT(Run(f), IsOkAndHolds(true));
+    EXPECT_THAT(f->return_value(), m::Or(m::Not(m::Param("s")), m::Param("c")));
+  }
+}
+
+TEST_P(SelectSimplificationPassTest, OneBitMuxPrioritySelAtOptLevelOne) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue s = fb.Param("s", p->GetBitsType(1));
+  BValue d = fb.Param("d", p->GetBitsType(1));
+  fb.PrioritySelect(s, {fb.Literal(UBits(1, 1))}, d);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent{f};
+
+  PassResults results;
+  OptimizationContext context;
+  OptimizationPassOptions options = OptimizationPassOptions().WithOptLevel(1);
+  if (GetParam() == AnalysisType::kTernary) {
+    EXPECT_THAT(SelectSimplificationPass().RunOnFunctionBase(f, options,
+                                                             &results, context),
+                IsOkAndHolds(true));
+  } else {
+    EXPECT_THAT(SelectRangeSimplificationPass().RunOnFunctionBase(
+                    f, options, &results, context),
+                IsOkAndHolds(true));
+  }
+  EXPECT_THAT(f->return_value(), m::Or(m::Param("s"), m::Param("d")));
 }
 
 TEST_P(SelectSimplificationPassTest, OneBitMuxOneHotSel) {
