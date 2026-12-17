@@ -15,7 +15,6 @@
 # Build rules for XLS ZSTD codec implementation.
 
 load("@rules_hdl//place_and_route:build_defs.bzl", "place_and_route")
-load("@rules_hdl//synthesis:build_defs.bzl", "benchmark_synth", "synthesize_rtl")
 load("@rules_hdl//verilog:providers.bzl", "verilog_library")
 load(
     "//xls/build_rules:xls_build_defs.bzl",
@@ -26,6 +25,7 @@ load(
     "xls_dslx_verilog",
 )
 load("//xls/common:openroad_warnings.bzl", "ASAP7_SUPPPRESSED_WARNINGS")
+load("//xls/modules/zstd:build_defs.bzl", "zstd_synthesize_and_benchmark")
 
 package(
     default_applicable_licenses = ["//:license"],
@@ -120,20 +120,15 @@ verilog_library(
     tags = ["manual"],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "window_buffer_synth_asap7",
+    benchmark_name = "window_buffer_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "WindowBuffer64",
     deps = [
         ":window_buffer_verilog_lib",
     ],
-)
-
-benchmark_synth(
-    name = "window_buffer_benchmark_synth",
-    synth_target = ":window_buffer_synth_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -184,20 +179,15 @@ verilog_library(
     tags = ["manual"],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "shift_buffer_aligner_synth_asap7",
+    benchmark_name = "shift_buffer_aligner_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "ShiftBufferAligner",
     deps = [
         ":shift_buffer_aligner_verilog_lib",
     ],
-)
-
-benchmark_synth(
-    name = "shift_buffer_aligner_benchmark_synth",
-    synth_target = ":shift_buffer_aligner_synth_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -247,20 +237,15 @@ verilog_library(
     tags = ["manual"],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "shift_buffer_storage_synth_asap7",
+    benchmark_name = "shift_buffer_storage_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "ShiftBufferStorage",
     deps = [
         ":shift_buffer_storage_verilog_lib",
     ],
-)
-
-benchmark_synth(
-    name = "shift_buffer_storage_benchmark_synth",
-    synth_target = ":shift_buffer_storage_synth_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -312,20 +297,15 @@ verilog_library(
     tags = ["manual"],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "shift_buffer_synth_asap7",
+    benchmark_name = "shift_buffer_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "ShiftBuffer",
     deps = [
         ":shift_buffer_verilog_lib",
     ],
-)
-
-benchmark_synth(
-    name = "shift_buffer_benchmark_synth",
-    synth_target = ":shift_buffer_synth_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -423,20 +403,15 @@ verilog_library(
     tags = ["manual"],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "frame_header_dec_synth_asap7",
+    benchmark_name = "frame_header_dec_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "FrameHeaderDecoder",
     deps = [
         ":frame_header_dec_verilog_lib",
     ],
-)
-
-benchmark_synth(
-    name = "frame_header_dec_benchmark_synth",
-    synth_target = ":frame_header_dec_synth_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -520,20 +495,15 @@ verilog_library(
     tags = ["manual"],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "block_header_dec_synth_asap7",
+    benchmark_name = "block_header_dec_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "BlockHeaderDec",
     deps = [
         ":block_header_dec_verilog_lib",
     ],
-)
-
-benchmark_synth(
-    name = "block_header_dec_benchmark_synth",
-    synth_target = ":block_header_dec_synth_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -603,20 +573,15 @@ verilog_library(
     tags = ["manual"],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "raw_block_dec_synth_asap7",
+    benchmark_name = "raw_block_dec_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "RawBlockDecoder",
     deps = [
         ":raw_block_dec_verilog_lib",
     ],
-)
-
-benchmark_synth(
-    name = "raw_block_dec_benchmark_synth",
-    synth_target = ":raw_block_dec_synth_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -685,20 +650,15 @@ verilog_library(
     tags = ["manual"],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "rle_block_dec_synth_asap7",
+    benchmark_name = "rle_block_dec_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "RleBlockDecoder",
     deps = [
         ":rle_block_dec_verilog_lib",
     ],
-)
-
-benchmark_synth(
-    name = "rle_block_dec_benchmark_synth",
-    synth_target = ":rle_block_dec_synth_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -762,20 +722,15 @@ verilog_library(
     tags = ["manual"],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "dec_mux_synth_asap7",
+    benchmark_name = "dec_mux_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "DecoderMux",
     deps = [
         ":dec_mux_verilog_lib",
     ],
-)
-
-benchmark_synth(
-    name = "dec_mux_benchmark_synth",
-    synth_target = ":dec_mux_synth_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -901,20 +856,15 @@ verilog_library(
     tags = ["manual"],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "sequence_executor_asap7",
+    benchmark_name = "sequence_executor_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "sequence_executor",
     deps = [
         ":sequence_executor_lib",
     ],
-)
-
-benchmark_synth(
-    name = "sequence_executor_benchmark_synth",
-    synth_target = ":sequence_executor_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -986,20 +936,15 @@ verilog_library(
     tags = ["manual"],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "axi_csr_accessor_synth_asap7",
+    benchmark_name = "axi_csr_accessor_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "AxiCsrAccessor",
     deps = [
         ":axi_csr_accessor_verilog_lib",
     ],
-)
-
-benchmark_synth(
-    name = "axi_csr_accessor_benchmark_synth",
-    synth_target = ":axi_csr_accessor_synth_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -1067,20 +1012,15 @@ verilog_library(
     tags = ["manual"],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "csr_config_synth_asap7",
+    benchmark_name = "csr_config_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "CsrConfig",
     deps = [
         ":csr_config_verilog_lib",
     ],
-)
-
-benchmark_synth(
-    name = "csr_config_benchmark_synth",
-    synth_target = ":csr_config_synth_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -1149,20 +1089,15 @@ verilog_library(
     tags = ["manual"],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "ram_rw_handler_synth_asap7",
+    benchmark_name = "ram_rw_handler_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "RamWrRespHandler",
     deps = [
         ":ram_rw_handler_verilog_lib",
     ],
-)
-
-benchmark_synth(
-    name = "ram_rw_handler_benchmark_synth",
-    synth_target = ":ram_rw_handler_synth_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -1252,20 +1187,15 @@ verilog_library(
     tags = ["manual"],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "fse_proba_freq_dec_asap7",
+    benchmark_name = "fse_proba_freq_dec_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "FseProbaFreqDec",
     deps = [
         ":fse_proba_freq_dec_lib",
     ],
-)
-
-benchmark_synth(
-    name = "fse_proba_freq_dec_benchmark_synth",
-    synth_target = ":fse_proba_freq_dec_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -1312,6 +1242,7 @@ xls_benchmark_ir(
     name = "literals_block_header_dec_opt_ir_benchmark",
     src = ":literals_block_header_dec_verilog.opt.ir",
     benchmark_ir_args = {
+        "delay_model": "asap7",
         "top": "__literals_block_header_dec__LiteralsHeaderDecoder_0__16_64_next",
         "pipeline_stages": "10",
     },
@@ -1349,6 +1280,7 @@ xls_benchmark_ir(
     name = "sequence_conf_dec_opt_ir_benchmark",
     src = ":sequence_conf_dec_verilog.opt.ir",
     benchmark_ir_args = {
+        "delay_model": "asap7",
         "top": "__sequence_conf_dec__SequenceConfDecoder_0__16_64_next",
         "pipeline_stages": "10",
     },
@@ -1401,20 +1333,15 @@ verilog_library(
     tags = ["manual"],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "refilling_shift_buffer_internal_synth_asap7",
+    benchmark_name = "refilling_shift_buffer_internal_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "RefillingShiftBufferInternalInst",
     deps = [
         ":refilling_shift_buffer_internal_verilog_lib",
     ],
-)
-
-benchmark_synth(
-    name = "refilling_shift_buffer_internal_benchmark_synth",
-    synth_target = ":refilling_shift_buffer_internal_synth_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -1537,20 +1464,15 @@ verilog_library(
     tags = ["manual"],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "zstd_dec_internal_synth_asap7",
+    benchmark_name = "zstd_dec_internal_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "ZstdDecoderInternal",
     deps = [
         ":zstd_dec_internal_verilog_lib",
     ],
-)
-
-benchmark_synth(
-    name = "zstd_dec_internal_benchmark_synth",
-    synth_target = ":zstd_dec_internal_synth_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -1674,20 +1596,15 @@ verilog_library(
     tags = ["manual"],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "fse_table_iterator_synth_asap7",
+    benchmark_name = "fse_table_iterator_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "FseTableIterator",
     deps = [
         ":fse_table_iterator_verilog_lib",
     ],
-)
-
-benchmark_synth(
-    name = "fse_table_iterator_benchmark_synth",
-    synth_target = ":fse_table_iterator_synth_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -1759,20 +1676,15 @@ verilog_library(
     tags = ["manual"],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "fse_table_creator_asap7",
+    benchmark_name = "fse_table_creator_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "FseTableCreator",
     deps = [
         ":fse_table_creator_lib",
     ],
-)
-
-benchmark_synth(
-    name = "fse_table_creator_benchmark_synth",
-    synth_target = ":fse_table_creator_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -1839,20 +1751,15 @@ verilog_library(
     tags = ["manual"],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "command_constructor_asap7",
+    benchmark_name = "command_constructor_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "CommandConstructor",
     deps = [
         ":command_constructor_lib",
     ],
-)
-
-benchmark_synth(
-    name = "command_constructor_benchmark_synth",
-    synth_target = ":command_constructor_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -1935,20 +1842,15 @@ verilog_library(
     tags = ["manual"],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "ram_demux_synth_asap7",
+    benchmark_name = "ram_demux_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "RamDemux",
     deps = [
         ":ram_demux_verilog_lib",
     ],
-)
-
-benchmark_synth(
-    name = "ram_demux_benchmark_synth",
-    synth_target = ":ram_demux_synth_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -2011,20 +1913,15 @@ verilog_library(
     tags = ["manual"],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "ram_demux_naive_synth_asap7",
+    benchmark_name = "ram_demux_naive_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "RamDemuxNaive",
     deps = [
         ":ram_demux_naive_verilog_lib",
     ],
-)
-
-benchmark_synth(
-    name = "ram_demux_naive_benchmark_synth",
-    synth_target = ":ram_demux_naive_synth_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -2139,20 +2036,15 @@ verilog_library(
     tags = ["manual"],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "fse_dec_synth_asap7",
+    benchmark_name = "fse_dec_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "FseDecoder",
     deps = [
         ":fse_dec_verilog_lib",
     ],
-)
-
-benchmark_synth(
-    name = "fse_dec_benchmark_synth",
-    synth_target = ":fse_dec_synth_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -2235,20 +2127,15 @@ verilog_library(
     tags = ["manual"],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "ram_demux3_synth_asap7",
+    benchmark_name = "ram_demux3_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "RamDemux3",
     deps = [
         ":ram_demux3_verilog_lib",
     ],
-)
-
-benchmark_synth(
-    name = "ram_demux3_benchmark_synth",
-    synth_target = ":ram_demux3_synth_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -2321,20 +2208,15 @@ verilog_library(
     tags = ["manual"],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "ram_mux_synth_asap7",
+    benchmark_name = "ram_mux_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "RamMux",
     deps = [
         ":ram_mux_verilog_lib",
     ],
-)
-
-benchmark_synth(
-    name = "ram_mux_benchmark_synth",
-    synth_target = ":ram_mux_synth_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -2466,20 +2348,15 @@ verilog_library(
     tags = ["manual"],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "rle_literals_dec_synth_asap7",
+    benchmark_name = "rle_literals_dec_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "rle_literals_dec",
     deps = [
         ":rle_literals_dec_verilog_lib",
     ],
-)
-
-benchmark_synth(
-    name = "rle_literals_dec_benchmark_synth",
-    synth_target = ":rle_literals_dec_synth_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -2553,20 +2430,15 @@ verilog_library(
     tags = ["manual"],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "raw_literals_dec_asap7",
+    benchmark_name = "raw_literals_dec_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "RawLiteralsDecoder",
     deps = [
         ":raw_literals_dec_lib",
     ],
-)
-
-benchmark_synth(
-    name = "raw_literals_dec_benchmark_synth",
-    synth_target = ":raw_literals_dec_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -2656,20 +2528,15 @@ verilog_library(
     tags = ["manual"],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "literals_buffer_synth_asap7",
+    benchmark_name = "literals_buffer_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "LiteralsBuffer",
     deps = [
         ":literals_buffer_verilog_lib",
     ],
-)
-
-benchmark_synth(
-    name = "literals_buffer_benchmark_synth",
-    synth_target = ":literals_buffer_synth_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -2744,20 +2611,15 @@ verilog_library(
     tags = ["manual"],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "literals_decoder_ctrl_synth_asap7",
+    benchmark_name = "literals_decoder_ctrl_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "LiteralsDecoderCtrl",
     deps = [
         ":literals_decoder_ctrl_verilog_lib",
     ],
-)
-
-benchmark_synth(
-    name = "literals_decoder_ctrl_benchmark_synth",
-    synth_target = ":literals_decoder_ctrl_synth_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -2832,23 +2694,19 @@ verilog_library(
     tags = ["manual"],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "literals_decoder_synth_asap7",
+    benchmark_name = "literals_decoder_benchmark_synth",
+    benchmark_tags = [
+        "long",
+        "manual",
+    ],
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "LiteralsDecoder",
     deps = [
         ":literals_decoder_verilog_lib",
         "//xls/modules/zstd/rtl:xls_fifo_wrapper_verilog_lib",
-    ],
-)
-
-benchmark_synth(
-    name = "literals_decoder_benchmark_synth",
-    synth_target = ":literals_decoder_synth_asap7",
-    tags = [
-        "long",
-        "manual",
     ],
 )
 
@@ -2939,8 +2797,9 @@ verilog_library(
     tags = ["manual"],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "huffman_prescan_synth_asap7",
+    benchmark_name = "huffman_prescan_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "HuffmanPrescan",
@@ -2948,12 +2807,6 @@ synthesize_rtl(
         ":huffman_prescan_verilog_lib",
         "//xls/modules/zstd/rtl:xls_fifo_wrapper_verilog_lib",
     ],
-)
-
-benchmark_synth(
-    name = "huffman_prescan_benchmark_synth",
-    synth_target = ":huffman_prescan_synth_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -3020,20 +2873,15 @@ verilog_library(
     tags = ["manual"],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "huffman_code_builder_synth_asap7",
+    benchmark_name = "huffman_code_builder_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "HuffmanCodeBuilder",
     deps = [
         ":huffman_code_builder_verilog_lib",
     ],
-)
-
-benchmark_synth(
-    name = "huffman_code_builder_benchmark_synth",
-    synth_target = ":huffman_code_builder_synth_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -3095,20 +2943,15 @@ verilog_library(
     tags = ["manual"],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "huffman_axi_reader_synth_asap7",
+    benchmark_name = "huffman_axi_reader_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "HuffmanAxiReader",
     deps = [
         ":huffman_axi_reader_verilog_lib",
     ],
-)
-
-benchmark_synth(
-    name = "huffman_axi_reader_benchmark_synth",
-    synth_target = ":huffman_axi_reader_synth_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -3171,20 +3014,15 @@ verilog_library(
     tags = ["manual"],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "huffman_data_preprocessor_synth_asap7",
+    benchmark_name = "huffman_data_preprocessor_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "HuffmanDataPreprocessor",
     deps = [
         ":huffman_data_preprocessor_verilog_lib",
     ],
-)
-
-benchmark_synth(
-    name = "huffman_data_preprocessor_benchmark_synth",
-    synth_target = ":huffman_data_preprocessor_synth_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -3251,20 +3089,15 @@ verilog_library(
     tags = ["manual"],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "huffman_decoder_synth_asap7",
+    benchmark_name = "huffman_decoder_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "HuffmanDecoder",
     deps = [
         ":huffman_decoder_verilog_lib",
     ],
-)
-
-benchmark_synth(
-    name = "huffman_decoder_benchmark_synth",
-    synth_target = ":huffman_decoder_synth_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -3334,20 +3167,15 @@ verilog_library(
     tags = ["manual"],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "huffman_ctrl_synth_asap7",
+    benchmark_name = "huffman_ctrl_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "HuffmanCtrl",
     deps = [
         ":huffman_ctrl_verilog_lib",
     ],
-)
-
-benchmark_synth(
-    name = "huffman_ctrl_benchmark_synth",
-    synth_target = ":huffman_ctrl_synth_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -3427,20 +3255,15 @@ verilog_library(
     tags = ["manual"],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "huffman_weights_dec_synth_asap7",
+    benchmark_name = "huffman_weights_dec_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "HuffmanWeightsDecoder",
     deps = [
         ":huffman_weights_dec_verilog_lib",
     ],
-)
-
-benchmark_synth(
-    name = "huffman_weights_dec_benchmark_synth",
-    synth_target = ":huffman_weights_dec_synth_asap7",
-    tags = ["manual"],
 )
 
 place_and_route(
@@ -3514,23 +3337,19 @@ verilog_library(
     tags = ["manual"],
 )
 
-synthesize_rtl(
+zstd_synthesize_and_benchmark(
     name = "huffman_literals_dec_synth_asap7",
+    benchmark_name = "huffman_literals_dec_benchmark_synth",
+    benchmark_tags = [
+        "long",
+        "manual",
+    ],
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_28//:asap7-sc7p5t_rev28_rvt",
     tags = ["manual"],
     top_module = "HuffmanLiteralsDecoder",
     deps = [
         ":huffman_literals_dec_verilog_lib",
         "//xls/modules/zstd/rtl:xls_fifo_wrapper_verilog_lib",
-    ],
-)
-
-benchmark_synth(
-    name = "huffman_literals_dec_benchmark_synth",
-    synth_target = ":huffman_literals_dec_synth_asap7",
-    tags = [
-        "long",
-        "manual",
     ],
 )
 

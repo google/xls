@@ -218,6 +218,7 @@ xls_benchmark_ir(
     name = "rle_enc_ir_benchmark",
     src = ":rle_enc_opt_ir",
     benchmark_ir_args = {
+        "delay_model": "asap7",
         "pipeline_stages": "2",
     },
 )
