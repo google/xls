@@ -64,8 +64,8 @@ class SdcMcfScheduler final : public Scheduler {
   // Solves the SDC scheduling problem for the given parameters. Unlike
   // `SDCScheduler`, this method does not mutate the base constraint model on
   // failure, so the same scheduler instance remains reusable across calls.
-  // Detailed infeasibility explanation (`failure_behavior`) is not yet
-  // implemented; infeasible schedules currently return `InternalError`.
+  // When `failure_behavior.explain_infeasibility` is true, infeasible schedules
+  // are explained via a read-only pure-graph/MCF relaxation solver.
   absl::StatusOr<ScheduleCycleMap> Schedule(
       std::optional<int64_t> pipeline_stages, int64_t clock_period_ps,
       SchedulingFailureBehavior failure_behavior,
@@ -201,7 +201,14 @@ class SdcMcfScheduler final : public Scheduler {
       absl::Span<const int64_t> feasibility_dist,
       std::optional<int64_t> worst_case_throughput, int64_t obj_scale) const;
 
-  absl::Status BuildInfeasibleError() const;
+  absl::Status BuildInfeasibleError(
+      std::optional<int64_t> pipeline_stages, int64_t clock_period_ps,
+      SchedulingFailureBehavior failure_behavior,
+      std::optional<int64_t> worst_case_throughput,
+      absl::Span<const DiffEdge> timing_edges,
+      absl::Span<const ResolvedBackedge> backedges) const;
+
+  std::string VertexName(VertexId vertex) const;
 
   const ScheduleGraph& graph_;
   absl::flat_hash_map<Node*, int64_t> delay_map_;

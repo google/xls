@@ -40,6 +40,7 @@
 #include "xls/ir/node.h"
 #include "xls/ir/nodes.h"
 #include "xls/ir/proc_elaboration.h"
+#include "xls/ir/source_location.h"
 #include "xls/ir/type.h"
 #include "xls/ir/value.h"
 #include "xls/scheduling/schedule_graph.h"
@@ -52,8 +53,10 @@ namespace xls {
 namespace {
 
 using ::absl_testing::StatusIs;
+using ::testing::AllOf;
 using ::testing::DoubleNear;
 using ::testing::HasSubstr;
+using ::testing::Not;
 
 class UnitDelayEstimator : public DelayEstimator {
  public:
@@ -727,7 +730,8 @@ TEST_F(SdcMcfSchedulerTest,
       mcf_short->AddConstraints({NodeInCycleConstraint(dr.node(), 2)}));
   EXPECT_THAT(mcf_short->Schedule(/*pipeline_stages=*/1, /*clock_period_ps=*/2,
                                   SchedulingFailureBehavior{}),
-              StatusIs(absl::StatusCode::kInternal));
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("--pipeline_stages=3")));
 }
 
 TEST_F(SdcMcfSchedulerTest, SynchronousMultiProcScheduleGraphParity) {
@@ -796,12 +800,20 @@ TEST_F(SdcMcfSchedulerTest, CheckFeasibilityAndReuseAcrossInfeasibleCalls) {
   EXPECT_THAT(
       mcf->Schedule(/*pipeline_stages=*/1, /*clock_period_ps=*/2,
                     SchedulingFailureBehavior{.explain_infeasibility = true}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("--pipeline_stages=2")));
+
+  // With explain_infeasibility=false, returns InternalError.
+  EXPECT_THAT(
+      mcf->Schedule(/*pipeline_stages=*/1, /*clock_period_ps=*/2,
+                    SchedulingFailureBehavior{.explain_infeasibility = false}),
       StatusIs(absl::StatusCode::kInternal));
 
   // Non-positive pipeline_stages is infeasible.
-  EXPECT_THAT(mcf->Schedule(/*pipeline_stages=*/0, /*clock_period_ps=*/2,
-                            SchedulingFailureBehavior{}),
-              StatusIs(absl::StatusCode::kInternal));
+  EXPECT_THAT(
+      mcf->Schedule(/*pipeline_stages=*/0, /*clock_period_ps=*/2,
+                    SchedulingFailureBehavior{.explain_infeasibility = false}),
+      StatusIs(absl::StatusCode::kInternal));
 
   // Same scheduler instance remains reusable after failed solves!
   mcf->SetCheckFeasibility(true);
@@ -839,15 +851,30 @@ TEST_F(SdcMcfSchedulerTest,
       auto mcf, SdcMcfScheduler::Create(graph, delay_estimator, options));
 
   // Tight WCT = 1 with clock = 1ps (5 nodes along backedge) is infeasible.
-  EXPECT_THAT(mcf->Schedule(std::nullopt, /*clock_period_ps=*/1,
-                            SchedulingFailureBehavior{},
-                            /*worst_case_throughput=*/1),
-              StatusIs(absl::StatusCode::kInternal));
+  EXPECT_THAT(
+      mcf->Schedule(std::nullopt, /*clock_period_ps=*/1,
+                    SchedulingFailureBehavior{.explain_infeasibility = false},
+                    /*worst_case_throughput=*/1),
+      StatusIs(absl::StatusCode::kInternal));
 
-  // Clock period 0ps with 1ps node delay creates a negative self-loop.
-  EXPECT_THAT(mcf->Schedule(std::nullopt, /*clock_period_ps=*/0,
-                            SchedulingFailureBehavior{}),
-              StatusIs(absl::StatusCode::kInternal));
+  // With explain_infeasibility=true, suggests exact WCT=5 without mutating
+  // model.
+  EXPECT_THAT(
+      mcf->Schedule(std::nullopt, /*clock_period_ps=*/1,
+                    SchedulingFailureBehavior{.explain_infeasibility = true},
+                    /*worst_case_throughput=*/1),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               AllOf(HasSubstr("--worst_case_throughput=5"),
+                     Not(HasSubstr("--pipeline_stages")))));
+
+  // Clock period 0ps with 1ps node delay creates a negative self-loop inside
+  // the hard core, returning InternalError with the cycle details so
+  // clock-minimization recovery can run.
+  EXPECT_THAT(
+      mcf->Schedule(std::nullopt, /*clock_period_ps=*/0,
+                    SchedulingFailureBehavior{.explain_infeasibility = true}),
+      StatusIs(absl::StatusCode::kInternal,
+               HasSubstr("infeasible constraint cycle")));
 
   // Relaxing WCT = 4 and clock = 2ps succeeds on the same instance.
   XLS_ASSERT_OK_AND_ASSIGN(
@@ -1267,6 +1294,404 @@ TEST_F(SdcMcfSchedulerTest,
               StatusIs(absl::StatusCode::kInvalidArgument,
                        testing::HasSubstr("Node " + r.node()->GetName() +
                                           " has negative")));
+}
+
+TEST_F(SdcMcfSchedulerTest, ExplainInfeasibilityPerStateBackedgeSlackPool) {
+  auto p = CreatePackage();
+  Type* u32 = p->GetBitsType(32);
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_in,
+      p->CreateStreamingChannel("in", ChannelOps::kReceiveOnly, u32));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_out0,
+      p->CreateStreamingChannel("out0", ChannelOps::kSendOnly, u32));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_out1,
+      p->CreateStreamingChannel("out1", ChannelOps::kSendOnly, u32));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_out2,
+      p->CreateStreamingChannel("out2", ChannelOps::kSendOnly, u32));
+
+  ProcBuilder pb(TestName(), p.get());
+  BValue tkn = pb.Literal(Value::Token());
+  BValue state0 = pb.ReadStateElement("state0", Value(Bits(32)));
+  BValue state1 = pb.ReadStateElement("state1", Value(Bits(32)));
+  BValue state2 = pb.ReadStateElement("state2", Value(Bits(32)));
+
+  BValue send0 = pb.Send(ch_out0, tkn, state0);
+  BValue send1 = pb.Send(ch_out1, tkn, state1);
+  BValue send2 = pb.Send(ch_out2, tkn, state2);
+  BValue delay0 = pb.MinDelay(send0, /*delay=*/3);
+  BValue delay1 = pb.MinDelay(send1, /*delay=*/2);
+  BValue delay2 = pb.MinDelay(send2, /*delay=*/2);
+  BValue rcv =
+      pb.Receive(ch_in, /*token=*/pb.AfterAll({delay0, delay1, delay2}));
+  BValue rcv_data = pb.TupleIndex(rcv, 1, SourceInfo(), "rcv_data");
+  pb.Next(state0, rcv_data, std::nullopt, std::nullopt, SourceInfo(),
+          "next_state0");
+  pb.Next(state1, pb.Add(rcv_data, state1), std::nullopt, std::nullopt,
+          SourceInfo(), "next_state1");
+  pb.Next(state2, pb.Add(rcv_data, state2), std::nullopt, std::nullopt,
+          SourceInfo(), "next_state2");
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduleGraph graph,
+                           ScheduleGraph::Create(proc, {}));
+  UnitDelayEstimator delay_estimator;
+  SchedulingOptions options;
+  XLS_ASSERT_OK_AND_ASSIGN(
+      auto mcf, SdcMcfScheduler::Create(graph, delay_estimator, options));
+
+  // Invalid non-positive pool returns InvalidArgumentError.
+  EXPECT_THAT(
+      mcf->Schedule(/*pipeline_stages=*/1, /*clock_period_ps=*/10,
+                    SchedulingFailureBehavior{
+                        .explain_infeasibility = true,
+                        .infeasible_per_state_backedge_slack_pool = 0.0},
+                    /*worst_case_throughput=*/1),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("must be positive")));
+
+  // A positive pool so small that the per-edge weight `1 / pool` overflows
+  // `double` is rejected rather than producing NaN scores.
+  EXPECT_THAT(
+      mcf->Schedule(/*pipeline_stages=*/1, /*clock_period_ps=*/10,
+                    SchedulingFailureBehavior{
+                        .explain_infeasibility = true,
+                        .infeasible_per_state_backedge_slack_pool = 1e-310},
+                    /*worst_case_throughput=*/1),
+      StatusIs(absl::StatusCode::kInvalidArgument, HasSubstr("too small")));
+
+  // Without pool: suggests --pipeline_stages=4 and --worst_case_throughput=4.
+  EXPECT_THAT(
+      mcf->Schedule(/*pipeline_stages=*/1, /*clock_period_ps=*/10,
+                    SchedulingFailureBehavior{.explain_infeasibility = true},
+                    /*worst_case_throughput=*/1),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               AllOf(HasSubstr("--pipeline_stages=4"),
+                     HasSubstr("--worst_case_throughput=4"))));
+
+  // With pool = 3.0 + eps: suggests global WCT=3 plus 1 additional slack on
+  // state0 -> next_state0.
+  EXPECT_THAT(
+      mcf->Schedule(
+          /*pipeline_stages=*/1, /*clock_period_ps=*/10,
+          SchedulingFailureBehavior{
+              .explain_infeasibility = true,
+              .infeasible_per_state_backedge_slack_pool =
+                  3.0 + std::numeric_limits<double>::epsilon()},
+          /*worst_case_throughput=*/1),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               AllOf(HasSubstr("--pipeline_stages=4"),
+                     HasSubstr("--worst_case_throughput=3"),
+                     HasSubstr("looking at paths between state0 and "
+                               "next_state0 (needs 1 additional slack)"))));
+
+  // With pool = 3.0 + eps and worst_case_throughput = 2: suggests
+  // --worst_case_throughput=3 plus 1 additional slack on state0 -> next_state0,
+  // referring to "the specified throughput" (not "full throughput").
+  EXPECT_THAT(
+      mcf->Schedule(
+          /*pipeline_stages=*/1, /*clock_period_ps=*/10,
+          SchedulingFailureBehavior{
+              .explain_infeasibility = true,
+              .infeasible_per_state_backedge_slack_pool =
+                  3.0 + std::numeric_limits<double>::epsilon()},
+          /*worst_case_throughput=*/2),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               AllOf(HasSubstr("the specified throughput"),
+                     Not(HasSubstr("full throughput")),
+                     HasSubstr("--pipeline_stages=4"),
+                     HasSubstr("--worst_case_throughput=3"),
+                     HasSubstr("looking at paths between state0 and "
+                               "next_state0 (needs 1 additional slack)"))));
+
+  // With no pipeline_stages specified and large pool (so only per-edge slack
+  // is needed, `problems` starts empty): safely reports per-edge slacks without
+  // mutating the base scheduler.
+  EXPECT_THAT(
+      mcf->Schedule(/*pipeline_stages=*/std::nullopt, /*clock_period_ps=*/10,
+                    SchedulingFailureBehavior{
+                        .explain_infeasibility = true,
+                        .infeasible_per_state_backedge_slack_pool = 100.0},
+                    /*worst_case_throughput=*/1),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               AllOf(HasSubstr("looking at paths between state0 and "
+                               "next_state0 (needs 3 additional slack)"),
+                     Not(HasSubstr("--pipeline_stages")))));
+
+  // When a feasible large `pipeline_stages` overflows the per-edge MCF cost
+  // range, backedge relaxation falls back to the already-computed global slack
+  // instead of failing with `ResourceExhaustedError`.
+  EXPECT_THAT(
+      mcf->Schedule(/*pipeline_stages=*/int64_t{600'000'000'000'000'000},
+                    /*clock_period_ps=*/10,
+                    SchedulingFailureBehavior{
+                        .explain_infeasibility = true,
+                        .infeasible_per_state_backedge_slack_pool = 100.0},
+                    /*worst_case_throughput=*/1),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               AllOf(HasSubstr("--worst_case_throughput=4"),
+                     Not(HasSubstr("additional slack")))));
+
+  // Base model was not mutated: a feasible solve on the same instance succeeds.
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ScheduleCycleMap feasible_map,
+      mcf->Schedule(/*pipeline_stages=*/4, /*clock_period_ps=*/10,
+                    SchedulingFailureBehavior{.explain_infeasibility = true},
+                    /*worst_case_throughput=*/4));
+  EXPECT_EQ(feasible_map.at(state0.node()), 0);
+}
+
+TEST_F(SdcMcfSchedulerTest, ExplainInfeasibilityIOConstraintsAndCombined) {
+  auto p = CreatePackage();
+  Type* u32 = p->GetBitsType(32);
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_in,
+      p->CreateStreamingChannel("in", ChannelOps::kReceiveOnly, u32));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_out,
+      p->CreateStreamingChannel("out", ChannelOps::kSendOnly, u32));
+
+  ProcBuilder pb(TestName(), p.get());
+  BValue tkn = pb.Literal(Value::Token());
+  BValue rcv = pb.Receive(ch_in, tkn);
+  BValue delay = pb.MinDelay(pb.TupleIndex(rcv, 0), /*delay=*/3);
+  BValue send = pb.Send(ch_out, delay, pb.TupleIndex(rcv, 1));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduleGraph graph,
+                           ScheduleGraph::Create(proc, {}));
+  UnitDelayEstimator delay_estimator;
+  SchedulingOptions options;
+  XLS_ASSERT_OK_AND_ASSIGN(
+      auto mcf, SdcMcfScheduler::Create(graph, delay_estimator, options));
+  // Require send - rcv <= 1 even though MinDelay forces send - rcv >= 3.
+  XLS_ASSERT_OK(mcf->AddConstraints(
+      {IOConstraint("in", IODirection::kReceive, "out", IODirection::kSend,
+                    /*minimum_latency=*/0, /*maximum_latency=*/1)}));
+
+  // Unconstrained pipeline_stages -> pure I/O constraint explanation.
+  EXPECT_THAT(
+      mcf->Schedule(/*pipeline_stages=*/std::nullopt, /*clock_period_ps=*/10,
+                    SchedulingFailureBehavior{.explain_infeasibility = true}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               AllOf(HasSubstr("cannot satisfy the given I/O constraints"),
+                     HasSubstr("{in→out with maximum latency ≥ 3}"))));
+
+  // Constrained pipeline_stages=2 ALSO fails -> reports both pipeline_stages=4
+  // AND the I/O relaxation without silently suppressing I/O diagnostics.
+  EXPECT_THAT(
+      mcf->Schedule(/*pipeline_stages=*/2, /*clock_period_ps=*/10,
+                    SchedulingFailureBehavior{.explain_infeasibility = true}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               AllOf(HasSubstr("--pipeline_stages=4"),
+                     HasSubstr("{in→out with maximum latency ≥ 3}"))));
+
+  // A scheduler with a satisfiable IOConstraint remains reusable after a
+  // stage-limited infeasible explanation.
+  XLS_ASSERT_OK_AND_ASSIGN(
+      auto reusable_mcf,
+      SdcMcfScheduler::Create(graph, delay_estimator, options));
+  XLS_ASSERT_OK(reusable_mcf->AddConstraints(
+      {IOConstraint("in", IODirection::kReceive, "out", IODirection::kSend,
+                    /*minimum_latency=*/0, /*maximum_latency=*/3)}));
+  EXPECT_THAT(reusable_mcf->Schedule(
+                  /*pipeline_stages=*/2, /*clock_period_ps=*/10,
+                  SchedulingFailureBehavior{.explain_infeasibility = true}),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("--pipeline_stages=4")));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ScheduleCycleMap feasible_map,
+      reusable_mcf->Schedule(
+          /*pipeline_stages=*/4, /*clock_period_ps=*/10,
+          SchedulingFailureBehavior{.explain_infeasibility = true}));
+  EXPECT_EQ(feasible_map.at(send.node()) - feasible_map.at(rcv.node()), 3);
+}
+
+TEST_F(SdcMcfSchedulerTest, ExplainInfeasibilityIOMinimumLatencyMultiPair) {
+  auto p = CreatePackage();
+  Type* u32 = p->GetBitsType(32);
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_in,
+      p->CreateStreamingChannel("in", ChannelOps::kReceiveOnly, u32));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_out,
+      p->CreateStreamingChannel("out", ChannelOps::kSendOnly, u32));
+
+  ProcBuilder pb(TestName(), p.get());
+  BValue tkn = pb.Literal(Value::Token());
+  BValue r1 = pb.Receive(ch_in, tkn);
+  BValue s1 = pb.Send(ch_out, pb.TupleIndex(r1, 0), pb.TupleIndex(r1, 1));
+  BValue r2 = pb.Receive(ch_in, s1);
+  pb.Send(ch_out, pb.TupleIndex(r2, 0), pb.TupleIndex(r2, 1));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduleGraph graph,
+                           ScheduleGraph::Create(proc, {}));
+  UnitDelayEstimator delay_estimator;
+  SchedulingOptions options;
+  XLS_ASSERT_OK_AND_ASSIGN(
+      auto mcf, SdcMcfScheduler::Create(graph, delay_estimator, options));
+  // `s1` precedes `r2`, so `s1 - r2 <= 0`; requiring minimum latency 2 across
+  // all (in -> out) pairs (4 pairs, exercising multi-pair LCM scaling and
+  // `min_slack > 0` relaxation) forces relaxing minimum latency to <= 0.
+  XLS_ASSERT_OK(mcf->AddConstraints(
+      {IOConstraint("in", IODirection::kReceive, "out", IODirection::kSend,
+                    /*minimum_latency=*/2, /*maximum_latency=*/10)}));
+  EXPECT_THAT(
+      mcf->Schedule(/*pipeline_stages=*/std::nullopt, /*clock_period_ps=*/10,
+                    SchedulingFailureBehavior{.explain_infeasibility = true}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               AllOf(HasSubstr("cannot satisfy the given I/O constraints"),
+                     HasSubstr("{in→out with minimum latency ≤ 0}"))));
+}
+
+TEST_F(SdcMcfSchedulerTest,
+       ExplainInfeasibilityIORelaxationCostRangeFallsBackToCycle) {
+  auto p = CreatePackage();
+  Type* u32 = p->GetBitsType(32);
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_in,
+      p->CreateStreamingChannel("in", ChannelOps::kReceiveOnly, u32));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_out,
+      p->CreateStreamingChannel("out", ChannelOps::kSendOnly, u32));
+
+  ProcBuilder pb(TestName(), p.get());
+  BValue tkn = pb.Literal(Value::Token());
+  BValue r1 = pb.Receive(ch_in, tkn);
+  BValue s1 = pb.Send(ch_out, pb.TupleIndex(r1, 0), pb.TupleIndex(r1, 1));
+  BValue r2 = pb.Receive(ch_in, s1);
+  pb.Send(ch_out, pb.TupleIndex(r2, 0), pb.TupleIndex(r2, 1));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduleGraph graph,
+                           ScheduleGraph::Create(proc, {}));
+  UnitDelayEstimator delay_estimator;
+  SchedulingOptions options;
+  XLS_ASSERT_OK_AND_ASSIGN(
+      auto mcf, SdcMcfScheduler::Create(graph, delay_estimator, options));
+  // A minimum latency this large passes the `(num_vertices + 1)` cost check
+  // but exceeds OR-Tools' `INT64_MAX / (2 * (num_nodes + 3))` scaled cost
+  // range, so the relaxation must fall back to reporting the I/O cycle rather
+  // than failing with an internal OR-Tools status.
+  XLS_ASSERT_OK(mcf->AddConstraints(
+      {IOConstraint("in", IODirection::kReceive, "out", IODirection::kSend,
+                    /*minimum_latency=*/int64_t{600'000'000'000'000'000},
+                    /*maximum_latency=*/std::numeric_limits<int64_t>::max())}));
+  EXPECT_THAT(
+      mcf->Schedule(/*pipeline_stages=*/std::nullopt, /*clock_period_ps=*/10,
+                    SchedulingFailureBehavior{.explain_infeasibility = true}),
+      StatusIs(absl::StatusCode::kInternal,
+               HasSubstr("infeasible I/O constraint cycle")));
+}
+
+TEST_F(SdcMcfSchedulerTest, ExplainInfeasibilityReportsMultiNodeHardCoreCycle) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(32));
+  BValue a = fb.Negate(x, SourceInfo(), "a");
+  BValue b = fb.Not(a, SourceInfo(), "b");
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(b));
+
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduleGraph graph, ScheduleGraph::Create(f, {}));
+  UnitDelayEstimator delay_estimator;
+  SchedulingOptions options;
+  XLS_ASSERT_OK_AND_ASSIGN(
+      auto mcf, SdcMcfScheduler::Create(graph, delay_estimator, options));
+  // Hard-core conflict across multiple vertices: `a -> b` requires `b >= a`,
+  // while `NodeInCycleConstraint` pins `a == 2` and `b == 0`.
+  XLS_ASSERT_OK(mcf->AddConstraints({NodeInCycleConstraint(a.node(), 2),
+                                     NodeInCycleConstraint(b.node(), 0)}));
+  EXPECT_THAT(
+      mcf->Schedule(/*pipeline_stages=*/std::nullopt, /*clock_period_ps=*/10,
+                    SchedulingFailureBehavior{.explain_infeasibility = true}),
+      StatusIs(absl::StatusCode::kInternal,
+               AllOf(HasSubstr("infeasible constraint cycle"),
+                     HasSubstr("a -> b"), HasSubstr("anchor"))));
+}
+
+TEST_F(SdcMcfSchedulerTest,
+       ExplainInfeasibilityFixedPipelineStagesConflictsWithMaxIoLatency) {
+  auto p = CreatePackage();
+  Type* u32 = p->GetBitsType(32);
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_in,
+      p->CreateStreamingChannel("in", ChannelOps::kReceiveOnly, u32));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_out,
+      p->CreateStreamingChannel("out", ChannelOps::kSendOnly, u32));
+  ProcBuilder pb(TestName(), p.get());
+  BValue tok = pb.Literal(Value::Token());
+  BValue rcv = pb.Receive(ch_in, tok);
+  pb.Send(ch_out, pb.TupleIndex(rcv, 0), pb.TupleIndex(rcv, 1));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduleGraph graph,
+                           ScheduleGraph::Create(proc, {}));
+  UnitDelayEstimator delay_estimator;
+  SchedulingOptions options;
+  XLS_ASSERT_OK_AND_ASSIGN(
+      auto mcf, SdcMcfScheduler::Create(graph, delay_estimator, options));
+  // With RecvsFirstSendsLast and pipeline_stages == 5, `x[send] - x[recv] >= 4`
+  // conflicts with the I/O maximum latency of 1. The explainer must keep the
+  // `last_stage >= pipeline_stages - 1` lower bound hard and explain the I/O
+  // conflict instead of falling through to UnknownError.
+  XLS_ASSERT_OK(mcf->AddConstraints({
+      RecvsFirstSendsLastConstraint(),
+      IOConstraint("in", IODirection::kReceive, "out", IODirection::kSend,
+                   /*minimum_latency=*/0, /*maximum_latency=*/1),
+  }));
+  EXPECT_THAT(
+      mcf->Schedule(/*pipeline_stages=*/5, /*clock_period_ps=*/10,
+                    SchedulingFailureBehavior{.explain_infeasibility = true}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               AllOf(HasSubstr("cannot satisfy the given I/O constraints"),
+                     HasSubstr("maximum latency"))));
+}
+
+TEST_F(SdcMcfSchedulerTest,
+       ExplainInfeasibilityHandlesInt64MaxThroughputLimitWithoutOverflow) {
+  auto p = CreatePackage();
+  ProcBuilder pb(TestName(), p.get());
+  BStateElement s_tight = pb.StateElement("s_tight", Value(UBits(0, 32)));
+  BStateElement s_huge = pb.StateElement("s_huge", Value(UBits(0, 32)));
+  BValue r_tight = pb.StateRead(s_tight, /*predicate=*/std::nullopt,
+                                /*label=*/"r_tight");
+  BValue a1 = pb.Add(r_tight, pb.Literal(UBits(1, 32)));
+  BValue a2 = pb.Add(a1, pb.Literal(UBits(2, 32)));
+  pb.Next(s_tight, a2, /*predicate=*/std::nullopt, /*label=*/"n_tight");
+  BValue r_huge = pb.StateRead(s_huge);
+  pb.Next(s_huge, r_huge);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduleGraph graph,
+                           ScheduleGraph::Create(proc, {}));
+  ConstantOneDelayEstimator delay_estimator;
+  SchedulingOptions options;
+  options.arc_worst_case_throughput({{{"n_tight", "r_tight"}, 1}});
+  XLS_ASSERT_OK_AND_ASSIGN(
+      auto mcf, SdcMcfScheduler::Create(graph, delay_estimator, options));
+
+  constexpr int64_t kMaxWct = std::numeric_limits<int64_t>::max();
+  // Both shared-slack and per-state slack-pool modes must handle `INT64_MAX`
+  // throughput bounds without signed overflow or failing `final_res.feasible`.
+  EXPECT_THAT(
+      mcf->Schedule(/*pipeline_stages=*/std::nullopt, /*clock_period_ps=*/1,
+                    SchedulingFailureBehavior{.explain_infeasibility = true},
+                    /*worst_case_throughput=*/kMaxWct),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("cannot achieve the specified throughput")));
+  EXPECT_THAT(
+      mcf->Schedule(/*pipeline_stages=*/std::nullopt, /*clock_period_ps=*/1,
+                    SchedulingFailureBehavior{
+                        .explain_infeasibility = true,
+                        .infeasible_per_state_backedge_slack_pool = 1.0,
+                    },
+                    /*worst_case_throughput=*/kMaxWct),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("cannot achieve the specified throughput")));
 }
 
 }  // namespace
