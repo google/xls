@@ -1,0 +1,13 @@
+diff --git a/driver/main.c b/driver/main.c
+--- a/driver/main.c
++++ b/driver/main.c
+@@ -59,6 +59,9 @@ const char HELP[] =
+ #include <string.h>
+ #include <errno.h>
+ #include <assert.h>
++#ifdef __APPLE__
++#include <mach-o/dyld.h>
++#endif
+ 
+ #include <sys/types.h>
+ #ifdef HAVE_SYS_WAIT_H

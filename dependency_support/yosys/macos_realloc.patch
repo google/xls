@@ -1,0 +1,12 @@
+diff --git a/libs/minisat/Vec.h b/libs/minisat/Vec.h
+--- a/libs/minisat/Vec.h
++++ b/libs/minisat/Vec.h
+@@ -101,7 +101,7 @@ void vec<T,_Size>::capacity(Size min_cap) {
+     if ( ((size_max <= std::numeric_limits<int>::max()) && (add > size_max - cap))
+     ||   (
+-#ifdef _DEFAULT_SOURCE
++#if defined(_DEFAULT_SOURCE) && !defined(__APPLE__)
+             ((data = (T*)::reallocarray(data, (cap += add), sizeof(T))) == NULL)
+ #else
+             ((data = (T*)::realloc(data, (cap += add) * sizeof(T))) == NULL) 
+ #endif
