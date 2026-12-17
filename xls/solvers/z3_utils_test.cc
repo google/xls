@@ -333,5 +333,32 @@ TEST_F(Z3UtilsTest, IntervalConstraint) {
   EXPECT_LE(param_value.bits().ToUint64().value(), 20);
 }
 
+TEST_F(Z3UtilsTest, ZeroBitIntervalConstraintMatchesSetMembership) {
+  // bits[0] has exactly one value. A constraint built from a set must be
+  // satisfiable iff that value is in the set: the maximal zero-bit set {0} is
+  // satisfiable, and the empty set is not.
+  Package p("test_pkg");
+  Z3_sort empty_sort = TypeToSort(ctx_, *p.GetBitsType(0));
+  Z3_ast param = Z3_mk_const(ctx_, Z3_mk_string_symbol(ctx_, "p"), empty_sort);
+
+  IntervalSet maximal_zero_bit = IntervalSet::Maximal(0);
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Z3_ast maximal_constraint,
+      IntervalSetToZ3Constraint(ctx_, param, maximal_zero_bit));
+  Z3_solver_push(ctx_, solver_);
+  Z3_solver_assert(ctx_, solver_, maximal_constraint);
+  EXPECT_EQ(Z3_solver_check(ctx_, solver_), Z3_L_TRUE);
+  Z3_solver_pop(ctx_, solver_, 1);
+
+  IntervalSet empty_zero_bit(0);
+  empty_zero_bit.Normalize();
+  ASSERT_TRUE(empty_zero_bit.IsEmpty());
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Z3_ast empty_constraint,
+      IntervalSetToZ3Constraint(ctx_, param, empty_zero_bit));
+  Z3_solver_assert(ctx_, solver_, empty_constraint);
+  EXPECT_EQ(Z3_solver_check(ctx_, solver_), Z3_L_FALSE);
+}
+
 }  // namespace
 }  // namespace xls::solvers::z3

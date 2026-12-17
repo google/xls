@@ -31,6 +31,7 @@
 #include "absl/types/span.h"
 #include "re2/re2.h"
 #include "xls/common/source_location.h"
+#include "xls/common/status/ret_check.h"
 #include "xls/common/status/status_macros.h"
 #include "xls/ir/bits.h"
 #include "xls/ir/bits_ops.h"
@@ -421,14 +422,15 @@ absl::StatusOr<Z3_ast> IntervalSetToZ3Constraint(Z3_context ctx,
   if (intervals.IsMaximal()) {
     return Z3_mk_true(ctx);
   }
-  int64_t bit_count = intervals.BitCount();
-  if (bit_count == 0) {
-    return Z3_mk_true(ctx);
-  }
-
+  // An empty set admits no value, so the constraint is unsatisfiable at every
+  // width.
   if (intervals.IsEmpty()) {
     return Z3_mk_false(ctx);
   }
+  // bits[0] has exactly one value, so every normalized 0-bit IntervalSet is
+  // either maximal ({0}, handled above since Interval::IsMaximal() is true for
+  // all 0-bit intervals) or empty (handled above, yielding `false`).
+  XLS_RET_CHECK_GT(intervals.BitCount(), 0);
 
   std::vector<Z3_ast> interval_constraints;
   for (const Interval& interval : intervals.Intervals()) {
