@@ -187,14 +187,18 @@ class ChannelScope {
   // given parameter or proc member at the overall DSLX->IR conversion
   // boundary. Channels at the boundary have only a send or receive side. The
   // channel name comes from `name` if given (in which case it must have been
-  // reserved via `ReserveSetName`), or else `param_or_member`.
+  // reserved via `ReserveSetName`), or else `param_or_member`. An array
+  // element whose index suffix (e.g. `1_0`) is in `element_channel_names` gets
+  // that exact channel name, but is still found by its index.
   absl::StatusOr<ChannelOrArray> DefineBoundaryChannelOrArray(
       std::variant<const Param*, const StructMemberNode*> param_or_member,
       TypeInfo* type_info,
       std::optional<ChannelConfig> channel_config = std::nullopt,
       std::optional<ChannelStrictness> strictness = std::nullopt,
       std::optional<FlowControl> flow_control = std::nullopt,
-      std::optional<std::string_view> name = std::nullopt);
+      std::optional<std::string_view> name = std::nullopt,
+      const absl::flat_hash_map<std::string, std::string>&
+          element_channel_names = {});
 
   // Associates `name_def` as an alias of the channel or array defined by the
   // given `decl` that was previously passed to `DefineChannelOrArray`. This
@@ -246,6 +250,8 @@ class ChannelScope {
       std::optional<FlowControl> flow_control = std::nullopt);
 
  private:
+  // An array element whose index suffix is in `element_channel_names` gets that
+  // exact channel name; the others are named after the array and the suffix.
   absl::StatusOr<ChannelOrArray> DefineChannelOrArrayInternal(
       std::string_view short_name, ChannelOps ops, xls::Type* type,
       std::optional<ChannelConfig> channel_config,
@@ -253,7 +259,9 @@ class ChannelScope {
       bool interface_channel = false,
       std::optional<ChannelStrictness> strictness = std::nullopt,
       std::optional<FlowControl> flow_control = std::nullopt,
-      bool is_reserved_name = false);
+      bool is_reserved_name = false,
+      const absl::flat_hash_map<std::string, std::string>&
+          element_channel_names = {});
 
   absl::Status DefineProtoChannelOrArray(
       ChannelOrArray array, dslx::ChannelTypeAnnotation* type_annot,

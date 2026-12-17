@@ -2204,6 +2204,38 @@ impl Top {
                   "can name the channels it connects.")));
 }
 
+TEST(TypecheckV2ProcTest, SpawnedProcNamingOwnPortArrayIsRejected) {
+  EXPECT_THAT(R"(
+#![feature(io_objects)]
+proc Child { ins: Source<u32>[2] }
+impl Child {
+  fn new() -> Self {
+    let c = Child {};
+    const for (i, _) in u32:0..u32:2 {
+      c.ins[i].set_name("child_in");
+    }(());
+    c
+  }
+}
+proc Top { to_c: Sink<u32>[2] }
+impl Top {
+  fn new() -> Self {
+    let top = Top {};
+    let c = Child::new();
+    const for (i, _) in u32:0..u32:2 {
+      top.to_c[i].bind(c.ins[i]);
+    }(());
+    c.spawn();
+    top
+  }
+}
+)",
+              TypecheckFails(HasSubstr(
+                  "`Top` spawns `Child`, which names its own port with "
+                  "`c.ins[i].set_name(\"child_in\")`; only the spawning proc "
+                  "can name the channels it connects.")));
+}
+
 TEST(TypecheckV2ProcTest, ProcDefWithArrayTypeAliasState) {
   EXPECT_THAT(R"(
 #![feature(explicit_state_access)]

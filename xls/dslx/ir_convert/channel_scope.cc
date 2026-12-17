@@ -202,7 +202,9 @@ absl::StatusOr<ChannelOrArray> ChannelScope::DefineChannelOrArrayInternal(
     std::optional<ChannelConfig> channel_config,
     const std::optional<std::vector<Expr*>>& dims, bool interface_channel,
     std::optional<ChannelStrictness> strictness,
-    std::optional<FlowControl> flow_control, bool is_reserved_name) {
+    std::optional<FlowControl> flow_control, bool is_reserved_name,
+    const absl::flat_hash_map<std::string, std::string>&
+        element_channel_names) {
   XLS_ASSIGN_OR_RETURN(
       std::string base_channel_name,
       CreateUniqueBaseChannelName(short_name, is_reserved_name));
@@ -218,13 +220,15 @@ absl::StatusOr<ChannelOrArray> ChannelScope::DefineChannelOrArrayInternal(
   XLS_ASSIGN_OR_RETURN(std::vector<std::string> suffixes,
                        CreateAllArrayElementSuffixes(*dims));
   for (const std::string& suffix : suffixes) {
-    std::string channel_name =
+    std::string key =
         absl::StrCat(base_channel_name, kNameAndDimsSeparator, suffix);
+    auto it = element_channel_names.find(suffix);
     XLS_ASSIGN_OR_RETURN(
         ChannelRef channel,
-        CreateChannel(channel_name, ops, type, channel_config,
-                      interface_channel, strictness, flow_control));
-    array->AddChannel(channel_name, channel);
+        CreateChannel(it != element_channel_names.end() ? it->second : key, ops,
+                      type, channel_config, interface_channel, strictness,
+                      flow_control));
+    array->AddChannel(key, channel);
   }
   return array;
 }
@@ -289,7 +293,9 @@ absl::StatusOr<ChannelOrArray> ChannelScope::DefineBoundaryChannelOrArray(
     TypeInfo* type_info, std::optional<ChannelConfig> channel_config,
     std::optional<ChannelStrictness> strictness,
     std::optional<FlowControl> flow_control,
-    std::optional<std::string_view> name) {
+    std::optional<std::string_view> name,
+    const absl::flat_hash_map<std::string, std::string>&
+        element_channel_names) {
   XLS_RET_CHECK(function_context_.has_value());
   std::string_view short_name;
   ChannelTypeAnnotation* type_annot = nullptr;
@@ -321,7 +327,7 @@ absl::StatusOr<ChannelOrArray> ChannelScope::DefineBoundaryChannelOrArray(
       DefineChannelOrArrayInternal(
           short_name, op, ir_type, channel_config, type_annot->dims(),
           /*interface_channel=*/true, strictness, flow_control,
-          /*is_reserved_name=*/name.has_value()));
+          /*is_reserved_name=*/name.has_value(), element_channel_names));
   XLS_RETURN_IF_ERROR(DefineProtoChannelOrArray(channel_or_array, type_annot,
                                                 ir_type, type_info));
   return channel_or_array;

@@ -284,6 +284,57 @@ TEST_P(ChannelScopeTest, DefineBoundaryOutputChannelArray) {
   }
 }
 
+// An element with an entry in `element_channel_names` gets that exact name and
+// is still found by its index.
+TEST_P(ChannelScopeTest, DefineBoundaryChannelArrayWithElementChannelNames) {
+  std::vector<Expr*> dims = {MakeU32("2")};
+  Param* param = MakeU32Param("the_channel", ChannelDirection::kIn, dims);
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ChannelOrArray result,
+      scope_->DefineBoundaryChannelOrArray(
+          param, type_info_, /*channel_config=*/std::nullopt,
+          /*strictness=*/std::nullopt, /*flow_control=*/std::nullopt,
+          /*name=*/std::nullopt,
+          /*element_channel_names=*/{{"1", "named_element"}}));
+  ASSERT_TRUE(std::holds_alternative<ChannelArray*>(result));
+  if (GetParam()) {
+    EXPECT_THAT(conv_.interface.channels(),
+                ElementsAre(EqualsProto(R"pb(
+                              name: "_the_channel__0"
+                              type { type_enum: BITS bit_count: 32 }
+                              direction: IN
+                            )pb"),
+                            EqualsProto(R"pb(
+                              name: "named_element"
+                              type { type_enum: BITS bit_count: 32 }
+                              direction: IN
+                            )pb")));
+  } else {
+    EXPECT_THAT(conv_.interface.channels(),
+                ElementsAre(EqualsProto(R"pb(
+                              name: "the_package__the_channel__0"
+                              type { type_enum: BITS bit_count: 32 }
+                              direction: IN
+                            )pb"),
+                            EqualsProto(R"pb(
+                              name: "named_element"
+                              type { type_enum: BITS bit_count: 32 }
+                              direction: IN
+                            )pb")));
+  }
+
+  NameDef* array_def = module_->Make<NameDef>(Span::Fake(), "arr", nullptr);
+  XLS_ASSERT_OK(
+      scope_->AssociateWithExistingChannelOrArray(ProcId{}, array_def, result));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      ChannelRef channel_ref,
+      scope_->GetChannelForArrayIndex(
+          ProcId{},
+          CreateIndexOp(module_->Make<NameRef>(Span::Fake(), "arr", array_def),
+                        {"1"})));
+  EXPECT_EQ(ChannelRefName(channel_ref), "named_element");
+}
+
 TEST_P(ChannelScopeTest, AssociateWithExistingChannelDecl) {
   ChannelDecl* decl = MakeU32ChannelDecl("the_channel");
   XLS_ASSERT_OK_AND_ASSIGN(ChannelOrArray result,

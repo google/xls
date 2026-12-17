@@ -4121,18 +4121,6 @@ void FunctionConverter::PopulateChannelOrArrayIdToObject(
   }
 }
 
-absl::Status FunctionConverter::CheckArrayElementNotNamed(
-    absl::optional_ref<const IoObjectName> name) const {
-  if (!name.has_value()) {
-    return absl::OkStatus();
-  }
-  return IrConversionErrorStatus(
-      name->origin->span(),
-      "A channel that connects to an element of an io object array can't be "
-      "named yet.",
-      file_table());
-}
-
 void FunctionConverter::ComputeElementChannelNames(
     const ProcDef* proc_def,
     const InterpValue::ProcInitializer& canonical_initializer,
@@ -4331,10 +4319,22 @@ absl::Status FunctionConverter::DefineProcDefChannelOrArray(
     const bool is_member = definer->kind() == AstNodeKind::kStructMember;
     const ChannelManager& channel_manager =
         current_type_info_->channel_manager();
+    // A name given to an element of a member array that `proc_def` doesn't
+    // bind names that element's port. The other elements keep their default
+    // names.
+    absl::flat_hash_map<std::string, std::string> element_port_names;
     if (is_member && value.IsChannelArray()) {
-      for (const InterpValue& channel_ref : GetLeafChannelReferences(value)) {
-        XLS_RETURN_IF_ERROR(CheckArrayElementNotNamed(
-            channel_manager.GetName(proc_def, channel_ref)));
+      std::vector<std::pair<InterpValue, std::string>> elements;
+      AppendChannelArrayLeavesWithSuffixes(value, /*suffix=*/"", elements);
+      for (const auto& [element, suffix] : elements) {
+        auto it = element_channel_names_.find(GetChannelOrArrayId(element));
+        if (it == element_channel_names_.end()) {
+          continue;
+        }
+        XLS_ASSIGN_OR_RETURN(std::string base_channel_name,
+                             channel_scope_->CreateUniqueBaseChannelName(
+                                 it->second.name, /*is_reserved_name=*/true));
+        element_port_names.emplace(suffix, std::move(base_channel_name));
       }
     }
     // A name given to a member that `proc_def` doesn't bind names its port.
@@ -4350,7 +4350,8 @@ absl::Status FunctionConverter::DefineProcDefChannelOrArray(
             /* channel_config= */ std::nullopt, strictness, flow_control,
             port_name.has_value()
                 ? std::optional<std::string_view>(port_name->name)
-                : std::nullopt));
+                : std::nullopt,
+            element_port_names));
   }
   SetNodeToChannelOrArray(node, channel_or_array);
 
@@ -4467,43 +4468,48 @@ absl::Status FunctionConverter::InitProcDefChannels(
                                                 GetParametricEnv());
   channel_scope_ = proc_def_channel_scope_.get();
 
-  // Reserve all explicit `set_name` names (both bound channels and own
-  // non-array ports) before defining any channels so collision checks are
-  // independent of member or `spawn()` order and unnamed channels never claim a
-  // reserved name.
+  // Reserve all explicit `set_name` names (both bound channels and own ports)
+  // before defining any channels so collision checks are independent of member
+  // or `spawn()` order and unnamed channels never claim a reserved name.
   absl::flat_hash_set<std::pair<int64_t, std::string_view>>
       reserved_shared_array_names;
-  const ChannelManager& channel_manager = current_type_info_->channel_manager();
-  for (const ImplicitChannelDecl* decl :
-       channel_manager.GetNamedImplicitChannelDecls(proc_def)) {
-    const ElementChannelName* element_name = FindElementChannelName(*decl);
+  auto reserve_name =
+      [&](const IoObjectName& name,
+          const ElementChannelName* element_name) -> absl::Status {
     if (element_name != nullptr &&
         element_name->shared_by_array_id.has_value() &&
         reserved_shared_array_names
-            .emplace(*element_name->shared_by_array_id, decl->name->name)
+            .emplace(*element_name->shared_by_array_id, name.name)
             .second) {
-      XLS_RETURN_IF_ERROR(channel_scope_->ReserveSetName(
-          decl->name->name, decl->name->origin, proc_def));
+      XLS_RETURN_IF_ERROR(
+          channel_scope_->ReserveSetName(name.name, name.origin, proc_def));
     }
     std::string_view final_name = element_name != nullptr
                                       ? std::string_view(element_name->name)
-                                      : std::string_view(decl->name->name);
-    XLS_RETURN_IF_ERROR(channel_scope_->ReserveSetName(
-        final_name, decl->name->origin, proc_def));
+                                      : std::string_view(name.name);
+    return channel_scope_->ReserveSetName(final_name, name.origin, proc_def);
+  };
+  const ChannelManager& channel_manager = current_type_info_->channel_manager();
+  for (const ImplicitChannelDecl* decl :
+       channel_manager.GetNamedImplicitChannelDecls(proc_def)) {
+    XLS_RETURN_IF_ERROR(
+        reserve_name(*decl->name, FindElementChannelName(*decl)));
   }
   for (const InterpValue& initializer : canonical_initializer.members()) {
-    if (!initializer.IsChannelReference()) {
-      continue;
-    }
-    if (channel_manager.GetImplicitChannelDecl(proc_def, initializer)
-            .has_value()) {
-      continue;
-    }
-    if (absl::optional_ref<const IoObjectName> port_name =
-            channel_manager.GetName(proc_def, initializer);
-        port_name.has_value()) {
-      XLS_RETURN_IF_ERROR(channel_scope_->ReserveSetName(
-          port_name->name, port_name->origin, proc_def));
+    for (const InterpValue& element : GetLeafChannelReferences(initializer)) {
+      if (channel_manager.GetImplicitChannelDecl(proc_def, element)
+              .has_value()) {
+        continue;
+      }
+      absl::optional_ref<const IoObjectName> port_name =
+          channel_manager.GetName(proc_def, element);
+      if (!port_name.has_value()) {
+        continue;
+      }
+      auto it = element_channel_names_.find(GetChannelOrArrayId(element));
+      XLS_RETURN_IF_ERROR(reserve_name(
+          *port_name,
+          it != element_channel_names_.end() ? &it->second : nullptr));
     }
   }
 

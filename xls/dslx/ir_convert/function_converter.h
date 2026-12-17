@@ -599,10 +599,6 @@ class FunctionConverter {
                                                   const TypeInfo* ti);
   void PopulateChannelOrArrayIdToObject(const InterpValue& value,
                                         const ChannelOrArray& channel_or_array);
-  // Returns an error if `name` is set, since naming an element of a proc's own
-  // io object port array is not supported.
-  absl::Status CheckArrayElementNotNamed(
-      absl::optional_ref<const IoObjectName> name) const;
   // Precomputes channel names in `element_channel_names_` for all io object
   // arrays visible to `proc_def` (its own members and `spawnees`' members).
   void ComputeElementChannelNames(

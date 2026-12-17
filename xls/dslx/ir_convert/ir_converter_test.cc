@@ -9645,20 +9645,220 @@ impl Top {
                                  "`Top`.")));
 }
 
-TEST_F(IrConverterTest, ProcDefSetNameOnPortArrayElementIsError) {
-  EXPECT_THAT(ConvertModuleForTest(R"(#![feature(io_objects)]
+// A child proc with a 2-element io object array of each direction.
+constexpr std::string_view kIoLoopbackArrayProc = R"(#![feature(io_objects)]
+proc LoopbackArray { ins: Source<u32>[2], outs: Sink<u32>[2] }
+impl LoopbackArray {
+  fn new() -> Self { LoopbackArray {} }
+}
+)";
+
+// Naming every element of a port array the same is like naming the member.
+TEST_F(IrConverterTest, ProcDefSetNameOnPortArrayElementsMatchesMemberName) {
+  XLS_ASSERT_OK_AND_ASSIGN(std::string named_ir,
+                           ConvertModuleForTest(R"(#![feature(io_objects)]
 proc Top { ins: Source<u32>[2] }
 impl Top {
   fn new() -> Self {
     let top = Top {};
-    top.ins[0].set_name("x");
+    const for (i, _) in u32:0..u32:2 {
+      top.ins[i].set_name("x");
+    }(());
+    top
+  }
+}
+)"));
+  XLS_ASSERT_OK_AND_ASSIGN(std::string member_ir,
+                           ConvertModuleForTest(R"(#![feature(io_objects)]
+proc Top { x: Source<u32>[2] }
+impl Top {
+  fn new() -> Self {
+    let top = Top {};
+    top
+  }
+}
+)"));
+  EXPECT_EQ(named_ir, member_ir);
+}
+
+// The unnamed elements of a partly named port array keep their default names.
+TEST_F(IrConverterTest, ProcDefSetNameOnOne2DPortArrayElement) {
+  XLS_ASSERT_OK_AND_ASSIGN(std::string ir,
+                           ConvertModuleForTest(R"(#![feature(io_objects)]
+proc Top { ins: Source<u32>[2][2] }
+impl Top {
+  fn new() -> Self {
+    let top = Top {};
+    top.ins[0][1].set_name("x");
+    top
+  }
+}
+)"));
+  EXPECT_THAT(ir, HasSubstr("proc __test_module__Top_next<_ins__0_0: bits[32] "
+                            "in, _ins__1_0: bits[32] in, _x: bits[32] in, "
+                            "_ins__1_1: bits[32] in>"));
+}
+
+TEST_F(IrConverterTest, ProcDefSetNameOnSinkPortArrayForwardedFromChild) {
+  XLS_ASSERT_OK_AND_ASSIGN(std::string ir, ConvertModuleForTest(absl::StrCat(
+                                               kIoLoopbackArrayProc, R"(
+proc Top { ins: Source<u32>[2], outs: Sink<u32>[2] }
+impl Top {
+  fn new() -> Self {
+    let top = Top {};
+    let c = LoopbackArray::new();
+    const for (i, _) in u32:0..u32:2 {
+      top.ins[i].forward(c.ins[i]);
+      c.outs[i].forward(top.outs[i]);
+      top.outs[i].set_name("data_out");
+    }(());
+    c.spawn();
+    top
+  }
+}
+)")));
+  EXPECT_THAT(ir, HasSubstr("proc __test_module__Top_next<_ins__0: bits[32] "
+                            "in, _ins__1: bits[32] in, _data_out__0: bits[32] "
+                            "out, _data_out__1: bits[32] out>"));
+  EXPECT_THAT(ir,
+              HasSubstr("proc_instantiation __test_module__LoopbackArray_next_"
+                        "inst(_ins__0, _ins__1, _data_out__0, _data_out__1, "));
+}
+
+TEST_F(IrConverterTest, ProcDefSetNameOnTwoPortArraysAlreadyUsedIsError) {
+  EXPECT_THAT(ConvertModuleForTest(R"(#![feature(io_objects)]
+proc Top { a: Source<u32>[2], b: Source<u32>[2] }
+impl Top {
+  fn new() -> Self {
+    let top = Top {};
+    const for (i, _) in u32:0..u32:2 {
+      top.a[i].set_name("x");
+      top.b[i].set_name("x");
+    }(());
     top
   }
 }
 )"),
               StatusIs(absl::StatusCode::kInternal,
-                       HasSubstr("A channel that connects to an element of an "
-                                 "io object array can't be named yet.")));
+                       HasSubstr("Channel name `x` is already used in proc "
+                                 "`Top`.")));
+}
+
+TEST_F(IrConverterTest,
+       ProcDefSetNameOnPortAndPortArrayElementAlreadyUsedIsError) {
+  EXPECT_THAT(ConvertModuleForTest(R"(#![feature(io_objects)]
+proc Top { a: Source<u32>, b: Source<u32>[2] }
+impl Top {
+  fn new() -> Self {
+    let top = Top {};
+    top.a.set_name("x");
+    top.b[1].set_name("x");
+    top
+  }
+}
+)"),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("Channel name `x` is already used in proc "
+                                 "`Top`.")));
+}
+
+// A test proc may spawn a proc that names its own port array.
+TEST_F(IrConverterTest, ProcDefSetNameOnPortArrayOfProcSpawnedByTestProc) {
+  auto import_data = CreateImportDataForTest();
+  XLS_ASSERT_OK_AND_ASSIGN(
+      std::string ir,
+      ConvertOneFunctionForTest(R"(
+#![feature(io_objects)]
+proc Child { ins: Source<u32>[2] }
+impl Child {
+  fn new() -> Self {
+    let c = Child {};
+    const for (i, _) in u32:0..u32:2 {
+      c.ins[i].set_name("child_in");
+    }(());
+    c
+  }
+}
+
+#[test]
+proc TestChild {
+  terminator: chan<bool> out,
+  to_c: Sink<u32>[2],
+}
+impl TestChild {
+  fn new(terminator: chan<bool> out) -> Self {
+    let t = TestChild { terminator };
+    let c = Child::new();
+    const for (i, _) in u32:0..u32:2 {
+      t.to_c[i].bind(c.ins[i]);
+    }(());
+    c.spawn();
+    t
+  }
+}
+)",
+                                "TestChild", import_data,
+                                ConvertOptions{
+                                    .emit_positions = false,
+                                    .convert_tests = true,
+                                    .lower_to_proc_scoped_channels = true,
+                                }));
+  EXPECT_THAT(ir, HasSubstr("chan_interface _child_in__0("));
+  EXPECT_THAT(ir, HasSubstr("chan_interface _child_in__1("));
+  EXPECT_THAT(ir, HasSubstr("chan _to_c__0("));
+}
+
+// The top proc names its 2D port array and passes the named ports to `Mid`.
+// The procs below keep their default port names.
+TEST_F(IrConverterTest, ProcDefSetNameOnPortArrayForwardedTwoLevels) {
+  XLS_ASSERT_OK_AND_ASSIGN(std::string ir,
+                           ConvertModuleForTest(R"(#![feature(io_objects)]
+proc Leaf { ins: Source<u32>[2][2] }
+impl Leaf { fn new() -> Self { Leaf {} } }
+proc Mid { ins: Source<u32>[2][2] }
+impl Mid {
+  fn new() -> Self {
+    let m = Mid {};
+    let l = Leaf::new();
+    const for (i, _) in u32:0..u32:2 {
+      const for (j, _) in u32:0..u32:2 {
+        m.ins[i][j].forward(l.ins[i][j]);
+      }(());
+    }(());
+    l.spawn();
+    m
+  }
+}
+proc Top { ins: Source<u32>[2][2] }
+impl Top {
+  fn new() -> Self {
+    let top = Top {};
+    let m = Mid::new();
+    const for (i, _) in u32:0..u32:2 {
+      const for (j, _) in u32:0..u32:2 {
+        top.ins[i][j].forward(m.ins[i][j]);
+        top.ins[i][j].set_name("data_in");
+      }(());
+    }(());
+    m.spawn();
+    top
+  }
+}
+)"));
+  EXPECT_THAT(ir, HasSubstr("proc __test_module__Top_next<_data_in__0_0: "
+                            "bits[32] in, _data_in__1_0: bits[32] in, "
+                            "_data_in__0_1: bits[32] in, _data_in__1_1: "
+                            "bits[32] in>"));
+  EXPECT_THAT(ir, HasSubstr("chan_interface _data_in__1_0("));
+  EXPECT_THAT(ir, HasSubstr("proc_instantiation __test_module__Mid_next_inst("
+                            "_data_in__0_0, _data_in__1_0, _data_in__0_1, "
+                            "_data_in__1_1, proc=__test_module__Mid_next)"));
+  EXPECT_THAT(ir, HasSubstr("proc __test_module__Mid_next<_ins__0_0: bits[32] "
+                            "in, _ins__1_0: bits[32] in, _ins__0_1: bits[32] "
+                            "in, _ins__1_1: bits[32] in>"));
+  EXPECT_THAT(ir, HasSubstr("proc_instantiation __test_module__Leaf_next_inst("
+                            "_ins__0_0, _ins__1_0, _ins__0_1, _ins__1_1, "
+                            "proc=__test_module__Leaf_next)"));
 }
 
 TEST_F(IrConverterTest, ProcDefSetNameOfChildInternallyBoundEndpointIsError) {
@@ -9685,14 +9885,6 @@ impl Top {
                        HasSubstr("`Child` binds `input` itself, so `Top` "
                                  "can't name it.")));
 }
-
-// A child proc with a 2-element io object array of each direction.
-constexpr std::string_view kIoLoopbackArrayProc = R"(#![feature(io_objects)]
-proc LoopbackArray { ins: Source<u32>[2], outs: Sink<u32>[2] }
-impl LoopbackArray {
-  fn new() -> Self { LoopbackArray {} }
-}
-)";
 
 // `Top` names its scalar end of a bind to an element of the child's array.
 TEST_F(IrConverterTest, ProcDefSetNameOnBindToChildArrayElement) {
