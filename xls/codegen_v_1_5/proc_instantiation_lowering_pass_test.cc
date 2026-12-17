@@ -16,6 +16,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <string_view>
 #include <utility>
 
 #include "gmock/gmock.h"
@@ -932,6 +933,72 @@ TEST_F(ProcInstantiationLoweringPassTest, ForwardedRamChannelsAreNotFlopped) {
   EXPECT_THAT(
       top_block->GetChannelPortMetadata("ram_req", ChannelDirection::kSend),
       IsOkAndHolds(Field(&ChannelPortMetadata::flop_kind, FlopKind::kNone)));
+}
+
+TEST_F(ProcInstantiationLoweringPassTest, InternalSingleValueChannelFanOut) {
+  TokenlessProcBuilder pb_leaf(NewStyleProc(),
+                               absl::StrCat(TestName(), "_leaf"),
+                               /*token_name=*/"tkn", p_.get());
+  {
+    BReceiveChannel cfg = pb_leaf.AddInputChannel("cfg", p_->GetBitsType(32),
+                                                  ChannelKind::kSingleValue);
+    BSendChannel out = pb_leaf.AddOutputChannel("out", p_->GetBitsType(32),
+                                                ChannelKind::kSingleValue);
+    pb_leaf.Send(out, pb_leaf.Receive(cfg));
+  }
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * leaf, pb_leaf.Build());
+
+  TokenlessProcBuilder pb_main(NewStyleProc(), TestName(), /*token_name=*/"tkn",
+                               p_.get());
+  {
+    BReceiveChannel ext_in = pb_main.AddInputChannel(
+        "ext_in", p_->GetBitsType(32), ChannelKind::kSingleValue);
+    BSendChannel out0 = pb_main.AddOutputChannel("out0", p_->GetBitsType(32),
+                                                 ChannelKind::kSingleValue);
+    BSendChannel out1 = pb_main.AddOutputChannel("out1", p_->GetBitsType(32),
+                                                 ChannelKind::kSingleValue);
+    BChannelWithInterfaces internal_sv = pb_main.AddChannel(
+        "internal_sv", p_->GetBitsType(32), ChannelKind::kSingleValue);
+    pb_main.Send(internal_sv.send_interface, pb_main.Receive(ext_in));
+    pb_main.InstantiateProc("leaf0", leaf,
+                            {internal_sv.receive_interface, out0});
+    pb_main.InstantiateProc("leaf1", leaf,
+                            {internal_sv.receive_interface, out1});
+  }
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * main, pb_main.Build());
+  XLS_ASSERT_OK(p_->SetTop(main));
+  XLS_ASSERT_OK(VerifyPackage(p_.get()));
+  p_->AcceptInvalid();
+
+  XLS_ASSERT_OK_AND_ASSIGN(bool changed, Run(p_.get(), /*pipeline_stages=*/2));
+  EXPECT_TRUE(changed);
+
+  // The internal single-value channel is a zero-latency delay line which the
+  // parent drives and both children read.
+  XLS_ASSERT_OK_AND_ASSIGN(Block * top_block, p_->GetTopAsBlock());
+  EXPECT_THAT(
+      top_block->GetInstantiations(),
+      UnorderedElementsAre(m::Instantiation("leaf0", InstantiationKind::kBlock),
+                           m::Instantiation("leaf1", InstantiationKind::kBlock),
+                           m::Instantiation("delay_line_internal_sv",
+                                            InstantiationKind::kDelayLine)));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Instantiation * delay_line,
+      top_block->GetInstantiation("delay_line_internal_sv"));
+  EXPECT_THAT(top_block->GetInstantiationInputs(delay_line),
+              UnorderedElementsAre(
+                  m::InstantiationInput(_, "rst"),
+                  m::InstantiationInput(
+                      m::TupleIndex(m::Tuple(_, m::InputPort("ext_in")), 1),
+                      "push_data")));
+  for (std::string_view leaf_name : {"leaf0", "leaf1"}) {
+    XLS_ASSERT_OK_AND_ASSIGN(Instantiation * leaf_inst,
+                             top_block->GetInstantiation(leaf_name));
+    EXPECT_THAT(top_block->GetInstantiationInputs(leaf_inst),
+                Contains(m::InstantiationInput(
+                    m::InstantiationOutput("pop_data"), "cfg")))
+        << leaf_name;
+  }
 }
 
 }  // namespace

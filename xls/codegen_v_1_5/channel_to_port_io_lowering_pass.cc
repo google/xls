@@ -579,6 +579,35 @@ absl::StatusOr<ConnectorPair> AddFifoInstantiation(StreamingChannel* channel,
   return ConnectorPair{.input = std::move(input), .output = std::move(output)};
 }
 
+// Adds a zero-latency delay line to the given block which backs the given
+// single-value channel. A single-value channel has no flow control, so this is
+// just a wire, but naming the channel on the instantiation lets later passes
+// find both of its ends (see
+// `Block::GetDataInstantiationConnectionForChannel`).
+absl::StatusOr<ConnectorPair> AddZeroLatencyDelayLine(Channel* channel,
+                                                      Block* block) {
+  if (channel->type()->GetFlatBitCount() == 0) {
+    return absl::UnimplementedError(absl::StrFormat(
+        "Zero-width internal single-value channel `%s` is not supported.",
+        channel->name()));
+  }
+  XLS_ASSIGN_OR_RETURN(
+      Node * dummy_data,
+      block->MakeNode<xls::Literal>(SourceInfo(), ZeroOfType(channel->type())));
+  XLS_ASSIGN_OR_RETURN(Block::DelayLineInstantiationAndConnections delay_line,
+                       block->AddAndConnectDelayLineInstantiation(
+                           absl::StrFormat("delay_line_%s", channel->name()),
+                           /*latency=*/0, dummy_data, channel->name()));
+  return ConnectorPair{
+      .input = Connector{.direction = ChannelDirection::kSend,
+                         .kind = ConnectionKind::kInternal,
+                         .data = delay_line.data_input},
+      .output = Connector{.direction = ChannelDirection::kReceive,
+                          .kind = ConnectionKind::kInternal,
+                          .data = delay_line.data_output},
+  };
+}
+
 absl::StatusOr<
     std::pair<bool, absl::flat_hash_map<DirectedChannelRef, Connector>>>
 LowerChannelsToConnectors(
@@ -647,7 +676,8 @@ LowerChannelsToConnectors(
       }
     }
 
-    // Create a FIFO instantiation for each channel declared in the proc.
+    // Create a FIFO instantiation for each streaming channel declared in the
+    // proc, and a zero-latency delay line for each single-value channel.
     //
     // Note: channels need to be lowered differently depending on whether or not
     // the channel is a loopback channel; if it is, we create connectors for
@@ -688,22 +718,24 @@ LowerChannelsToConnectors(
           << " already has receive port metadata but no send port metadata.";
 
       XLS_ASSIGN_OR_RETURN(
-          ConnectorPair fifo_connections,
-          AddFifoInstantiation(absl::down_cast<StreamingChannel*>(channel),
-                               block));
+          ConnectorPair channel_connections,
+          channel->kind() == ChannelKind::kSingleValue
+              ? AddZeroLatencyDelayLine(channel, block)
+              : AddFifoInstantiation(
+                    absl::down_cast<StreamingChannel*>(channel), block));
       changed = true;
 
       XLS_ASSIGN_OR_RETURN(ChannelInterface * send_interface,
                            source->GetSendChannelInterface(channel->name()));
       connections.emplace(
           DirectedChannelRef{send_interface, ChannelDirection::kSend},
-          fifo_connections.input);
+          channel_connections.input);
 
       XLS_ASSIGN_OR_RETURN(ChannelInterface * recv_interface,
                            source->GetReceiveChannelInterface(channel->name()));
       connections.emplace(
           DirectedChannelRef{recv_interface, ChannelDirection::kReceive},
-          fifo_connections.output);
+          channel_connections.output);
     }
   } else {
     // Add a FIFO instantiation for each loopback channel.
