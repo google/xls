@@ -81,6 +81,7 @@
 #include "xls/ir/type.h"
 #include "xls/ir/value.h"
 #include "xls/ir/value_utils.h"
+#include "xls/ir/verifier.h"
 #include "xls/passes/channel_legalization_pass.h"
 #include "xls/passes/optimization_pass.h"
 #include "xls/passes/pass_base.h"
@@ -223,14 +224,14 @@ absl::StatusOr<bool> RunPasses(
   XLS_RETURN_IF_ERROR(
       FlowControlInsertionPass().Run(p, options, &results, context).status());
 
-  XLS_RETURN_IF_ERROR(
-      IdleInsertionPass().Run(p, options, &results, context).status());
-
   absl::StatusOr<bool> changed =
       ProcInstantiationLoweringPass().Run(p, options, &results, context);
   if (!changed.ok()) {
     return changed;
   }
+
+  XLS_RETURN_IF_ERROR(
+      IdleInsertionPass().Run(p, options, &results, context).status());
 
   XLS_RETURN_IF_ERROR(
       SignatureGenerationPass().Run(p, options, &results, context).status());
@@ -661,7 +662,54 @@ TEST_F(ProcLoweringBlockEvalTest, StitchBlockWithFfi) {
               UnorderedElementsAre(m::Block("top_proc"), m::Block(proc1_name)));
 }
 
-TEST_F(ProcLoweringBlockEvalTest, DISABLED_StitchBlockWithIdleOutput) {
+// Drives `block` through reset, two quiet cycles, one cycle with `in_value` on
+// the `in` channel and then quiet cycles with `out` always ready. Expects
+// `idle` to be 1 while quiet, 0 while the value is in flight (including the
+// cycle it leaves on `out` with `expected_out_value`), and 1 again at the end.
+// `constant_inputs` are held at the given values throughout.
+void ExpectIdleAroundSingleTransfer(
+    Block* block, std::string_view in, std::string_view out, uint64_t in_value,
+    uint64_t expected_out_value,
+    const absl::flat_hash_map<std::string, uint64_t>& constant_inputs = {}) {
+  const std::string in_data = absl::StrCat(in, "_data");
+  const std::string in_valid = absl::StrCat(in, "_valid");
+  const std::string out_data = absl::StrCat(out, "_data");
+  const std::string out_valid = absl::StrCat(out, "_valid");
+  const std::string out_ready = absl::StrCat(out, "_ready");
+  auto cycle = [&](uint64_t rst, uint64_t data, uint64_t valid) {
+    absl::flat_hash_map<std::string, uint64_t> inputs = constant_inputs;
+    inputs.insert(
+        {{"rst", rst}, {in_data, data}, {in_valid, valid}, {out_ready, 1}});
+    return inputs;
+  };
+  std::vector<absl::flat_hash_map<std::string, uint64_t>> cycles = {
+      cycle(1, 0, 0), cycle(1, 0, 0), cycle(0, 0, 0), cycle(0, 0, 0),
+      cycle(0, in_value, 1)};
+  for (int64_t i = 0; i < 30; ++i) {
+    cycles.push_back(cycle(0, 0, 0));
+  }
+
+  InterpreterBlockEvaluator evaluator;
+  XLS_ASSERT_OK_AND_ASSIGN(
+      (std::vector<absl::flat_hash_map<std::string, uint64_t>> outputs),
+      evaluator.EvaluateSequentialBlock(block, cycles));
+
+  EXPECT_EQ(outputs[2].at("idle"), 1);
+  EXPECT_EQ(outputs[3].at("idle"), 1);
+  EXPECT_EQ(outputs[4].at("idle"), 0);
+  bool saw_output = false;
+  for (int64_t c = 4; c < outputs.size(); ++c) {
+    if (outputs[c].at(out_valid) == 1) {
+      EXPECT_EQ(outputs[c].at(out_data), expected_out_value);
+      EXPECT_EQ(outputs[c].at("idle"), 0);
+      saw_output = true;
+    }
+  }
+  EXPECT_TRUE(saw_output);
+  EXPECT_EQ(outputs.back().at("idle"), 1);
+}
+
+TEST_F(ProcLoweringBlockEvalTest, StitchBlockWithIdleOutput) {
   auto p = CreatePackage();
   Type* u32 = p->GetBitsType(32);
   XLS_ASSERT_OK_AND_ASSIGN(
@@ -687,7 +735,7 @@ TEST_F(ProcLoweringBlockEvalTest, DISABLED_StitchBlockWithIdleOutput) {
   BValue rcv1 = pb1.Receive(ch1, pb1.AfterAll({}));
   pb1.Send(ch2, pb1.TupleIndex(rcv1, 0), pb1.TupleIndex(rcv1, 1));
   XLS_ASSERT_OK_AND_ASSIGN(Proc * proc1, pb1.Build());
-  [[maybe_unused]] std::string proc1_name = proc1->name();
+  std::string proc1_name = proc1->name();
 
   EXPECT_THAT(
       RunPasses(
@@ -699,15 +747,20 @@ TEST_F(ProcLoweringBlockEvalTest, DISABLED_StitchBlockWithIdleOutput) {
   EXPECT_EQ(p->blocks().size(), 2);
   XLS_ASSERT_OK_AND_ASSIGN(Block * top_block, p->GetBlock("top_proc"));
   ASSERT_EQ(top_block->GetInstantiations().size(), 2);
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Instantiation * proc1_inst,
+      top_block->GetInstantiation(absl::StrCat(proc1_name, "_inst")));
 
-  // This fails with proc-scoped channels.
-  EXPECT_THAT(
-      top_block->nodes(),
-      Contains(m::OutputPort(
-          "idle", m::And(m::InstantiationOutput(
-                             "idle", top_block->GetInstantiations().at(0)),
-                         m::InstantiationOutput(
-                             "idle", top_block->GetInstantiations().at(1))))));
+  // With proc-scoped channels, `top_proc` instantiates `proc1` directly, so its
+  // `idle` output combines its own idle state with `proc1`'s.
+  XLS_ASSERT_OK_AND_ASSIGN(OutputPort * idle_port,
+                           top_block->GetOutputPort("idle"));
+  EXPECT_THAT(idle_port->output_source(), m::And());
+  EXPECT_THAT(idle_port->output_source()->operands(),
+              Contains(m::InstantiationOutput("idle", proc1_inst)));
+
+  ExpectIdleAroundSingleTransfer(top_block, "ch0", "ch2", /*in_value=*/42,
+                                 /*expected_out_value=*/42);
 }
 
 std::string ValueMapToString(
@@ -5762,6 +5815,471 @@ TEST_F(ProcLoweringBlockEvalTest, InternalSingleValueChannelIsNotFlopped) {
   EXPECT_THAT(top_block->GetInstantiationInputs(inst),
               Contains(m::InstantiationInput(m::InstantiationOutput("pop_data"),
                                              "cfg")));
+}
+
+// Builds a `worker` proc that receives on `c_in` and sends the value plus one
+// on `c_out`.
+absl::StatusOr<Proc*> BuildIncrementingWorker(Package* p) {
+  TokenlessProcBuilder pb(NewStyleProc(), "worker", "tkn", p);
+  BReceiveChannel c_in = pb.AddInputChannel("c_in", p->GetBitsType(32));
+  BSendChannel c_out = pb.AddOutputChannel("c_out", p->GetBitsType(32));
+  pb.Send(c_out, pb.Add(pb.Receive(c_in), pb.Literal(UBits(1, 32))));
+  return pb.Build();
+}
+
+TEST_F(ProcLoweringBlockEvalTest, ContainerTopWithIdleOutput) {
+  for (bool flop_io : {false, true}) {
+    SCOPED_TRACE(absl::StrCat("flop_io=", flop_io));
+    auto p = CreatePackage();
+    Type* u32 = p->GetBitsType(32);
+    XLS_ASSERT_OK_AND_ASSIGN(Proc * worker, BuildIncrementingWorker(p.get()));
+
+    // A top proc with no logic of its own: two workers joined by a FIFO.
+    TokenlessProcBuilder pb_top(NewStyleProc(), "top_proc", "tkn", p.get());
+    BReceiveChannel in = pb_top.AddInputChannel("in", u32);
+    BSendChannel out = pb_top.AddOutputChannel("out", u32);
+    BChannelWithInterfaces mid = pb_top.AddChannel(
+        "mid", u32, ChannelKind::kStreaming, {},
+        ChannelConfig().WithFifoConfig(FifoConfigWithDepth(1)));
+    pb_top.InstantiateProc("w0", worker, {in, mid.send_interface});
+    pb_top.InstantiateProc("w1", worker, {mid.receive_interface, out});
+    XLS_ASSERT_OK_AND_ASSIGN(Proc * top, pb_top.Build());
+    XLS_ASSERT_OK(p->SetTop(top));
+
+    ASSERT_THAT(RunPasses(p.get(), /*top_name=*/"top_proc",
+                          SchedulingOptions()
+                              .clock_period_ps(100)
+                              .pipeline_stages(2)
+                              .schedule_all_procs(true),
+                          DefaultCodegenOptions()
+                              .flop_inputs(flop_io)
+                              .flop_outputs(flop_io)
+                              .add_idle_output(true)),
+                IsOkAndHolds(true));
+
+    XLS_ASSERT_OK_AND_ASSIGN(Block * top_block, p->GetBlock("top_proc"));
+    ExpectIdleAroundSingleTransfer(top_block, "in", "out", /*in_value=*/10,
+                                   /*expected_out_value=*/12);
+  }
+}
+
+TEST_F(ProcLoweringBlockEvalTest, ContainerTopWithZeroWidthStateIdleOutput) {
+  auto p = CreatePackage();
+  Type* u32 = p->GetBitsType(32);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * worker, BuildIncrementingWorker(p.get()));
+
+  // A top proc whose only logic is zero-width: an empty state element and an
+  // unused empty `after_all`, as frontends produce for stateless procs.
+  ProcBuilder pb_top(NewStyleProc(), "top_proc", p.get());
+  BReceiveChannel in = pb_top.AddInputChannel("in", u32);
+  BSendChannel out = pb_top.AddOutputChannel("out", u32);
+  BValue state = pb_top.ReadStateElement("__state", Value::Tuple({}));
+  pb_top.AfterAll({});
+  pb_top.Next(state, pb_top.Tuple({}));
+  pb_top.InstantiateProc("w", worker, {in, out});
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * top, pb_top.Build());
+  XLS_ASSERT_OK(p->SetTop(top));
+
+  ASSERT_THAT(
+      RunPasses(p.get(), /*top_name=*/"top_proc", DefaultSchedulingOptions(),
+                DefaultCodegenOptions().add_idle_output(true)),
+      IsOkAndHolds(true));
+
+  XLS_ASSERT_OK_AND_ASSIGN(Block * top_block, p->GetBlock("top_proc"));
+  ExpectIdleAroundSingleTransfer(top_block, "in", "out", /*in_value=*/10,
+                                 /*expected_out_value=*/11);
+}
+
+TEST_F(ProcLoweringBlockEvalTest, MultiLevelIdleOutput) {
+  auto p = CreatePackage();
+  Type* u32 = p->GetBitsType(32);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * worker, BuildIncrementingWorker(p.get()));
+
+  TokenlessProcBuilder pb_mid(NewStyleProc(), "mid", "tkn", p.get());
+  {
+    BReceiveChannel in = pb_mid.AddInputChannel("in", u32);
+    BSendChannel out = pb_mid.AddOutputChannel("out", u32);
+    pb_mid.InstantiateProc("worker_inst", worker, {in, out});
+  }
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * mid, pb_mid.Build());
+
+  TokenlessProcBuilder pb_top(NewStyleProc(), "top_proc", "tkn", p.get());
+  {
+    BReceiveChannel in = pb_top.AddInputChannel("in", u32);
+    BSendChannel out = pb_top.AddOutputChannel("out", u32);
+    pb_top.InstantiateProc("mid_inst", mid, {in, out});
+  }
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * top, pb_top.Build());
+  XLS_ASSERT_OK(p->SetTop(top));
+
+  ASSERT_THAT(
+      RunPasses(p.get(), /*top_name=*/"top_proc", DefaultSchedulingOptions(),
+                DefaultCodegenOptions().add_idle_output(true)),
+      IsOkAndHolds(true));
+
+  XLS_ASSERT_OK_AND_ASSIGN(Block * top_block, p->GetBlock("top_proc"));
+  XLS_ASSERT_OK_AND_ASSIGN(Block * mid_block, p->GetBlock("mid"));
+  XLS_ASSERT_OK_AND_ASSIGN(Block * worker_block, p->GetBlock("worker"));
+  XLS_ASSERT_OK_AND_ASSIGN(Instantiation * mid_inst,
+                           top_block->GetInstantiation("mid_inst"));
+  XLS_ASSERT_OK_AND_ASSIGN(Instantiation * worker_inst,
+                           mid_block->GetInstantiation("worker_inst"));
+
+  // Each level's `idle` includes the `idle` of the level below.
+  EXPECT_TRUE(worker_block->HasOutputPort("idle"));
+  XLS_ASSERT_OK_AND_ASSIGN(OutputPort * mid_idle,
+                           mid_block->GetOutputPort("idle"));
+  EXPECT_THAT(mid_idle->output_source()->operands(),
+              Contains(m::InstantiationOutput("idle", worker_inst)));
+  XLS_ASSERT_OK_AND_ASSIGN(OutputPort * top_idle,
+                           top_block->GetOutputPort("idle"));
+  EXPECT_THAT(top_idle->output_source()->operands(),
+              Contains(m::InstantiationOutput("idle", mid_inst)));
+
+  ExpectIdleAroundSingleTransfer(top_block, "in", "out", /*in_value=*/10,
+                                 /*expected_out_value=*/11);
+}
+
+// Builds a worker that adds its single-value `cfg` input to each value it
+// forwards from `c_in` to `c_out`.
+absl::StatusOr<Proc*> BuildConfiguredWorker(Package* p) {
+  TokenlessProcBuilder pb(NewStyleProc(), "cfg_worker", "tkn", p);
+  BReceiveChannel cfg =
+      pb.AddInputChannel("cfg", p->GetBitsType(32), ChannelKind::kSingleValue);
+  BReceiveChannel c_in = pb.AddInputChannel("c_in", p->GetBitsType(32));
+  BSendChannel c_out = pb.AddOutputChannel("c_out", p->GetBitsType(32));
+  pb.Send(c_out, pb.Add(pb.Receive(c_in), pb.Receive(cfg)));
+  return pb.Build();
+}
+
+// A top proc whose only logic is receiving a single-value input and sending it
+// to the procs it instantiates over internal single-value channels. Its
+// pipeline can never block or stall, so it must not pin `idle` to 0, whether it
+// has one stage or several (with pipeline valid registers).
+TEST_F(ProcLoweringBlockEvalTest, SingleValueFanOutTopWithIdleOutput) {
+  for (int64_t stages : {1, 3}) {
+    for (bool flop_io : {false, true}) {
+      SCOPED_TRACE(absl::StrCat("stages=", stages, " flop_io=", flop_io));
+      auto p = CreatePackage();
+      Type* u32 = p->GetBitsType(32);
+      XLS_ASSERT_OK_AND_ASSIGN(Proc * worker, BuildConfiguredWorker(p.get()));
+
+      TokenlessProcBuilder pb_top(NewStyleProc(), "top_proc", "tkn", p.get());
+      BReceiveChannel cfg =
+          pb_top.AddInputChannel("cfg", u32, ChannelKind::kSingleValue);
+      BReceiveChannel in = pb_top.AddInputChannel("in", u32);
+      BSendChannel out = pb_top.AddOutputChannel("out", u32);
+      BChannelWithInterfaces cfg0 =
+          pb_top.AddChannel("cfg0", u32, ChannelKind::kSingleValue);
+      BChannelWithInterfaces cfg1 =
+          pb_top.AddChannel("cfg1", u32, ChannelKind::kSingleValue);
+      BChannelWithInterfaces mid = pb_top.AddChannel(
+          "mid", u32, ChannelKind::kStreaming, {},
+          ChannelConfig().WithFifoConfig(FifoConfigWithDepth(1)));
+      BValue cfg_value = pb_top.Receive(cfg);
+      pb_top.Send(cfg0.send_interface, cfg_value);
+      pb_top.Send(cfg1.send_interface, cfg_value);
+      pb_top.InstantiateProc("w0", worker,
+                             {cfg0.receive_interface, in, mid.send_interface});
+      pb_top.InstantiateProc(
+          "w1", worker, {cfg1.receive_interface, mid.receive_interface, out});
+      XLS_ASSERT_OK_AND_ASSIGN(Proc * top, pb_top.Build());
+      XLS_ASSERT_OK(p->SetTop(top));
+
+      ASSERT_THAT(RunPasses(p.get(), /*top_name=*/"top_proc",
+                            SchedulingOptions()
+                                .clock_period_ps(100)
+                                .pipeline_stages(stages)
+                                .schedule_all_procs(true),
+                            DefaultCodegenOptions()
+                                .flop_inputs(flop_io)
+                                .flop_outputs(flop_io)
+                                .add_idle_output(true)),
+                  IsOkAndHolds(true));
+
+      XLS_ASSERT_OK_AND_ASSIGN(Block * top_block, p->GetBlock("top_proc"));
+      ExpectIdleAroundSingleTransfer(top_block, "in", "out", /*in_value=*/10,
+                                     /*expected_out_value=*/14,
+                                     /*constant_inputs=*/{{"cfg", 2}});
+    }
+  }
+}
+
+TEST_F(ProcLoweringBlockEvalTest, ForwardedPortIdleTermsUseFinalDrivers) {
+  for (bool flop_io : {false, true}) {
+    auto p = CreatePackage();
+    Type* u32 = p->GetBitsType(32);
+
+    TokenlessProcBuilder pb_child(NewStyleProc(), "child", "tkn", p.get());
+    BReceiveChannel c_in = pb_child.AddInputChannel("c_in", u32);
+    BSendChannel c_out = pb_child.AddOutputChannel("c_out", u32);
+    pb_child.Send(c_out, pb_child.Receive(c_in));
+    XLS_ASSERT_OK_AND_ASSIGN(Proc * child, pb_child.Build());
+
+    TokenlessProcBuilder pb_top(NewStyleProc(), "top_proc", "tkn", p.get());
+    BReceiveChannel in = pb_top.AddInputChannel("in", u32);
+    BSendChannel out = pb_top.AddOutputChannel("out", u32);
+    pb_top.InstantiateProc("child_inst", child, {in, out});
+    XLS_ASSERT_OK_AND_ASSIGN(Proc * top, pb_top.Build());
+    XLS_ASSERT_OK(p->SetTop(top));
+
+    verilog::CodegenOptions options = DefaultCodegenOptions()
+                                          .add_idle_output(true)
+                                          .flop_inputs(flop_io)
+                                          .flop_outputs(flop_io);
+    ASSERT_THAT(
+        RunPasses(p.get(), /*top_name=*/"top_proc",
+                  /*scheduling_options=*/DefaultSchedulingOptions(), options),
+        IsOkAndHolds(true));
+    XLS_ASSERT_OK(VerifyPackage(p.get()));
+
+    // The idle terms of the forwarded ports must observe the signals that
+    // finally drive the ports (the child instantiation or the I/O flop), not
+    // the placeholders that exist before proc instantiations are lowered.
+    XLS_ASSERT_OK_AND_ASSIGN(Block * top_block, p->GetBlock("top_proc"));
+    XLS_ASSERT_OK_AND_ASSIGN(Node * in_inactive,
+                             top_block->GetNode("__in_inactive"));
+    XLS_ASSERT_OK_AND_ASSIGN(Node * out_inactive,
+                             top_block->GetNode("__out_inactive"));
+    if (flop_io) {
+      EXPECT_THAT(in_inactive,
+                  m::Nand(m::InputPort("in_valid"),
+                          m::Or(m::InstantiationOutput("c_in_ready"),
+                                m::Not(m::RegisterRead("__in_valid_reg")))));
+      EXPECT_THAT(out_inactive, m::Nand(m::RegisterRead("__out_valid_reg"),
+                                        m::InputPort("out_ready")));
+    } else {
+      EXPECT_THAT(in_inactive, m::Nand(m::InputPort("in_valid"),
+                                       m::InstantiationOutput("c_in_ready")));
+      EXPECT_THAT(out_inactive, m::Nand(m::InstantiationOutput("c_out_valid"),
+                                        m::InputPort("out_ready")));
+    }
+  }
+}
+
+// A top proc with (observable) state of its own keeps its stage-idle terms,
+// even though its pipeline can never block or stall.
+TEST_F(ProcLoweringBlockEvalTest, StatefulContainerTopKeepsStageIdleTerms) {
+  auto p = CreatePackage();
+  Type* u32 = p->GetBitsType(32);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * worker, BuildIncrementingWorker(p.get()));
+
+  ProcBuilder pb_top(NewStyleProc(), "top_proc", p.get());
+  BReceiveChannel in = pb_top.AddInputChannel("in", u32);
+  BSendChannel out = pb_top.AddOutputChannel("out", u32);
+  BSendChannel count_out =
+      pb_top.AddOutputChannel("count_out", u32, ChannelKind::kSingleValue);
+  BValue count = pb_top.ReadStateElement("count", Value(UBits(0, 32)));
+  pb_top.Send(count_out, pb_top.AfterAll({}), count);
+  pb_top.Next(count, pb_top.Add(count, pb_top.Literal(UBits(1, 32))));
+  pb_top.InstantiateProc("w", worker, {in, out});
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * top, pb_top.Build());
+  XLS_ASSERT_OK(p->SetTop(top));
+
+  ASSERT_THAT(RunPasses(p.get(), /*top_name=*/"top_proc",
+                        SchedulingOptions()
+                            .clock_period_ps(100)
+                            .pipeline_stages(1)
+                            .schedule_all_procs(true),
+                        DefaultCodegenOptions().add_idle_output(true)),
+              IsOkAndHolds(true));
+
+  XLS_ASSERT_OK_AND_ASSIGN(Block * top_block, p->GetBlock("top_proc"));
+  XLS_ASSERT_OK_AND_ASSIGN(OutputPort * top_idle,
+                           top_block->GetOutputPort("idle"));
+  EXPECT_THAT(top_idle->output_source()->operands(),
+              Contains(m::Name("stage_0_idle")));
+}
+
+TEST_F(ProcLoweringBlockEvalTest,
+       ContainerWithRegisteredPopNoBypassFifoNotIdleWhilePendingPop) {
+  auto p = CreatePackage();
+  Type* u32 = p->GetBitsType(32);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * worker, BuildIncrementingWorker(p.get()));
+
+  TokenlessProcBuilder pb_top(NewStyleProc(), "top_proc", "tkn", p.get());
+  BReceiveChannel in = pb_top.AddInputChannel("in", u32);
+  BSendChannel out = pb_top.AddOutputChannel("out", u32);
+  BChannelWithInterfaces mid =
+      pb_top.AddChannel("mid", u32, ChannelKind::kStreaming, {},
+                        ChannelConfig().WithFifoConfig(
+                            FifoConfig(/*depth=*/2, /*bypass=*/false,
+                                       /*register_push_outputs=*/false,
+                                       /*register_pop_outputs=*/true)));
+  pb_top.InstantiateProc("w0", worker, {in, mid.send_interface});
+  pb_top.InstantiateProc("w1", worker, {mid.receive_interface, out});
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * top, pb_top.Build());
+  XLS_ASSERT_OK(p->SetTop(top));
+
+  ASSERT_THAT(RunPasses(p.get(), /*top_name=*/"top_proc",
+                        SchedulingOptions()
+                            .clock_period_ps(100)
+                            .pipeline_stages(1)
+                            .schedule_all_procs(true),
+                        DefaultCodegenOptions()
+                            .flop_inputs(false)
+                            .flop_outputs(false)
+                            .add_idle_output(true)),
+              IsOkAndHolds(true));
+
+  XLS_ASSERT_OK_AND_ASSIGN(Block * top_block, p->GetBlock("top_proc"));
+  using PortMap = absl::flat_hash_map<std::string, uint64_t>;
+  auto cycle = [](uint64_t rst, uint64_t data, uint64_t valid) -> PortMap {
+    return {
+        {"rst", rst}, {"in_data", data}, {"in_valid", valid}, {"out_ready", 1}};
+  };
+  std::vector<PortMap> cycles = {cycle(1, 0, 0), cycle(1, 0, 0), cycle(0, 0, 0),
+                                 cycle(0, 0, 0), cycle(0, 10, 1)};
+  for (int64_t i = 0; i < 15; ++i) {
+    cycles.push_back(cycle(0, 0, 0));
+  }
+
+  InterpreterBlockEvaluator evaluator;
+  XLS_ASSERT_OK_AND_ASSIGN(
+      std::vector<PortMap> outputs,
+      evaluator.EvaluateSequentialBlock(top_block, cycles));
+
+  EXPECT_EQ(outputs[2].at("idle"), 1);
+  EXPECT_EQ(outputs[3].at("idle"), 1);
+  int64_t out_cycle = -1;
+  for (int64_t c = 4; c < outputs.size(); ++c) {
+    if (outputs[c].at("out_valid") == 1) {
+      EXPECT_EQ(outputs[c].at("out_data"), 12);
+      out_cycle = c;
+      break;
+    }
+  }
+  ASSERT_GT(out_cycle, 4);
+  // Every cycle from input acceptance through output delivery — including the
+  // cycle where the item sits in `mid`'s internal buffer before `pop_valid_reg`
+  // asserts — must report idle == 0.
+  for (int64_t c = 4; c <= out_cycle; ++c) {
+    EXPECT_EQ(outputs[c].at("idle"), 0) << "premature idle at cycle " << c;
+  }
+  EXPECT_EQ(outputs.back().at("idle"), 1);
+}
+
+TEST_F(ProcLoweringBlockEvalTest,
+       ContainerWithForwardedValidDataPortsAndFlopsIdleOutput) {
+  auto p = CreatePackage();
+  Type* u32 = p->GetBitsType(32);
+
+  TokenlessProcBuilder pb_child(NewStyleProc(), "child", "tkn", p.get());
+  BReceiveChannel c_in = pb_child.AddInputChannel(
+      "c_in", u32, ChannelKind::kStreaming, /*strictness=*/std::nullopt,
+      FlowControl::kValidData);
+  BSendChannel c_out = pb_child.AddOutputChannel(
+      "c_out", u32, ChannelKind::kStreaming, /*strictness=*/std::nullopt,
+      FlowControl::kValidData);
+  pb_child.Send(c_out, pb_child.Add(pb_child.Receive(c_in),
+                                    pb_child.Literal(UBits(1, 32))));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * child, pb_child.Build());
+
+  TokenlessProcBuilder pb_top(NewStyleProc(), "top_proc", "tkn", p.get());
+  BReceiveChannel in = pb_top.AddInputChannel(
+      "in", u32, ChannelKind::kStreaming, /*strictness=*/std::nullopt,
+      FlowControl::kValidData);
+  BSendChannel out = pb_top.AddOutputChannel(
+      "out", u32, ChannelKind::kStreaming, /*strictness=*/std::nullopt,
+      FlowControl::kValidData);
+  pb_top.InstantiateProc("c", child, {in, out});
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * top, pb_top.Build());
+  XLS_ASSERT_OK(p->SetTop(top));
+
+  ASSERT_THAT(RunPasses(p.get(), /*top_name=*/"top_proc",
+                        SchedulingOptions()
+                            .clock_period_ps(100)
+                            .pipeline_stages(1)
+                            .schedule_all_procs(true),
+                        DefaultCodegenOptions()
+                            .flop_inputs(true)
+                            .flop_outputs(true)
+                            .add_idle_output(true)),
+              IsOkAndHolds(true));
+
+  XLS_ASSERT_OK_AND_ASSIGN(Block * top_block, p->GetBlock("top_proc"));
+  using PortMap = absl::flat_hash_map<std::string, uint64_t>;
+  auto cycle = [](uint64_t rst, uint64_t data, uint64_t valid) -> PortMap {
+    return {{"rst", rst}, {"in_data", data}, {"in_valid", valid}};
+  };
+  std::vector<PortMap> cycles = {cycle(1, 0, 0), cycle(1, 0, 0), cycle(0, 0, 0),
+                                 cycle(0, 0, 0), cycle(0, 41, 1)};
+  for (int64_t i = 0; i < 10; ++i) {
+    cycles.push_back(cycle(0, 0, 0));
+  }
+
+  InterpreterBlockEvaluator evaluator;
+  XLS_ASSERT_OK_AND_ASSIGN(
+      std::vector<PortMap> outputs,
+      evaluator.EvaluateSequentialBlock(top_block, cycles));
+
+  EXPECT_EQ(outputs[2].at("idle"), 1);
+  EXPECT_EQ(outputs[3].at("idle"), 1);
+  int64_t out_cycle = -1;
+  for (int64_t c = 4; c < outputs.size(); ++c) {
+    if (outputs[c].at("out_valid") == 1) {
+      EXPECT_EQ(outputs[c].at("out_data"), 42);
+      out_cycle = c;
+      break;
+    }
+  }
+  ASSERT_GT(out_cycle, 4);
+  for (int64_t c = 4; c <= out_cycle; ++c) {
+    EXPECT_EQ(outputs[c].at("idle"), 0) << "premature idle at cycle " << c;
+  }
+  EXPECT_EQ(outputs.back().at("idle"), 1);
+}
+
+TEST_F(ProcLoweringBlockEvalTest,
+       ContainerWithLocalNonBlockingValidDataRecvKeepsStageIdleTerms) {
+  using IOKind = verilog::CodegenOptions::IOKind;
+  for (const auto& [label, io_kind] :
+       std::vector<std::pair<std::string_view, std::optional<IOKind>>>{
+           {"none", std::nullopt},
+           {"flop", IOKind::kFlop},
+           {"zero_latency", IOKind::kZeroLatencyBuffer},
+           {"skid", IOKind::kSkidBuffer}}) {
+    SCOPED_TRACE(label);
+    auto p = CreatePackage();
+    Type* u32 = p->GetBitsType(32);
+    XLS_ASSERT_OK_AND_ASSIGN(Proc * worker, BuildIncrementingWorker(p.get()));
+
+    TokenlessProcBuilder pb_top(NewStyleProc(), "top_proc", "tkn", p.get());
+    BReceiveChannel in = pb_top.AddInputChannel("in", u32);
+    BSendChannel out = pb_top.AddOutputChannel("out", u32);
+    BReceiveChannel nb_in = pb_top.AddInputChannel(
+        "nb_in", u32, ChannelKind::kStreaming, /*strictness=*/std::nullopt,
+        FlowControl::kValidData);
+    BSendChannel nb_out =
+        pb_top.AddOutputChannel("nb_out", u32, ChannelKind::kSingleValue);
+    auto [nb_data, nb_valid] = pb_top.ReceiveNonBlocking(nb_in);
+    pb_top.Send(nb_out, pb_top.Select(nb_valid,
+                                      {pb_top.Literal(UBits(0, 32)), nb_data}));
+    pb_top.InstantiateProc("w", worker, {in, out});
+    XLS_ASSERT_OK_AND_ASSIGN(Proc * top, pb_top.Build());
+    XLS_ASSERT_OK(p->SetTop(top));
+
+    verilog::CodegenOptions options = DefaultCodegenOptions()
+                                          .flop_inputs(io_kind.has_value())
+                                          .flop_outputs(true)
+                                          .add_idle_output(true);
+    if (io_kind.has_value()) {
+      options.flop_inputs_kind(*io_kind);
+    }
+    ASSERT_THAT(RunPasses(p.get(), /*top_name=*/"top_proc",
+                          SchedulingOptions()
+                              .clock_period_ps(100)
+                              .pipeline_stages(1)
+                              .schedule_all_procs(true),
+                          options),
+                IsOkAndHolds(true));
+
+    XLS_ASSERT_OK_AND_ASSIGN(Block * top_block, p->GetBlock("top_proc"));
+    XLS_ASSERT_OK_AND_ASSIGN(OutputPort * top_idle,
+                             top_block->GetOutputPort("idle"));
+    EXPECT_THAT(top_idle->output_source()->operands(),
+                Contains(m::Name("stage_0_idle")));
+  }
 }
 
 }  // namespace
