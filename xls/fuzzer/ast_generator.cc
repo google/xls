@@ -1635,6 +1635,16 @@ absl::StatusOr<TypedExpr> AstGenerator::GenerateArray(Context* ctx) {
     min_stage = std::max(min_stage, t.min_stage);
   }
 
+  // Sometimes end the array with an ellipsis: the last element is repeated to
+  // fill the annotated length, which must be longer than the listed members.
+  bool use_ellipsis = RandomBool(0.25);
+  int64_t array_size = static_cast<int64_t>(values.size());
+  if (use_ellipsis) {
+    array_size += absl::Uniform<int64_t>(absl::IntervalClosed, bit_gen_, 1, 3);
+    total_width += (array_size - static_cast<int64_t>(values.size())) *
+                   GetTypeBitCount(value.type);
+  }
+
   XLS_RETURN_IF_ERROR(VerifyAggregateWidth(total_width));
 
   // Create a type alias for the return type because arrays of tuples do not
@@ -1652,10 +1662,15 @@ absl::StatusOr<TypedExpr> AstGenerator::GenerateArray(Context* ctx) {
   // when parsing is fixed.
   auto* element_type_alias = MakeTypeRefTypeAnnotation(value.type);
   auto* result_type = module_->Make<ArrayTypeAnnotation>(
-      fake_span_, element_type_alias, MakeNumber(values.size()));
+      fake_span_, element_type_alias, MakeNumber(array_size));
 
-  return TypedExpr{.expr = module_->Make<Array>(fake_span_, value_exprs,
-                                                /*has_ellipsis=*/false),
+  Array* array = module_->Make<Array>(fake_span_, value_exprs, use_ellipsis);
+  if (use_ellipsis) {
+    // An array with an ellipsis must carry its explicit type annotation.
+    array->set_type_annotation(result_type);
+  }
+
+  return TypedExpr{.expr = array,
                    .type = result_type,
                    .last_delaying_op = last_delaying_op,
                    .min_stage = min_stage};
