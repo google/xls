@@ -44,6 +44,19 @@ inline constexpr int64_t kSdcMaxStages = int64_t{1} << 20;
 absl::StatusOr<absl::flat_hash_map<Node*, int64_t>> ComputeNodeDelays(
     const ScheduleGraph& graph, const DelayEstimator& delay_estimator);
 
+// Returns the both-sides-minimal set of combinational delay constraints
+// ensuring no path within a single stage exceeds `clock_period_ps` (both
+// `clock_period_ps` and all delays in `delay_map` must be non-negative). Each
+// key `a` maps to the list of nodes `b` that must satisfy
+// `cycle(b) >= cycle(a) + 1`, where `(a, b)` is emitted iff critical-path delay
+// `L(a, b) > clock_period_ps`, no strict predecessor `p` of `b` reachable from
+// `a` has `L(a, p) > clock_period_ps`, and either `a == b` or
+// `L(a, b) - delay(a) <= clock_period_ps`.
+absl::flat_hash_map<Node*, std::vector<Node*>>
+ComputeMinimalCombinationalDelayConstraints(
+    const ScheduleGraph& graph, int64_t clock_period_ps,
+    const absl::flat_hash_map<Node*, int64_t>& delay_map);
+
 // Collects all live `(StateRead, Next)` pairs accessing the same state element
 // whose predicates are not syntactically negated, in deterministic graph order.
 std::vector<std::pair<StateRead*, Next*>> CollectStateReadBeforeWritePairs(

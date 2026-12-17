@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <vector>
 
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
@@ -32,6 +33,7 @@
 #include "xls/ir/ir_test_base.h"
 #include "xls/ir/node.h"
 #include "xls/ir/nodes.h"
+#include "xls/ir/source_location.h"
 #include "xls/ir/value.h"
 #include "xls/scheduling/schedule_graph.h"
 #include "xls/scheduling/schedule_util.h"
@@ -233,6 +235,137 @@ TEST_F(SdcUtilTest, ScheduleDeadAfterSynthesisNodesRespectsIIForDeadState) {
     EXPECT_EQ(unconstrained_map.at(dead_read.node()), 0) << "ii=" << non_pos_ii;
     EXPECT_EQ(unconstrained_map.at(dead_next.node()), 3) << "ii=" << non_pos_ii;
   }
+}
+
+TEST_F(SdcUtilTest,
+       ComputeMinimalCombinationalDelayConstraintsPrunesBothSides) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(32));
+  BValue lit = fb.Literal(UBits(1, 32), SourceInfo(), "lit");
+  BValue a = fb.Add(x, lit, SourceInfo(), "a");
+  BValue b = fb.Not(a, SourceInfo(), "b");
+  BValue c = fb.Negate(b, SourceInfo(), "c");
+  BValue d = fb.Add(b, c, SourceInfo(), "d");
+  BValue tok = fb.Literal(Value::Token());
+  BValue dead_cond = fb.Eq(d, lit, SourceInfo(), "dead_cond");
+  BValue assert_node = fb.Assert(tok, dead_cond, "msg", "lbl");
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(d));
+  XLS_ASSERT_OK_AND_ASSIGN(absl::flat_hash_set<Node*> dead,
+                           GetDeadAfterSynthesisNodes(f));
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduleGraph graph, ScheduleGraph::Create(f, dead));
+
+  // Delays: x=0, a=1, b=1, c=1, d=1; clock_period_ps = 2.
+  // Untimed (`lit`, `tok`) and dead-after-synthesis (`dead_cond`,
+  // `assert_node`) nodes are skipped even if assigned large delays in `delays`.
+  // Minimal pairs with L(u, v) > 2:
+  //   - (a, c): L=3, L-d(a)=2 <= 2 (left & right minimal)
+  //   - (b, d): L=3 (via b->c->d), L-d(b)=2 <= 2 (left & right minimal)
+  // Non-minimal pairs pruned:
+  //   - (x, c): zero-delay x is not left-minimal (L-d(x)=3 > 2)
+  //   - (a, d): not right-minimal because L(a, c)=3 > 2 and c->d.
+  absl::flat_hash_map<Node*, int64_t> delays = {
+      {x.node(), 0},    {lit.node(), 10},       {a.node(), 1},
+      {b.node(), 1},    {c.node(), 1},          {d.node(), 1},
+      {tok.node(), 10}, {dead_cond.node(), 10}, {assert_node.node(), 10},
+  };
+  absl::flat_hash_map<Node*, std::vector<Node*>> constraints =
+      ComputeMinimalCombinationalDelayConstraints(graph, /*clock_period_ps=*/2,
+                                                  delays);
+  EXPECT_THAT(constraints.at(x.node()), IsEmpty());
+  EXPECT_THAT(constraints.at(lit.node()), IsEmpty());
+  EXPECT_THAT(constraints.at(dead_cond.node()), IsEmpty());
+  EXPECT_THAT(constraints.at(a.node()), ElementsAre(c.node()));
+  EXPECT_THAT(constraints.at(b.node()), ElementsAre(d.node()));
+  EXPECT_THAT(constraints.at(c.node()), IsEmpty());
+  EXPECT_THAT(constraints.at(d.node()), IsEmpty());
+
+  // Single node exceeding clock period emits a self-constraint (node, node).
+  delays[b.node()] = 5;
+  absl::flat_hash_map<Node*, std::vector<Node*>> self_constraints =
+      ComputeMinimalCombinationalDelayConstraints(graph, /*clock_period_ps=*/2,
+                                                  delays);
+  EXPECT_THAT(self_constraints.at(b.node()), ElementsAre(b.node()));
+}
+
+TEST_F(SdcUtilTest,
+       ComputeMinimalCombinationalDelayConstraintsDeduplicatesPredecessors) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(32));
+  BValue a = fb.Not(x, SourceInfo(), "a");
+  // `b` and `c` each use their operand twice, so their `ScheduleNode`
+  // predecessor lists contain duplicate entries.
+  BValue b = fb.Add(a, a, SourceInfo(), "b");
+  BValue c = fb.UMul(b, b, SourceInfo(), "c");
+  BValue d = fb.Not(c, SourceInfo(), "d");
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(d));
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduleGraph graph, ScheduleGraph::Create(f, {}));
+  ASSERT_THAT(graph.GetScheduleNode(b.node()).predecessors,
+              ElementsAre(a.node(), a.node()));
+  ASSERT_THAT(graph.GetScheduleNode(c.node()).predecessors,
+              ElementsAre(b.node(), b.node()));
+
+  // Delays: x=0, a=1, b=1, c=1, d=1; clock_period_ps = 2. Each minimal pair
+  // is emitted exactly once despite the duplicate predecessors:
+  //   - (a, c): L=3, L-d(a)=2 <= 2
+  //   - (b, d): L=3, L-d(b)=2 <= 2
+  absl::flat_hash_map<Node*, int64_t> delays = {
+      {x.node(), 0}, {a.node(), 1}, {b.node(), 1}, {c.node(), 1}, {d.node(), 1},
+  };
+  absl::flat_hash_map<Node*, std::vector<Node*>> constraints =
+      ComputeMinimalCombinationalDelayConstraints(graph, /*clock_period_ps=*/2,
+                                                  delays);
+  EXPECT_THAT(constraints.at(x.node()), IsEmpty());
+  EXPECT_THAT(constraints.at(a.node()), ElementsAre(c.node()));
+  EXPECT_THAT(constraints.at(b.node()), ElementsAre(d.node()));
+  EXPECT_THAT(constraints.at(c.node()), IsEmpty());
+  EXPECT_THAT(constraints.at(d.node()), IsEmpty());
+}
+
+TEST_F(SdcUtilTest,
+       ComputeMinimalCombinationalDelayConstraintsAvoidsInt64Overflow) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(32));
+  BValue ret = fb.Identity(x, SourceInfo(), "ret");
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(ret));
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduleGraph graph, ScheduleGraph::Create(f, {}));
+
+  // `5e18 + 5e18 = 10e18` exceeds `INT64_MAX` (`~9.22e18`), so unchecked
+  // `int64_t` addition would wrap negative (`<= 6e18`) and drop the `x -> ret`
+  // timing constraint. Exact left-minimality (`10e18 - 5e18 = 5e18 <= 6e18`)
+  // requires emitting `(x, ret)`.
+  constexpr int64_t kClock = 6'000'000'000'000'000'000LL;
+  constexpr int64_t kDelay = 5'000'000'000'000'000'000LL;
+  absl::flat_hash_map<Node*, int64_t> delays = {
+      {x.node(), kDelay},
+      {ret.node(), kDelay},
+  };
+  absl::flat_hash_map<Node*, std::vector<Node*>> constraints =
+      ComputeMinimalCombinationalDelayConstraints(graph, kClock, delays);
+  EXPECT_THAT(constraints.at(x.node()), ElementsAre(ret.node()));
+  EXPECT_THAT(constraints.at(ret.node()), IsEmpty());
+
+  // 3-node chain `a (4e18) -> m (2e18) -> q (4.5e18)` with `T = 6e18`:
+  // `L(a, q) = 10.5e18 > INT64_MAX`, while `L(a, q) - d(a) = 6.5e18 > 6e18`,
+  // so `(a, q)` is NOT left-minimal and only `(m, q)` must be emitted.
+  FunctionBuilder fb3("chain3", p.get());
+  BValue a = fb3.Param("a", p->GetBitsType(32));
+  BValue m = fb3.Identity(a, SourceInfo(), "m");
+  BValue q = fb3.Identity(m, SourceInfo(), "q");
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f3, fb3.BuildWithReturnValue(q));
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduleGraph graph3, ScheduleGraph::Create(f3, {}));
+  absl::flat_hash_map<Node*, int64_t> delays3 = {
+      {a.node(), 4'000'000'000'000'000'000LL},
+      {m.node(), 2'000'000'000'000'000'000LL},
+      {q.node(), 4'500'000'000'000'000'000LL},
+  };
+  absl::flat_hash_map<Node*, std::vector<Node*>> constraints3 =
+      ComputeMinimalCombinationalDelayConstraints(graph3, kClock, delays3);
+  EXPECT_THAT(constraints3.at(a.node()), IsEmpty());
+  EXPECT_THAT(constraints3.at(m.node()), ElementsAre(q.node()));
+  EXPECT_THAT(constraints3.at(q.node()), IsEmpty());
 }
 
 }  // namespace

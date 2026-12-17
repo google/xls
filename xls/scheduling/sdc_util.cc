@@ -14,6 +14,7 @@
 
 #include "xls/scheduling/sdc_util.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <string_view>
@@ -24,11 +25,16 @@
 #include "absl/container/flat_hash_map.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
+#include "absl/log/vlog_is_on.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/str_format.h"
+#include "absl/strings/str_join.h"
 #include "absl/types/span.h"
+#include "xls/common/math_util.h"
 #include "xls/common/status/ret_check.h"
 #include "xls/common/status/status_macros.h"
+#include "xls/data_structures/inline_bitmap.h"
 #include "xls/estimators/delay_model/delay_estimator.h"
 #include "xls/ir/node.h"
 #include "xls/ir/nodes.h"
@@ -52,6 +58,184 @@ absl::StatusOr<absl::flat_hash_map<Node*, int64_t>> ComputeNodeDelays(
     } else {
       XLS_ASSIGN_OR_RETURN(result[node],
                            delay_estimator.GetOperationDelayInPs(node));
+    }
+  }
+  return result;
+}
+
+absl::flat_hash_map<Node*, std::vector<Node*>>
+ComputeMinimalCombinationalDelayConstraints(
+    const ScheduleGraph& graph, int64_t clock_period_ps,
+    const absl::flat_hash_map<Node*, int64_t>& delay_map) {
+  DCHECK_GE(clock_period_ps, 0);
+  absl::flat_hash_map<Node*, std::vector<Node*>> result;
+  result.reserve(graph.nodes().size());
+  for (const ScheduleNode& sn : graph.nodes()) {
+    result[sn.node];
+  }
+
+  // Index active timed nodes in topological order (`0..num_active-1`) and
+  // positive-delay active nodes (`0..num_pos-1`). A zero-delay node `a` can
+  // never be left-minimal when `clock_period_ps >= 0` because `L(a, u) > T`
+  // implies `L(a, u) - delay(a) = L(a, u) > T`.
+  std::vector<const ScheduleNode*> active_nodes;
+  active_nodes.reserve(graph.nodes().size());
+  absl::flat_hash_map<Node*, int32_t> node_to_active;
+  node_to_active.reserve(graph.nodes().size());
+
+  std::vector<Node*> pos_nodes;
+  std::vector<int64_t> pos_delays;
+  std::vector<int32_t> active_to_pos;
+  active_to_pos.reserve(graph.nodes().size());
+
+  for (const ScheduleNode& sn : graph.nodes()) {
+    if (IsUntimed(sn.node) || sn.is_dead_after_synthesis) {
+      continue;
+    }
+    int32_t idx = static_cast<int32_t>(active_nodes.size());
+    active_nodes.push_back(&sn);
+    node_to_active.emplace(sn.node, idx);
+    int64_t delay = delay_map.at(sn.node);
+    DCHECK_GE(delay, 0);
+    if (delay > 0) {
+      active_to_pos.push_back(static_cast<int32_t>(pos_nodes.size()));
+      pos_nodes.push_back(sn.node);
+      pos_delays.push_back(delay);
+    } else {
+      active_to_pos.push_back(-1);
+    }
+  }
+
+  const int32_t num_active = static_cast<int32_t>(active_nodes.size());
+  const int32_t num_pos = static_cast<int32_t>(pos_nodes.size());
+  if (num_pos == 0) {
+    return result;
+  }
+
+  // Build deduplicated active predecessor lists and remaining-user counts for
+  // live-frontier memory reclamation.
+  std::vector<std::vector<int32_t>> preds_of(num_active);
+  std::vector<int32_t> rem_users(num_active, 0);
+  for (int32_t u = 0; u < num_active; ++u) {
+    auto& preds = preds_of[u];
+    preds.reserve(active_nodes[u]->predecessors.size());
+    for (Node* pred : active_nodes[u]->predecessors) {
+      auto it = node_to_active.find(pred);
+      if (it != node_to_active.end()) {
+        preds.push_back(it->second);
+      }
+    }
+    absl::c_sort(preds);
+    preds.erase(std::unique(preds.begin(), preds.end()), preds.end());
+    for (int32_t p : preds) {
+      ++rem_users[p];
+    }
+  }
+
+  // Notation:
+  // - `T` is `clock_period_ps`.
+  // - `L(a, u)` is the longest combinational path delay from the start of `a`
+  //   to the end of `u`, including both endpoints' delays.
+  // - Ancestors `a` are positive-delay nodes, indexed into `pos_nodes`.
+  //
+  // For each live node `u`, in topological order:
+  // - `over_clock_ancestors[u]`: ancestors `a` with `L(a, u) > T`. Paths only
+  //   grow, so once `a` is over the clock it is never tracked again.
+  // - `within_clock_delays[u]`: `a -> L(a, u)` for ancestors with
+  //   `L(a, u) <= T`.
+  //
+  // `newly_over_clock` maps each ancestor whose path first exceeds `T` at `u`
+  // to its largest in-clock `L(a, p)` over predecessors `p`; each such `(a, u)`
+  // is a candidate minimal constraint.
+  std::vector<std::optional<InlineBitmap>> over_clock_ancestors(num_active);
+  std::vector<absl::flat_hash_map<int32_t, int64_t>> within_clock_delays(
+      num_active);
+
+  absl::flat_hash_map<int32_t, int64_t> newly_over_clock;
+  for (int32_t u = 0; u < num_active; ++u) {
+    Node* node = active_nodes[u]->node;
+    const int64_t delay_u = delay_map.at(node);
+
+    InlineBitmap u_over_clock(num_pos, /*fill=*/false);
+    for (int32_t p : preds_of[u]) {
+      u_over_clock.Union(*over_clock_ancestors[p]);
+    }
+
+    absl::flat_hash_map<int32_t, int64_t> u_within_clock;
+    newly_over_clock.clear();
+    for (int32_t p : preds_of[u]) {
+      for (const auto& [ancestor_pos, delay_a_to_p] : within_clock_delays[p]) {
+        if (u_over_clock.Get(ancestor_pos)) {
+          continue;
+        }
+        const SaturatedResult<int64_t> cand_sum =
+            SaturatingAdd(delay_a_to_p, delay_u);
+        const bool over_clock =
+            (cand_sum.did_overflow && delay_u > 0) ||
+            (!cand_sum.did_overflow && cand_sum.result > clock_period_ps);
+        if (!over_clock) {
+          const int64_t cand = cand_sum.result;
+          auto [it, inserted] = u_within_clock.try_emplace(ancestor_pos, cand);
+          if (!inserted && cand > it->second) {
+            it->second = cand;
+          }
+        } else {
+          // Track the largest `delay_a_to_p` (bounded by `T`) so the
+          // left-minimality check `(L(a, p) - delay(a)) + delay_u <= T` stays
+          // exact even when `delay_a_to_p + delay_u` exceeds `INT64_MAX`.
+          auto [it, inserted] =
+              newly_over_clock.try_emplace(ancestor_pos, delay_a_to_p);
+          if (!inserted && delay_a_to_p > it->second) {
+            it->second = delay_a_to_p;
+          }
+        }
+      }
+    }
+
+    if (delay_u > 0) {
+      int32_t self_pos = active_to_pos[u];
+      if (delay_u <= clock_period_ps) {
+        u_within_clock.emplace(self_pos, delay_u);
+      } else {
+        u_over_clock.Set(self_pos);
+        result.at(node).push_back(node);
+      }
+    }
+
+    for (const auto& [ancestor_pos, max_delay_a_to_p] : newly_over_clock) {
+      u_over_clock.Set(ancestor_pos);
+      u_within_clock.erase(ancestor_pos);
+      const SaturatedResult<int64_t> tail_to_p =
+          SaturatingSub(max_delay_a_to_p, pos_delays[ancestor_pos]);
+      const SaturatedResult<int64_t> tail_to_u =
+          SaturatingAdd(tail_to_p.result, delay_u);
+      if (!tail_to_p.did_overflow && !tail_to_u.did_overflow &&
+          tail_to_u.result <= clock_period_ps) {
+        result.at(pos_nodes[ancestor_pos]).push_back(node);
+      }
+    }
+
+    if (rem_users[u] > 0) {
+      over_clock_ancestors[u] = std::move(u_over_clock);
+      within_clock_delays[u] = std::move(u_within_clock);
+    }
+
+    // Reclaim predecessor state once all active users have consumed it.
+    for (int32_t p : preds_of[u]) {
+      if (--rem_users[p] == 0) {
+        over_clock_ancestors[p].reset();
+        absl::flat_hash_map<int32_t, int64_t>().swap(within_clock_delays[p]);
+      }
+    }
+  }
+
+  if (VLOG_IS_ON(4)) {
+    VLOG(4) << absl::StrFormat(
+        "Minimal timing constraints (clock period: %dps):", clock_period_ps);
+    for (const ScheduleNode& schedule_node : graph.nodes()) {
+      Node* node = schedule_node.node;
+      VLOG(4) << absl::StrFormat("  %s: [%s]", node->GetName(),
+                                 absl::StrJoin(result.at(node), ", "));
     }
   }
   return result;
