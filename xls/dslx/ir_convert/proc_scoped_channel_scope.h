@@ -44,9 +44,8 @@ class ProcScopedChannelScope : public ChannelScope {
  protected:
   absl::StatusOr<ChannelRef> CreateChannel(
       std::string_view name, ChannelOps ops, xls::Type* type,
-      std::optional<ChannelConfig> channel_config, bool interface_channel,
-      std::optional<ChannelStrictness> strictness = std::nullopt,
-      std::optional<FlowControl> flow_control = std::nullopt) override;
+      const ChannelOptions& options = {},
+      bool interface_channel = false) override;
 
  private:
   ProcBuilder* const proc_builder_;

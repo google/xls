@@ -152,10 +152,11 @@ absl::StatusOr<ChannelOrArray> ChannelScope::DefineChannelOrArray(
   XLS_ASSIGN_OR_RETURN(xls::Type * type, GetChannelType(decl));
   XLS_ASSIGN_OR_RETURN(std::optional<ChannelConfig> channel_config,
                        CreateChannelConfig(decl));
-  XLS_ASSIGN_OR_RETURN(
-      ChannelOrArray channel_or_array,
-      DefineChannelOrArrayInternal(short_name, ChannelOps::kSendReceive, type,
-                                   channel_config, decl->dims(), false));
+  XLS_ASSIGN_OR_RETURN(ChannelOrArray channel_or_array,
+                       DefineChannelOrArrayInternal(
+                           short_name, ChannelOps::kSendReceive, type,
+                           ChannelOptions{.channel_config = channel_config},
+                           decl->dims(), /*interface_channel=*/false));
   decl_to_channel_or_array_[decl] = channel_or_array;
   return channel_or_array;
 }
@@ -199,10 +200,9 @@ absl::StatusOr<std::string> ChannelScope::CreateUniqueBaseChannelName(
 
 absl::StatusOr<ChannelOrArray> ChannelScope::DefineChannelOrArrayInternal(
     std::string_view short_name, ChannelOps ops, xls::Type* type,
-    std::optional<ChannelConfig> channel_config,
+    const ChannelOptions& options,
     const std::optional<std::vector<Expr*>>& dims, bool interface_channel,
-    std::optional<ChannelStrictness> strictness,
-    std::optional<FlowControl> flow_control, bool is_reserved_name,
+    bool is_reserved_name,
     const absl::flat_hash_map<std::string, std::string>&
         element_channel_names) {
   XLS_ASSIGN_OR_RETURN(
@@ -210,10 +210,9 @@ absl::StatusOr<ChannelOrArray> ChannelScope::DefineChannelOrArrayInternal(
       CreateUniqueBaseChannelName(short_name, is_reserved_name));
   std::vector<std::string> channel_names;
   if (!dims.has_value()) {
-    XLS_ASSIGN_OR_RETURN(
-        ChannelRef channel_ref,
-        CreateChannel(base_channel_name, ops, type, channel_config,
-                      interface_channel, strictness, flow_control));
+    XLS_ASSIGN_OR_RETURN(ChannelRef channel_ref,
+                         CreateChannel(base_channel_name, ops, type, options,
+                                       interface_channel));
     return ToChannelOrArray(channel_ref);
   }
   ChannelArray* array = &arrays_.emplace_back(ChannelArray(base_channel_name));
@@ -226,8 +225,7 @@ absl::StatusOr<ChannelOrArray> ChannelScope::DefineChannelOrArrayInternal(
     XLS_ASSIGN_OR_RETURN(
         ChannelRef channel,
         CreateChannel(it != element_channel_names.end() ? it->second : key, ops,
-                      type, channel_config, interface_channel, strictness,
-                      flow_control));
+                      type, options, interface_channel));
     array->AddChannel(key, channel);
   }
   return array;
@@ -235,7 +233,7 @@ absl::StatusOr<ChannelOrArray> ChannelScope::DefineChannelOrArrayInternal(
 
 absl::StatusOr<Channel*> ChannelScope::DefineImplicitChannel(
     std::string_view channel_name, const StructMemberNode* member,
-    const TypeInfo* type_info) {
+    const TypeInfo* type_info, const ChannelOptions& options) {
   XLS_RET_CHECK(function_context_.has_value());
   VLOG(4) << "ChannelScope::DefineImplicitChannel: " << channel_name;
   XLS_ASSIGN_OR_RETURN(
@@ -244,8 +242,8 @@ absl::StatusOr<Channel*> ChannelScope::DefineImplicitChannel(
                        type_info));
   XLS_ASSIGN_OR_RETURN(
       ChannelRef channel,
-      CreateChannel(channel_name, ChannelOps::kSendReceive, ir_type,
-                    /*channel_config=*/std::nullopt));
+      CreateChannel(channel_name, ChannelOps::kSendReceive, ir_type, options,
+                    /*interface_channel=*/false));
   XLS_RET_CHECK(std::holds_alternative<Channel*>(channel));
   return std::get<Channel*>(channel);
 }
@@ -262,7 +260,7 @@ absl::StatusOr<ChannelArray*> ChannelScope::DefineImplicitChannelArray(
   XLS_ASSIGN_OR_RETURN(ChannelOrArray array,
                        DefineChannelOrArrayInternal(
                            member->name(), ChannelOps::kSendReceive, ir_type,
-                           /*channel_config=*/std::nullopt, annot->dims()));
+                           /*options=*/{}, annot->dims()));
   XLS_RET_CHECK(std::holds_alternative<ChannelArray*>(array));
   return std::get<ChannelArray*>(array);
 }
@@ -290,9 +288,7 @@ absl::StatusOr<ChannelArray*> ChannelScope::DefineChannelArray(
 
 absl::StatusOr<ChannelOrArray> ChannelScope::DefineBoundaryChannelOrArray(
     std::variant<const Param*, const StructMemberNode*> param_or_member,
-    TypeInfo* type_info, std::optional<ChannelConfig> channel_config,
-    std::optional<ChannelStrictness> strictness,
-    std::optional<FlowControl> flow_control,
+    TypeInfo* type_info, const ChannelOptions& channel_options,
     std::optional<std::string_view> name,
     const absl::flat_hash_map<std::string, std::string>&
         element_channel_names) {
@@ -325,8 +321,8 @@ absl::StatusOr<ChannelOrArray> ChannelScope::DefineBoundaryChannelOrArray(
   XLS_ASSIGN_OR_RETURN(
       ChannelOrArray channel_or_array,
       DefineChannelOrArrayInternal(
-          short_name, op, ir_type, channel_config, type_annot->dims(),
-          /*interface_channel=*/true, strictness, flow_control,
+          short_name, op, ir_type, channel_options, type_annot->dims(),
+          /*interface_channel=*/true,
           /*is_reserved_name=*/name.has_value(), element_channel_names));
   XLS_RETURN_IF_ERROR(DefineProtoChannelOrArray(channel_or_array, type_annot,
                                                 ir_type, type_info));
@@ -591,20 +587,12 @@ absl::StatusOr<std::optional<ChannelConfig>> ChannelScope::CreateChannelConfig(
 
 absl::StatusOr<ChannelRef> ChannelScope::CreateChannel(
     std::string_view name, ChannelOps ops, xls::Type* type,
-    std::optional<ChannelConfig> channel_config, bool interface_channel,
-    std::optional<ChannelStrictness> strictness,
-    std::optional<FlowControl> flow_control) {
-  if (channel_config.has_value()) {
-    return conversion_info_->package->CreateStreamingChannel(
-        name, ops, type,
-        /*initial_values=*/{},
-        /*channel_config=*/*channel_config);
-  }
+    const ChannelOptions& options, bool interface_channel) {
   return conversion_info_->package->CreateStreamingChannel(
       name, ops, type, /*initial_values=*/{},
-      /*channel_config=*/ChannelConfig(),
-      flow_control.has_value() ? *flow_control : kDefaultChannelFlowControl,
-      strictness.has_value() ? *strictness : kDefaultChannelStrictness);
+      /*channel_config=*/options.channel_config.value_or(ChannelConfig()),
+      options.flow_control.value_or(kDefaultChannelFlowControl),
+      options.strictness.value_or(kDefaultChannelStrictness));
 }
 
 absl::StatusOr<ChannelOrArray> ChannelScope::GetChannelArrayElement(

@@ -1051,11 +1051,10 @@ class ProcBuilder : public BuilderBase {
 
   // Add an internal channel scoped to the proc. Only can be called for new
   // style procs.
-  BChannelWithInterfaces AddChannel(
-      std::string_view name, Type* type,
-      ChannelKind kind = ChannelKind::kStreaming,
-      absl::Span<const Value> initial_values = {},
-      std::optional<ChannelConfig> channel_config = std::nullopt);
+  BChannelWithInterfaces AddChannel(std::string_view name, Type* type,
+                                    ChannelKind kind = ChannelKind::kStreaming,
+                                    absl::Span<const Value> initial_values = {},
+                                    const ChannelOptions& channel_options = {});
 
   // Add an interface channel to the proc. Only can be called for new style
   // procs.

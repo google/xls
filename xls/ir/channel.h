@@ -380,6 +380,15 @@ inline std::string AbslUnparseFlag(
   return ChannelStrictnessToString(channel_strictness);
 }
 
+// Configuration options for a newly created IR channel.
+struct ChannelOptions {
+  std::optional<ChannelConfig> channel_config;
+  std::optional<ChannelStrictness> strictness;
+  std::optional<FlowControl> flow_control;
+
+  bool operator==(const ChannelOptions&) const = default;
+};
+
 // A channel with FIFO semantics. Send operations add an data entry to the
 // channel; receives remove an element from the channel with FIFO ordering.
 class StreamingChannel final : public Channel {

@@ -30,9 +30,7 @@ namespace xls::dslx {
 
 absl::StatusOr<ChannelRef> ProcScopedChannelScope::CreateChannel(
     std::string_view name, ChannelOps ops, xls::Type* type,
-    std::optional<ChannelConfig> channel_config, bool interface_channel,
-    std::optional<ChannelStrictness> strictness,
-    std::optional<FlowControl> flow_control) {
+    const ChannelOptions& options, bool interface_channel) {
   if (interface_channel) {
     XLS_RET_CHECK_NE(ops, ChannelOps::kSendReceive)
         << "Cannot define interface channel as both send and receive";
@@ -41,24 +39,23 @@ absl::StatusOr<ChannelRef> ProcScopedChannelScope::CreateChannel(
 
     // ChannelKind is never set to anything but streaming by the FE.
     ChannelKind kind = ChannelKind::kStreaming;
-    flow_control =
-        flow_control.has_value() ? flow_control : kDefaultChannelFlowControl;
-    strictness =
-        strictness.has_value() ? strictness : kDefaultChannelStrictness;
+    FlowControl flow_control =
+        options.flow_control.value_or(kDefaultChannelFlowControl);
+    ChannelStrictness strictness =
+        options.strictness.value_or(kDefaultChannelStrictness);
 
     if (ops == ChannelOps::kReceiveOnly) {
-      return ir_proc->AddInputChannel(name, type, kind, *flow_control,
+      return ir_proc->AddInputChannel(name, type, kind, flow_control,
                                       strictness);
     }
 
-    return ir_proc->AddOutputChannel(name, type, kind, *flow_control,
+    return ir_proc->AddOutputChannel(name, type, kind, flow_control,
                                      strictness);
   }
 
   // Create a proc-scoped channel on the proc.
-  BChannelWithInterfaces channel_with_interfaces =
-      proc_builder_->AddChannel(name, type, ChannelKind::kStreaming,
-                                /*initial_values=*/{}, channel_config);
+  BChannelWithInterfaces channel_with_interfaces = proc_builder_->AddChannel(
+      name, type, ChannelKind::kStreaming, /*initial_values=*/{}, options);
   XLS_RETURN_IF_ERROR(proc_builder_->GetError());
   return channel_with_interfaces.channel.channel();
 }

@@ -612,14 +612,16 @@ TEST_F(ChannelToPortIoLoweringPassTest, LowerInternalChannelNewStyle) {
   BReceiveChannel a_in = pb.AddInputChannel("a_in", p->GetBitsType(32));
   BChannelWithInterfaces internal_ch = pb.AddChannel(
       "internal_ch", p->GetBitsType(32), ChannelKind::kStreaming, {},
-      ChannelConfig()
-          .WithFifoConfig(FifoConfig(
-              /*depth=*/1,
-              /*bypass=*/false,
-              /*register_push_outputs=*/true,
-              /*register_pop_outputs=*/false))
-          .WithInputFlopKind(FlopKind::kNone)
-          .WithOutputFlopKind(FlopKind::kNone));
+      ChannelOptions{
+          .channel_config = ChannelConfig()
+                                .WithFifoConfig(FifoConfig(
+                                    /*depth=*/1,
+                                    /*bypass=*/false,
+                                    /*register_push_outputs=*/true,
+                                    /*register_pop_outputs=*/false))
+                                .WithInputFlopKind(FlopKind::kNone)
+                                .WithOutputFlopKind(FlopKind::kNone),
+      });
 
   BValue tkn = pb.Literal(Value::Token());
   pb.Receive(a_in, tkn);
@@ -1648,9 +1650,11 @@ TEST_F(ChannelToPortIoLoweringPassTest,
   BSendChannel ext_out = pb.AddOutputChannel("ext_out", p->GetBitsType(32));
   BChannelWithInterfaces internal_ch = pb.AddChannel(
       "internal_ch", p->GetBitsType(32), ChannelKind::kStreaming, {},
-      ChannelConfig().WithFifoConfig(FifoConfig(
-          /*depth=*/1, /*bypass=*/false, /*register_push_outputs=*/true,
-          /*register_pop_outputs=*/false)));
+      ChannelOptions{
+          .channel_config = ChannelConfig().WithFifoConfig(FifoConfig(
+              /*depth=*/1, /*bypass=*/false, /*register_push_outputs=*/true,
+              /*register_pop_outputs=*/false)),
+      });
 
   BValue tkn = pb.Literal(Value::Token());
   BValue r_ext = pb.Receive(ext_in, tkn);

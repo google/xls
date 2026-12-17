@@ -1457,7 +1457,7 @@ Proc* ProcBuilder::proc() const { return absl::down_cast<Proc*>(function()); }
 BChannelWithInterfaces ProcBuilder::AddChannel(
     std::string_view name, Type* type, ChannelKind kind,
     absl::Span<const Value> initial_values,
-    std::optional<ChannelConfig> channel_config) {
+    const ChannelOptions& channel_options) {
   if (ErrorPending()) {
     return BChannelWithInterfaces{};
   }
@@ -1469,7 +1469,9 @@ BChannelWithInterfaces ProcBuilder::AddChannel(
   if (kind == ChannelKind::kStreaming) {
     auto statusor = proc()->package()->CreateStreamingChannelInProc(
         name, ChannelOps::kSendReceive, type, proc(), initial_values,
-        channel_config.value_or(ChannelConfig()));
+        channel_options.channel_config.value_or(ChannelConfig()),
+        channel_options.flow_control.value_or(kDefaultChannelFlowControl),
+        channel_options.strictness.value_or(kDefaultChannelStrictness));
     if (!statusor.ok()) {
       SetError(statusor.status().message(), SourceInfo());
       return BChannelWithInterfaces{};

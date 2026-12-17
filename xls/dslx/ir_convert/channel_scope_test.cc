@@ -39,11 +39,13 @@
 #include "xls/dslx/import_data.h"
 #include "xls/dslx/ir_convert/conversion_info.h"
 #include "xls/dslx/ir_convert/convert_options.h"
+#include "xls/dslx/ir_convert/proc_scoped_channel_scope.h"
 #include "xls/dslx/type_system/parametric_env.h"
 #include "xls/dslx/type_system/type.h"
 #include "xls/dslx/type_system/type_info.h"
 #include "xls/ir/channel.h"
 #include "xls/ir/channel_ops.h"
+#include "xls/ir/function_builder.h"
 #include "xls/ir/package.h"
 
 namespace xls::dslx {
@@ -292,9 +294,7 @@ TEST_P(ChannelScopeTest, DefineBoundaryChannelArrayWithElementChannelNames) {
   XLS_ASSERT_OK_AND_ASSIGN(
       ChannelOrArray result,
       scope_->DefineBoundaryChannelOrArray(
-          param, type_info_, /*channel_config=*/std::nullopt,
-          /*strictness=*/std::nullopt, /*flow_control=*/std::nullopt,
-          /*name=*/std::nullopt,
+          param, type_info_, /*channel_options=*/{}, /*name=*/std::nullopt,
           /*element_channel_names=*/{{"1", "named_element"}}));
   ASSERT_TRUE(std::holds_alternative<ChannelArray*>(result));
   if (GetParam()) {
@@ -581,6 +581,50 @@ TEST_P(ChannelScopeTest, HandleSubarrayIndexWithNamedElements) {
                                                          subarray_def),
                                   {"0"})));
   EXPECT_EQ(std::get<Channel*>(channel_ref)->name(), "b");
+}
+
+TEST_P(ChannelScopeTest,
+       DefineImplicitChannelPreservesConfigStrictnessAndFlowControl) {
+  XLS_ASSERT_OK_AND_ASSIGN(std::unique_ptr<Module> stubs,
+                           LoadBuiltinStubs(import_data_->file_table()));
+  XLS_ASSERT_OK_AND_ASSIGN(StructDef * sink, stubs->GetMemberOrError<StructDef>(
+                                                 kBuiltinSinkStructName));
+  TypeAnnotation* type = module_->Make<TypeRefTypeAnnotation>(
+      Span::Fake(), module_->Make<TypeRef>(Span::Fake(), sink),
+      std::vector<ExprOrType>{GetU32TypeAnnotation()});
+  NameDef* member_def = module_->Make<NameDef>(Span::Fake(), "ch", nullptr);
+  auto* member = module_->Make<StructMemberNode>(Span::Fake(), member_def,
+                                                 Span::Fake(), type);
+
+  ChannelConfig config(FifoConfig(/*depth=*/4, /*bypass=*/false,
+                                  /*register_push_outputs=*/true,
+                                  /*register_pop_outputs=*/true));
+  ChannelOptions channel_options{
+      .channel_config = config,
+      .strictness = ChannelStrictness::kTotalOrder,
+      .flow_control = FlowControl::kValidData,
+  };
+  Channel* channel = nullptr;
+  std::optional<ProcBuilder> pb;
+  if (GetParam()) {
+    pb.emplace(NewStyleProc(), "my_proc", conv_.package.get());
+    ProcScopedChannelScope proc_scope(&conv_, import_data_.get(), options_,
+                                      &*pb);
+    proc_scope.EnterFunctionContext(type_info_, bindings_);
+    XLS_ASSERT_OK_AND_ASSIGN(
+        channel, proc_scope.DefineImplicitChannel("_ch", member, type_info_,
+                                                  channel_options));
+    XLS_ASSERT_OK(pb->Build());
+  } else {
+    XLS_ASSERT_OK_AND_ASSIGN(
+        channel, scope_->DefineImplicitChannel("_ch", member, type_info_,
+                                               channel_options));
+  }
+  auto* streaming = dynamic_cast<StreamingChannel*>(channel);
+  ASSERT_NE(streaming, nullptr);
+  EXPECT_EQ(streaming->channel_config(), config);
+  EXPECT_EQ(streaming->strictness(), ChannelStrictness::kTotalOrder);
+  EXPECT_EQ(streaming->flow_control(), FlowControl::kValidData);
 }
 
 TEST_P(ChannelScopeTest, HandleChannelIndexWithOutOfRangeIndices) {

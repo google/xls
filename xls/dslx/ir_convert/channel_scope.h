@@ -168,9 +168,9 @@ class ChannelScope {
   // is, so it should be made with `CreateUniqueBaseChannelName`. The payload
   // type is resolved in `member`'s own proc since the two ends may belong to
   // different procs.
-  absl::StatusOr<Channel*> DefineImplicitChannel(std::string_view channel_name,
-                                                 const StructMemberNode* member,
-                                                 const TypeInfo* type_info);
+  absl::StatusOr<Channel*> DefineImplicitChannel(
+      std::string_view channel_name, const StructMemberNode* member,
+      const TypeInfo* type_info, const ChannelOptions& options = {});
 
   // Creates new IR channels and a `ChannelArray` for a bound `Source` or
   // `Sink` array `member` of the proc in the current function context.
@@ -192,10 +192,7 @@ class ChannelScope {
   // that exact channel name, but is still found by its index.
   absl::StatusOr<ChannelOrArray> DefineBoundaryChannelOrArray(
       std::variant<const Param*, const StructMemberNode*> param_or_member,
-      TypeInfo* type_info,
-      std::optional<ChannelConfig> channel_config = std::nullopt,
-      std::optional<ChannelStrictness> strictness = std::nullopt,
-      std::optional<FlowControl> flow_control = std::nullopt,
+      TypeInfo* type_info, const ChannelOptions& channel_options = {},
       std::optional<std::string_view> name = std::nullopt,
       const absl::flat_hash_map<std::string, std::string>&
           element_channel_names = {});
@@ -244,22 +241,16 @@ class ChannelScope {
   // base class.
   virtual absl::StatusOr<ChannelRef> CreateChannel(
       std::string_view name, ChannelOps ops, xls::Type* type,
-      std::optional<ChannelConfig> channel_config,
-      bool interface_channel = false,
-      std::optional<ChannelStrictness> strictness = std::nullopt,
-      std::optional<FlowControl> flow_control = std::nullopt);
+      const ChannelOptions& options = {}, bool interface_channel = false);
 
  private:
   // An array element whose index suffix is in `element_channel_names` gets that
   // exact channel name; the others are named after the array and the suffix.
   absl::StatusOr<ChannelOrArray> DefineChannelOrArrayInternal(
       std::string_view short_name, ChannelOps ops, xls::Type* type,
-      std::optional<ChannelConfig> channel_config,
+      const ChannelOptions& options,
       const std::optional<std::vector<Expr*>>& dims,
-      bool interface_channel = false,
-      std::optional<ChannelStrictness> strictness = std::nullopt,
-      std::optional<FlowControl> flow_control = std::nullopt,
-      bool is_reserved_name = false,
+      bool interface_channel = false, bool is_reserved_name = false,
       const absl::flat_hash_map<std::string, std::string>&
           element_channel_names = {});
 

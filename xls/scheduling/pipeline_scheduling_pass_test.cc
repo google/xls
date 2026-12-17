@@ -530,10 +530,10 @@ TEST_F(PipelineSchedulingPassTest,
 
   BChannelWithInterfaces ch_in_to_child = pb_main.AddChannel(
       "ch_in_to_child", p->GetBitsType(32), ChannelKind::kStreaming,
-      /*initial_values=*/{}, channel_config);
+      /*initial_values=*/{}, ChannelOptions{.channel_config = channel_config});
   BChannelWithInterfaces ch_child_to_out = pb_main.AddChannel(
       "ch_child_to_out", p->GetBitsType(32), ChannelKind::kStreaming,
-      /*initial_values=*/{}, channel_config);
+      /*initial_values=*/{}, ChannelOptions{.channel_config = channel_config});
 
   BReceiveChannel main_in =
       pb_main.AddInputChannel("main_in", p->GetBitsType(32));
