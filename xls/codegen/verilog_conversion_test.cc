@@ -745,9 +745,9 @@ TEST_P(VerilogConversionTest, BlockWithAssertInvalidAndKeywordLabels) {
     return;
   }
 
-  // Empty, keyword, and trailing-whitespace labels are rejected as invalid
-  // identifiers (not collisions), even when "foo__1" already exists.
-  for (std::string_view bad_label : {"", "assert", "module", "foo__1 "}) {
+  // Keyword and trailing-whitespace labels are rejected as invalid identifiers
+  // (not collisions), even when "foo__1" already exists.
+  for (std::string_view bad_label : {"assert", "module", "foo__1 "}) {
     SCOPED_TRACE(bad_label);
     Package package(TestBaseName());
     BlockBuilder b(TestBaseName(), &package);

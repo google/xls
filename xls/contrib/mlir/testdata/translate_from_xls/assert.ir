@@ -9,3 +9,9 @@ fn test_arithop(__token: token id=2504, or.2553: bits[1] id=1, b: bits[32] id=2)
   assert.2557: token = assert(__token, or.2553, message="Assertion failure", label="some_label", id=2557)
   ret not.3: bits[32] = not(b, id=3)
 }
+
+fn test_unlabeled_assert(__token: token id=10, cond: bits[1] id=11) -> token {
+  // CHECK-LABEL: func @test_unlabeled_assert
+  // CHECK: xls.assert %arg0, %arg1, "No label"{{$}}
+  ret assert.12: token = assert(__token, cond, message="No label", id=12)
+}

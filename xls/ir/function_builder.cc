@@ -1931,6 +1931,9 @@ BValue BuilderBase::Assert(BValue token, BValue condition,
                         condition.GetType()->ToString()),
         loc);
   }
+  if (label.has_value() && label->empty()) {
+    return SetError("The label of an assert node cannot be empty.", loc);
+  }
   return AddNode<xls::Assert>(loc, token.node(), condition.node(), message,
                               label, /*original_label=*/std::nullopt, name);
 }

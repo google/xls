@@ -1046,6 +1046,7 @@ TEST(FunctionBuilderTest, Assert) {
   EXPECT_THAT(f->return_value(), m::Assert(m::Param("tkn"), m::Param("cond")));
   EXPECT_EQ(f->return_value()->As<Assert>()->message(),
             "It's about sending a message");
+  EXPECT_EQ(f->return_value()->As<Assert>()->label(), std::nullopt);
 }
 
 TEST(FunctionBuilderTest, AssertWrongTypeTokenOperand) {
@@ -1071,6 +1072,48 @@ TEST(FunctionBuilderTest, AssertWrongTypeConditionOperand) {
           absl::StatusCode::kInvalidArgument,
           HasSubstr(
               "Condition operand of assert must be of bits type of width 1")));
+}
+
+TEST(FunctionBuilderTest, AssertWithLabel) {
+  Package p("p");
+  FunctionBuilder b("f", &p);
+  b.Assert(b.Param("tkn", p.GetTokenType()), b.Param("cond", p.GetBitsType(1)),
+           /*message=*/"msg", /*label=*/"The foo is bar");
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, b.Build());
+  EXPECT_THAT(f->return_value()->As<Assert>()->label(),
+              Optional(StrEq("The foo is bar")));
+}
+
+TEST(FunctionBuilderTest, AssertWithEmptyLabel) {
+  Package p("p");
+  FunctionBuilder b("f", &p, /*should_verify=*/false);
+  BValue a = b.Assert(b.Param("tkn", p.GetTokenType()),
+                      b.Param("cond", p.GetBitsType(1)), /*message=*/"msg",
+                      /*label=*/"");
+  EXPECT_FALSE(a.valid());
+  EXPECT_THAT(
+      b.Build().status(),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("The label of an assert node cannot be empty")));
+}
+
+TEST(FunctionBuilderTest, Cover) {
+  Package p("p");
+  FunctionBuilder b("f", &p);
+  b.Cover(b.Param("cond", p.GetBitsType(1)), /*label=*/"The foo is bar");
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, b.Build());
+  EXPECT_THAT(f->return_value(), m::Cover(m::Param("cond")));
+  EXPECT_EQ(f->return_value()->As<Cover>()->label(), "The foo is bar");
+}
+
+TEST(FunctionBuilderTest, CoverWithEmptyLabel) {
+  Package p("p");
+  FunctionBuilder b("f", &p, /*should_verify=*/false);
+  BValue c = b.Cover(b.Param("cond", p.GetBitsType(1)), /*label=*/"");
+  EXPECT_FALSE(c.valid());
+  EXPECT_THAT(b.Build().status(),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("The label of a cover node cannot be empty")));
 }
 
 TEST(FunctionBuilderTest, Trace) {
