@@ -412,14 +412,28 @@ void GenerateAnnotation(clang::Preprocessor& PP, std::string_view name,
   }
 }
 
+// Lexes the remaining tokens on the current pragma directive line (stopping at
+// `tok::eod` or `tok::eof`), expanding macros.
+std::vector<clang::Token> LexPragmaTokensUntilEOD(clang::Preprocessor& PP) {
+  std::vector<clang::Token> toks;
+  while (true) {
+    clang::Token tok;
+    PP.Lex(tok);
+    if (tok.isOneOf(clang::tok::eod, clang::tok::eof)) {
+      break;
+    }
+    toks.push_back(tok);
+  }
+  return toks;
+}
+
 std::optional<std::vector<clang::Token>> LexPragmaArgs(
     clang::Preprocessor& PP, clang::Token& firstToken,
     int64_t num_token_arguments, std::string_view pragma_name) {
   const clang::PresumedLoc presumed_loc =
       PP.getSourceManager().getPresumedLoc(firstToken.getLocation());
 
-  std::vector<clang::Token> toks;
-  PP.LexTokensUntilEOF(&toks);
+  std::vector<clang::Token> toks = LexPragmaTokensUntilEOD(PP);
 
   if (toks.size() != num_token_arguments) {
     PP.Diag(firstToken.getLocation(), clang::diag::err_pragma_message)
@@ -1291,8 +1305,7 @@ class HlsPipelineInitIntervalPragmaHandler : public HlsPragmaHandler {
 
   void HandlePragma(clang::Preprocessor& PP, clang::PragmaIntroducer Introducer,
                     clang::Token& firstToken) override {
-    std::vector<clang::Token> toks;
-    PP.LexTokensUntilEOF(&toks);
+    std::vector<clang::Token> toks = LexPragmaTokensUntilEOD(PP);
     Annotate(PP, "hls_pipeline_init_interval", firstToken, toks);
   }
 };
@@ -1306,8 +1319,7 @@ class HlsUnrollPragmaHandler : public HlsPragmaHandler {
   explicit HlsUnrollPragmaHandler() : HlsPragmaHandler("hls_unroll") {}
   void HandlePragma(clang::Preprocessor& PP, clang::PragmaIntroducer Introducer,
                     clang::Token& firstToken) override {
-    std::vector<clang::Token> toks;
-    PP.LexTokensUntilEOF(&toks);
+    std::vector<clang::Token> toks = LexPragmaTokensUntilEOD(PP);
     Annotate(PP, "hls_unroll", firstToken, toks);
   }
 };
