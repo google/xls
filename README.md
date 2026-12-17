@@ -324,21 +324,19 @@ or issue to add more.
 In this repository:
 
 -   [`xls/contrib`](https://github.com/google/xls/tree/main/xls/contrib):
-    utilities and components maintained by the community, such as XLS[cc] (a C++
-    HLS tool built on XLS) and the MLIR XLS dialect.
+    utilities and components maintained by the community, such as
+    [XLS[cc]](https://github.com/google/xls/tree/main/xls/contrib/xlscc) (a C++
+    HLS tool built on XLS) and the [MLIR XLS dialect](https://github.com/google/xls/tree/main/xls/contrib/mlir).
 -   [`third_party`](https://github.com/google/xls/tree/main/third_party):
-    third-party DSLX and C++ code used with XLS, for example soft-float
-    routines, `hsv2rgb` and MachSuite.
+    third-party DSLX and C++ code used with XLS, for example
+    [soft-float routines](https://github.com/google/xls/tree/main/third_party/xls_berkeley_softfloat),
+    [`hsv2rgb`](https://github.com/google/xls/tree/main/third_party/xls_colors)
+    and [MachSuite](https://github.com/google/xls/tree/main/third_party/xls_machsuite).
 
 External:
 
 -   [xlsynth/xlsynth-crate](https://github.com/xlsynth/xlsynth-crate): Rust
     bindings to XLS functionality.
--   [antmicro/xls-dashboard](https://github.com/antmicro/xls-dashboard): demo of
-    dashboard generation from XLS test results.
--   [antmicro/xls-vizier](https://github.com/antmicro/xls-vizier): demo
-    integration of the [Vizier](https://github.com/google/vizier) black-box
-    optimization tool with an XLS workspace.
 
 ## Community
 
