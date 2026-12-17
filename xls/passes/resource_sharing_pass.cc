@@ -78,6 +78,59 @@ namespace xls {
 namespace {
 using NodeToMappings =
     absl::flat_hash_map<Node*, std::unique_ptr<EquivalenceMapping>>;
+
+// Computes arrival times for IR nodes and decomposed parts. For a decomposed
+// part living in a temporary function, caches CriticalPathDelayAnalysis on that
+// temporary function and adds the parent node's maximum operand arrival time.
+//
+// NOTE: This class would not be needed if LazyNodeData supported multiple
+// functions, which CriticalPathDelayAnalysis is built upon.
+class NodeOrPartDelay {
+ public:
+  explicit NodeOrPartDelay(const CriticalPathDelayAnalysis& node_delay)
+      : node_delay_(node_delay) {}
+
+  int64_t GetDelay(Node* node,
+                   const std::optional<CompositionPart>& comp) const {
+    if (!comp.has_value()) {
+      return *node_delay_.GetInfo(node);
+    }
+    int64_t max_operand_delay = 0;
+    for (Node* operand : node->operands()) {
+      max_operand_delay =
+          std::max(max_operand_delay, *node_delay_.GetInfo(operand));
+    }
+    FunctionBase* decomp_fn = comp->part->function_base();
+    auto [it, inserted] =
+        decomp_delays_.try_emplace(decomp_fn, node_delay_.delay_estimator());
+    if (inserted) {
+      CHECK_OK(it->second.Attach(decomp_fn).status());
+    }
+    return max_operand_delay + *it->second.GetInfo(comp->part);
+  }
+
+  const CriticalPathDelayAnalysis& base_delay() const { return node_delay_; }
+
+  int64_t GetToDelay(const FoldingAction& action) const {
+    return GetDelay(action.GetTo(), action.to_composition());
+  }
+
+  int64_t GetFromDelay(const BinaryFoldingAction& action) const {
+    return GetDelay(action.GetFrom(), action.from_composition());
+  }
+
+  int64_t GetFromDelay(const NaryFoldingAction::NodeVisibility& from) const {
+    return GetDelay(from.node, from.composition);
+  }
+
+ private:
+  const CriticalPathDelayAnalysis& node_delay_;
+  // node_hash_map keeps CriticalPathDelayAnalysis addresses stable since
+  // LazyNodeData registers `this` as a ChangeListener.
+  mutable absl::node_hash_map<FunctionBase*, CriticalPathDelayAnalysis>
+      decomp_delays_;
+};
+
 }  // namespace
 
 /* static */ absl::StatusOr<std::optional<NodeToMappings>>
@@ -111,7 +164,7 @@ ResourceSharingPass::CompatibleNaryMappings(
 // merged into the group of @current_folding_actions.
 // NOTE: It is assumed all folding actions have the same destination.
 int64_t GetDelayIncrease(
-    const CriticalPathDelayAnalysis& node_delay,
+    const NodeOrPartDelay& node_delay,
     std::vector<BinaryFoldingAction*>& current_folding_actions,
     BinaryFoldingAction* next_folding_action = nullptr) {
   if (current_folding_actions.empty() && !next_folding_action) {
@@ -126,16 +179,17 @@ int64_t GetDelayIncrease(
   // If next_folding_action is not provided, we need to initialize min/max
   // delay to the first element in current_folding_actions.
   if (next_folding_action) {
-    int64_t to_delay = *node_delay.GetInfo(next_folding_action->GetTo());
-    int64_t from_delay = *node_delay.GetInfo(next_folding_action->GetFrom());
+    int64_t to_delay = node_delay.GetToDelay(*next_folding_action);
+    int64_t from_delay = node_delay.GetFromDelay(*next_folding_action);
     std::tie(min_delay, max_delay) = std::minmax(to_delay, from_delay);
   } else {
-    min_delay = *node_delay.GetInfo(current_folding_actions[0]->GetTo());
+    min_delay = node_delay.GetToDelay(*current_folding_actions[0]);
     max_delay = min_delay;
   }
   for (BinaryFoldingAction* folding : current_folding_actions) {
-    min_delay = std::min(min_delay, *node_delay.GetInfo(folding->GetFrom()));
-    max_delay = std::max(max_delay, *node_delay.GetInfo(folding->GetFrom()));
+    int64_t from_delay = node_delay.GetFromDelay(*folding);
+    min_delay = std::min(min_delay, from_delay);
+    max_delay = std::max(max_delay, from_delay);
   }
   return max_delay - min_delay;
 }
@@ -159,17 +213,14 @@ int64_t GetDelayIncrease(
 // This is because the last folding action (the less preferred one) often
 // creates a less beneficial folding due to the higher furthest-away source
 // (4 in the above example).
-double GetDelaySpreadBetweenNodes(Node* one, Node* other,
-                                  const CriticalPathDelayAnalysis& node_delay) {
-  int64_t one_delay = *node_delay.GetInfo(one);
-  int64_t other_delay = *node_delay.GetInfo(other);
+double SquaredDelayDifference(int64_t one_delay, int64_t other_delay) {
   return std::pow(static_cast<double>(one_delay - other_delay), 2);
 }
 
 double GetDelaySpread(BinaryFoldingAction* folding_action,
-                      const CriticalPathDelayAnalysis& node_delay) {
-  return GetDelaySpreadBetweenNodes(folding_action->GetFrom(),
-                                    folding_action->GetTo(), node_delay);
+                      const NodeOrPartDelay& node_delay) {
+  return SquaredDelayDifference(node_delay.GetFromDelay(*folding_action),
+                                node_delay.GetToDelay(*folding_action));
 }
 
 absl::Span<Node* const> GetCases(Node* select) {
@@ -823,12 +874,11 @@ bool CanFoldTogether(
   return false;
 }
 
-// Select the subset of folds. Note that the 'config' fields are not used in
-// favor of the explicit max* parameters.
-absl::StatusOr<NaryFoldEstimate> SelectSubsetOfFolds(
+namespace {
+
+absl::StatusOr<NaryFoldEstimate> SelectSubsetOfFoldsImpl(
     const std::vector<BinaryFoldingAction*>& possible_folds,
-    const AreaEstimator& area_estimator,
-    const CriticalPathDelayAnalysis& critical_path_delay,
+    const AreaEstimator& area_estimator, const NodeOrPartDelay& node_delay,
     VisibilityEstimator* visibility_estimator, double min_area,
     double max_delay_spread, uint64_t max_delay_increase,
     const ResourceSharingPass::Config& config) {
@@ -904,7 +954,7 @@ absl::StatusOr<NaryFoldEstimate> SelectSubsetOfFolds(
       continue;
     }
 
-    double delay_spread = GetDelaySpread(folding, critical_path_delay);
+    double delay_spread = GetDelaySpread(folding, node_delay);
     if (total_spread + delay_spread > max_delay_spread) {
       VLOG(4) << "            Excluding the current source of the folding "
                  "action because delay spread is too large: "
@@ -914,7 +964,7 @@ absl::StatusOr<NaryFoldEstimate> SelectSubsetOfFolds(
     total_spread += delay_spread;
 
     uint64_t delay_increase =
-        GetDelayIncrease(critical_path_delay, subset_of_folds, folding);
+        GetDelayIncrease(node_delay, subset_of_folds, folding);
     if (delay_increase + selector_cost.delay > max_delay_increase) {
       VLOG(4) << "            Excluding the current source of the folding "
                  "action because delay increase is too large: "
@@ -931,13 +981,29 @@ absl::StatusOr<NaryFoldEstimate> SelectSubsetOfFolds(
         std::max(max_selector_delay_increase, selector_cost.delay);
   }
 
-  uint64_t total_delay_increase =
-      max_selector_delay_increase +
-      GetDelayIncrease(critical_path_delay, subset_of_folds);
+  uint64_t total_delay_increase = max_selector_delay_increase +
+                                  GetDelayIncrease(node_delay, subset_of_folds);
   return NaryFoldEstimate{.folds = subset_of_folds,
                           .area_saved = area_saved,
                           .delay_spread = total_spread,
                           .delay_increase = total_delay_increase};
+}
+
+}  // namespace
+
+// Select the subset of folds. Note that the 'config' fields are not used in
+// favor of the explicit max* parameters.
+absl::StatusOr<NaryFoldEstimate> SelectSubsetOfFolds(
+    const std::vector<BinaryFoldingAction*>& possible_folds,
+    const AreaEstimator& area_estimator,
+    const CriticalPathDelayAnalysis& critical_path_delay,
+    VisibilityEstimator* visibility_estimator, double min_area,
+    double max_delay_spread, uint64_t max_delay_increase,
+    const ResourceSharingPass::Config& config) {
+  NodeOrPartDelay node_delay(critical_path_delay);
+  return SelectSubsetOfFoldsImpl(possible_folds, area_estimator, node_delay,
+                                 visibility_estimator, min_area,
+                                 max_delay_spread, max_delay_increase, config);
 }
 
 // Batching limits for `ListOfFoldingActionsWithDestination`.
@@ -964,8 +1030,7 @@ ListOfFoldingActionsWithDestination(
     const absl::btree_set<ResourceSharingPass::MutuallyExclPair>&
         mutual_exclusivity,
     const ResourceSharingPass::VisibilityAnalyses& visibility,
-    const AreaEstimator& area_estimator,
-    const CriticalPathDelayAnalysis& critical_path_delay,
+    const AreaEstimator& area_estimator, const NodeOrPartDelay& node_delay,
     const NodeEquivalenceMapper& eq_mapper,
     const ResourceSharingPass::Config& config,
     VisibilityEstimator* visibility_estimator,
@@ -1039,11 +1104,11 @@ ListOfFoldingActionsWithDestination(
            "which will generate a profitable outcome";
     XLS_ASSIGN_OR_RETURN(
         NaryFoldEstimate estimate,
-        SelectSubsetOfFolds(subsets_of_edges_to_n[i], area_estimator,
-                            critical_path_delay, visibility_estimator,
-                            config.min_area_savings,
-                            config.max_delay_spread_squared,
-                            config.max_delay_increase_per_fold, config));
+        SelectSubsetOfFoldsImpl(subsets_of_edges_to_n[i], area_estimator,
+                                node_delay, visibility_estimator,
+                                config.min_area_savings,
+                                config.max_delay_spread_squared,
+                                config.max_delay_increase_per_fold, config));
 
     if (estimate.folds.empty()) {
       VLOG(4)
@@ -1320,7 +1385,7 @@ absl::StatusOr<NodeToMappings> CloneEquivalenceMappings(
         map_it != folding.mappings().end()) {
       auto [it, inserted] = legal_mappings.try_emplace(key);
       XLS_RET_CHECK(inserted);
-      XLS_ASSIGN_OR_RETURN(it->second, map_it->second->Clone(std::nullopt));
+      it->second = map_it->second->Clone();
       return true;
     }
     return false;
@@ -1597,18 +1662,16 @@ struct ActionTiming {
 
 // Returns the delay increase and delay spread for the given folding action.
 ActionTiming ComputeActionTiming(const NaryFoldingAction& folding,
-                                 const CriticalPathDelayAnalysis& node_delay) {
-  // Get the information about the destination of the folding.
-  Node* to = folding.GetTo();
-  int64_t to_delay = *node_delay.GetInfo(to);
+                                 const NodeOrPartDelay& node_delay) {
+  int64_t to_delay = node_delay.GetToDelay(folding);
 
   double delay_spread = 0.0;
   // Estimate the delay increase for the destination of the folding.
   int64_t min_delay = to_delay;
   int64_t max_delay = to_delay;
   for (const NaryFoldingAction::NodeVisibility& from : folding.GetFrom()) {
-    delay_spread += GetDelaySpreadBetweenNodes(from.node, to, node_delay);
-    int64_t from_delay = *node_delay.GetInfo(from.node);
+    int64_t from_delay = node_delay.GetFromDelay(from);
+    delay_spread += SquaredDelayDifference(from_delay, to_delay);
     min_delay = std::min(min_delay, from_delay);
     max_delay = std::max(max_delay, from_delay);
   }
@@ -1903,8 +1966,7 @@ absl::StatusOr<NaryFolds> OrderProfitableFoldingGroups(
     const absl::btree_set<ResourceSharingPass::MutuallyExclPair>&
         mutual_exclusivity,
     const NodeBackwardDependencyAnalysis& nda,
-    const AreaEstimator& area_estimator,
-    const CriticalPathDelayAnalysis& critical_path_delay,
+    const AreaEstimator& area_estimator, const NodeOrPartDelay& node_delay,
     const DecompOverheadMap& decomp_overheads,
     const ResourceSharingPass::Config& config) {
   std::vector<FoldingGroup> profitable_groups;
@@ -1927,7 +1989,7 @@ absl::StatusOr<NaryFolds> OrderProfitableFoldingGroups(
         return *g.actions.front();
       },
       [&](const NaryFoldingAction& f) {
-        return ComputeActionTiming(f, critical_path_delay);
+        return ComputeActionTiming(f, node_delay);
       });
 
   NaryFolds ordered;
@@ -1941,13 +2003,13 @@ absl::StatusOr<NaryFolds> OrderProfitableFoldingGroups(
 
 // Returns the prefix/subset of `group` whose cumulative delay increase fits
 // within `remaining_budget`.
-NaryFolds FilterGroupByDelayBudget(
-    NaryFolds group, const CriticalPathDelayAnalysis& critical_path_delay,
-    uint64_t remaining_budget) {
+NaryFolds FilterGroupByDelayBudget(NaryFolds group,
+                                   const NodeOrPartDelay& node_delay,
+                                   uint64_t remaining_budget) {
   NaryFolds within_budget;
   for (std::unique_ptr<NaryFoldingAction>& action : group) {
     uint64_t delay_increase =
-        ComputeActionTiming(*action, critical_path_delay).delay_increase;
+        ComputeActionTiming(*action, node_delay).delay_increase;
     if (delay_increase <= remaining_budget) {
       remaining_budget -= delay_increase;
       within_budget.push_back(std::move(action));
@@ -1987,8 +2049,7 @@ size_t EraseActionsWithDecomps(
 // returns those pruned decompositions so the caller can remove them from
 // candidates and re-legalize before judging lower-ranked groups.
 absl::StatusOr<std::pair<NaryFolds, absl::flat_hash_set<FunctionBase*>>>
-BudgetAndPruneGroups(NaryFolds legalized,
-                     const CriticalPathDelayAnalysis& critical_path_delay,
+BudgetAndPruneGroups(NaryFolds legalized, const NodeOrPartDelay& node_delay,
                      const DecompOverheadMap& decomp_overheads,
                      const ResourceSharingPass::Config& config) {
   NaryFolds selected;
@@ -1996,7 +2057,7 @@ BudgetAndPruneGroups(NaryFolds legalized,
   for (NaryFolds& group : GroupActionsBySharedDecomp(std::move(legalized))) {
     absl::flat_hash_set<FunctionBase*> group_decomps = CollectDecomps(group);
     NaryFolds within_budget = FilterGroupByDelayBudget(
-        std::move(group), critical_path_delay, remaining_budget);
+        std::move(group), node_delay, remaining_budget);
 
     absl::flat_hash_set<FunctionBase*> kept_decomps;
     for (FoldingGroup& kept : PruneUnprofitableDecompositions(
@@ -2007,7 +2068,7 @@ BudgetAndPruneGroups(NaryFolds legalized,
           kept_decomps.insert(decomp_fn);
         });
         uint64_t delay_increase =
-            ComputeActionTiming(*action, critical_path_delay).delay_increase;
+            ComputeActionTiming(*action, node_delay).delay_increase;
         XLS_RET_CHECK_LE(delay_increase, remaining_budget);
         remaining_budget -= delay_increase;
         selected.push_back(std::move(action));
@@ -2038,8 +2099,7 @@ absl::StatusOr<NaryFolds> LegalizeAndFilterByDelayBudget(
     const absl::btree_set<ResourceSharingPass::MutuallyExclPair>&
         mutual_exclusivity,
     const NodeBackwardDependencyAnalysis& nda,
-    const AreaEstimator& area_estimator,
-    const CriticalPathDelayAnalysis& critical_path_delay,
+    const AreaEstimator& area_estimator, const NodeOrPartDelay& node_delay,
     absl::optional_ref<const DecompOverheadMap> decomp_overheads,
     const ResourceSharingPass::Config& config) {
   if (!decomp_overheads.has_value() || decomp_overheads->empty()) {
@@ -2047,14 +2107,14 @@ absl::StatusOr<NaryFolds> LegalizeAndFilterByDelayBudget(
         std::tie(actions, std::ignore),
         ResourceSharingPass::LegalizeSequenceOfFolding(
             actions, mutual_exclusivity, nda, area_estimator, config));
-    return FilterGroupByDelayBudget(std::move(actions), critical_path_delay,
+    return FilterGroupByDelayBudget(std::move(actions), node_delay,
                                     config.max_delay_increase);
   }
 
   XLS_ASSIGN_OR_RETURN(
       NaryFolds candidates,
       OrderProfitableFoldingGroups(std::move(actions), mutual_exclusivity, nda,
-                                   area_estimator, critical_path_delay,
+                                   area_estimator, node_delay,
                                    *decomp_overheads, config));
 
   // Each iteration either finishes with no pruned decompositions or erases at
@@ -2064,10 +2124,9 @@ absl::StatusOr<NaryFolds> LegalizeAndFilterByDelayBudget(
         (auto [legalized, unused]),
         ResourceSharingPass::LegalizeSequenceOfFolding(
             candidates, mutual_exclusivity, nda, area_estimator, config));
-    XLS_ASSIGN_OR_RETURN(
-        (auto [selected, pruned_decomps]),
-        BudgetAndPruneGroups(std::move(legalized), critical_path_delay,
-                             *decomp_overheads, config));
+    XLS_ASSIGN_OR_RETURN((auto [selected, pruned_decomps]),
+                         BudgetAndPruneGroups(std::move(legalized), node_delay,
+                                              *decomp_overheads, config));
     if (pruned_decomps.empty()) {
       return std::move(selected);
     }
@@ -2149,8 +2208,7 @@ SelectFoldingActionsBasedOnInDegree(
     const absl::btree_set<ResourceSharingPass::MutuallyExclPair>&
         mutual_exclusivity,
     const ResourceSharingPass::VisibilityAnalyses& visibility,
-    const AreaEstimator& area_estimator,
-    const CriticalPathDelayAnalysis& critical_path_delay,
+    const AreaEstimator& area_estimator, const NodeOrPartDelay& node_delay,
     const NodeEquivalenceMapper& eq_mapper,
     const ResourceSharingPass::Config& config,
     VisibilityEstimator* visibility_estimator) {
@@ -2172,7 +2230,7 @@ SelectFoldingActionsBasedOnInDegree(
             foldings_with_n_as_destination,
         ListOfFoldingActionsWithDestination(
             dest.destination, std::move(dest.edges), mutual_exclusivity,
-            visibility, area_estimator, critical_path_delay, eq_mapper, config,
+            visibility, area_estimator, node_delay, eq_mapper, config,
             visibility_estimator));
 
     // Append such list to the list of all profitable n-ary folding actions.
@@ -2187,7 +2245,8 @@ SelectFoldingActionsBasedOnInDegree(
   // Perform timing analysis, which will be used to decide which folding actions
   // to perform to maximize area while minimizing the risk of making the
   // overall critical path unacceptably worst.
-  TimingAnalysis ta{potential_folding_actions_to_perform, critical_path_delay};
+  TimingAnalysis ta{potential_folding_actions_to_perform,
+                    node_delay.base_delay()};
 
   // Filter out folding actions that are likely to generate timing problems
   std::vector<std::unique_ptr<NaryFoldingAction>>
@@ -2211,12 +2270,10 @@ SelectFoldingActionsBasedOnInDegree(
     for (const std::unique_ptr<NaryFoldingAction>& folding :
          potential_folding_actions_to_perform_without_timing_problems) {
       VLOG(5) << "";
-      VLOG(5) << "    To [delay="
-              << *critical_path_delay.GetInfo(folding->GetTo()) << "] "
+      VLOG(5) << "    To [delay=" << node_delay.GetToDelay(*folding) << "] "
               << folding->GetTo()->ToString();
       for (const NaryFoldingAction::NodeVisibility& from : folding->GetFrom()) {
-        VLOG(5) << "      From [delay="
-                << *critical_path_delay.GetInfo(from.node) << "] "
+        VLOG(5) << "      From [delay=" << node_delay.GetFromDelay(from) << "] "
                 << from.node->ToString();
       }
       VLOG(5) << "      Area savings = " << folding->area_saved();
@@ -2245,8 +2302,7 @@ SelectAllFoldingActions(
     const absl::btree_set<ResourceSharingPass::MutuallyExclPair>&
         mutual_exclusivity,
     const ResourceSharingPass::VisibilityAnalyses& visibility,
-    const AreaEstimator& area_estimator,
-    const CriticalPathDelayAnalysis& critical_path_delay,
+    const AreaEstimator& area_estimator, const NodeOrPartDelay& node_delay,
     const NodeEquivalenceMapper& eq_mapper,
     const ResourceSharingPass::Config& config,
     VisibilityEstimator* visibility_estimator) {
@@ -2276,14 +2332,13 @@ SelectAllFoldingActions(
   };
   for (DestinationEdges& dest : destinations) {
     // Generate the list of legal n-ary folding actions to the destination.
-    XLS_ASSIGN_OR_RETURN(
-        std::vector<std::unique_ptr<NaryFoldingAction>>
-            foldings_with_n_as_destination,
-        ListOfFoldingActionsWithDestination(
-            dest.destination, std::move(dest.edges), mutual_exclusivity,
-            visibility, area_estimator, critical_path_delay, eq_mapper,
-            unlimited_delay_area_config, visibility_estimator,
-            unlimited_batches));
+    XLS_ASSIGN_OR_RETURN(std::vector<std::unique_ptr<NaryFoldingAction>>
+                             foldings_with_n_as_destination,
+                         ListOfFoldingActionsWithDestination(
+                             dest.destination, std::move(dest.edges),
+                             mutual_exclusivity, visibility, area_estimator,
+                             node_delay, eq_mapper, unlimited_delay_area_config,
+                             visibility_estimator, unlimited_batches));
 
     // Append such list to the list of all profitable n-ary folding actions.
     for (std::unique_ptr<NaryFoldingAction>& folding :
@@ -2306,7 +2361,8 @@ SelectAllFoldingActions(
 
   // Sort the list of n-ary folding actions to give priority to those that will
   // save more area
-  TimingAnalysis ta{potential_folding_actions_to_perform, critical_path_delay};
+  TimingAnalysis ta{potential_folding_actions_to_perform,
+                    node_delay.base_delay()};
   SortFoldingActionsInDescendingOrderOfTheirAreaSavings(
       potential_folding_actions_to_perform, ta);
 
@@ -2415,6 +2471,7 @@ SelectFoldingActions(
   XLS_RETURN_IF_ERROR(VerifyUniqueCompositionIds(folding_graph->GetEdges()));
   std::vector<std::unique_ptr<NaryFoldingAction>> folding_actions_to_perform;
   std::optional<DecompOverheadMap> decomp_overheads;
+  NodeOrPartDelay node_delay(critical_path_delay);
   VLOG(3) << "Choosing the best folding actions";
 
   // Decide the sub-set of legal folding actions to perform
@@ -2426,7 +2483,7 @@ SelectFoldingActions(
       XLS_ASSIGN_OR_RETURN(folding_actions_to_perform,
                            SelectFoldingActionsBasedOnInDegree(
                                context, folding_graph, mutual_exclusivity,
-                               visibility, area_estimator, critical_path_delay,
+                               visibility, area_estimator, node_delay,
                                eq_mapper, config, visibility_estimator));
       break;
     }
@@ -2447,11 +2504,11 @@ SelectFoldingActions(
     }
 
     case ResourceSharingPass::ProfitabilityGuard::kAlways: {
-      XLS_ASSIGN_OR_RETURN(folding_actions_to_perform,
-                           SelectAllFoldingActions(
-                               context, folding_graph, mutual_exclusivity,
-                               visibility, area_estimator, critical_path_delay,
-                               eq_mapper, config, visibility_estimator));
+      XLS_ASSIGN_OR_RETURN(
+          folding_actions_to_perform,
+          SelectAllFoldingActions(context, folding_graph, mutual_exclusivity,
+                                  visibility, area_estimator, node_delay,
+                                  eq_mapper, config, visibility_estimator));
       break;
     }
   }
@@ -2467,7 +2524,7 @@ SelectFoldingActions(
       folding_actions_to_perform,
       LegalizeAndFilterByDelayBudget(
           std::move(folding_actions_to_perform), mutual_exclusivity, nda,
-          area_estimator, critical_path_delay,
+          area_estimator, node_delay,
           decomp_overheads.has_value()
               ? absl::optional_ref<const DecompOverheadMap>(*decomp_overheads)
               : std::nullopt,
@@ -2479,7 +2536,7 @@ SelectFoldingActions(
             << " folding actions to perform";
     for (const std::unique_ptr<NaryFoldingAction>& folding :
          folding_actions_to_perform) {
-      ActionTiming timing = ComputeActionTiming(*folding, critical_path_delay);
+      ActionTiming timing = ComputeActionTiming(*folding, node_delay);
       VLOG(2) << "    To: " << folding->GetTo()->ToString();
       for (const NaryFoldingAction::NodeVisibility& from : folding->GetFrom()) {
         VLOG(2) << "      From: " << from.node->ToString();
@@ -3239,8 +3296,9 @@ absl::StatusOr<bool> ResourceSharingPass::RunOnFunctionBaseInternal(
 TimingAnalysis::TimingAnalysis(
     const std::vector<std::unique_ptr<NaryFoldingAction>>& folding_actions,
     const CriticalPathDelayAnalysis& node_delay) {
+  NodeOrPartDelay part_delay(node_delay);
   for (const std::unique_ptr<NaryFoldingAction>& folding : folding_actions) {
-    ActionTiming timing = ComputeActionTiming(*folding, node_delay);
+    ActionTiming timing = ComputeActionTiming(*folding, part_delay);
     delay_spread_[folding.get()] = timing.delay_spread;
     delay_increase_[folding.get()] = timing.delay_increase;
   }
