@@ -81,7 +81,8 @@ constexpr auto kShiftAndSliceOps = std::to_array<Op>({
 });
 
 // Ops which don't really have any reasonable BDD interpretation or which we
-// otherwise wish to ignore (eg Gate, Map etc).
+// otherwise wish to ignore (eg Gate, Map etc). Structural ops (see
+// `OpIsStructural`) are also ignored.
 constexpr auto kNonAnalyzableOps = std::to_array<Op>({
     Op::kAfterAll,
     Op::kMinDelay,
@@ -99,17 +100,14 @@ constexpr auto kNonAnalyzableOps = std::to_array<Op>({
     Op::kInstantiationOutput,
     Op::kInvoke,
     Op::kMap,
-    Op::kNewChannel,
     Op::kOutputPort,
     Op::kParam,
     Op::kStateRead,
     Op::kNext,
     Op::kReceive,
-    Op::kRecvChannelEnd,
     Op::kRegisterRead,
     Op::kRegisterWrite,
     Op::kSend,
-    Op::kSendChannelEnd,
     Op::kTrace,
     Op::kTuple,
     Op::kTupleIndex,
@@ -140,7 +138,8 @@ bool ShouldEvaluate(const Node* node) {
       return false;
     }
   }
-  return !(node->OpIn(kNonAnalyzableOps) || node->OpIn(kMultiplicationOps));
+  return !(OpIsStructural(node->op()) || node->OpIn(kNonAnalyzableOps) ||
+           node->OpIn(kMultiplicationOps));
 }
 
 }  // namespace

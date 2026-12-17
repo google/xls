@@ -37,6 +37,32 @@ TEST_P(IrOpTest, NoDuplicateStringValues) {
   }
 }
 
+TEST_P(IrOpTest, StructuralOpsAreSideEffecting) {
+  // Structural ops must be side-effecting so that passes never delete or merge
+  // them as if they were pure computations.
+  if (OpIsStructural(GetParam())) {
+    EXPECT_TRUE(OpIsSideEffecting(GetParam())) << GetParam();
+  }
+}
+
+TEST(IrOpStructuralTest, ChannelOpsAreStructural) {
+  EXPECT_TRUE(OpIsStructural(Op::kNewChannel));
+  EXPECT_TRUE(OpIsStructural(Op::kSendChannelEnd));
+  EXPECT_TRUE(OpIsStructural(Op::kRecvChannelEnd));
+}
+
+TEST(IrOpStructuralTest, LogicAndIoOpsAreNotStructural) {
+  EXPECT_FALSE(OpIsStructural(Op::kAdd));
+  EXPECT_FALSE(OpIsStructural(Op::kLiteral));
+  EXPECT_FALSE(OpIsStructural(Op::kSend));
+  EXPECT_FALSE(OpIsStructural(Op::kReceive));
+  EXPECT_FALSE(OpIsStructural(Op::kInputPort));
+  EXPECT_FALSE(OpIsStructural(Op::kStateRead));
+  EXPECT_FALSE(OpIsStructural(Op::kNext));
+  EXPECT_FALSE(OpIsStructural(Op::kRegisterRead));
+  EXPECT_FALSE(OpIsStructural(Op::kInstantiationInput));
+}
+
 INSTANTIATE_TEST_SUITE_P(IrOpTest, IrOpTest, testing::ValuesIn(kAllOps),
                          testing::PrintToStringParamName());
 }  // namespace

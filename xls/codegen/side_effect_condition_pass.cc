@@ -39,7 +39,8 @@
 namespace xls::verilog {
 namespace {
 absl::StatusOr<bool> OpShouldBeRewritten(Op op) {
-  if (!OpIsSideEffecting(op)) {
+  // Structural ops have no condition and emit no logic.
+  if (!OpIsSideEffecting(op) || OpIsStructural(op)) {
     return false;
   }
   // Channel, port, param, state, register, and instantiation operations are
