@@ -66,6 +66,53 @@ def _decode_lsp_messages(stream_bytes: bytes) -> Sequence[Mapping[str, Any]]:
   return messages
 
 
+def _did_open(uri: str, text: str) -> bytes:
+  return _encode_lsp_message({
+      'jsonrpc': '2.0',
+      'method': 'textDocument/didOpen',
+      'params': {
+          'textDocument': {
+              'uri': uri,
+              'languageId': 'dslx',
+              'version': 1,
+              'text': text,
+          }
+      },
+  })
+
+
+def _did_close(uri: str) -> bytes:
+  return _encode_lsp_message({
+      'jsonrpc': '2.0',
+      'method': 'textDocument/didClose',
+      'params': {'textDocument': {'uri': uri}},
+  })
+
+
+def _published_diagnostic_counts(
+    dslx_path: str, requests: bytes
+) -> Sequence[tuple[str, int]]:
+  """Runs dslx_ls on `requests` and returns published (uri, #diagnostics)."""
+  shutdown = _encode_lsp_message(
+      {'jsonrpc': '2.0', 'id': 1, 'method': 'shutdown', 'params': None}
+  )
+  completed = subprocess.run(
+      [
+          runfiles.get_path('xls/dslx/lsp/dslx_ls'),
+          f'--stdlib_path={dslx_path}',
+          f'--dslx_path={dslx_path}',
+      ],
+      input=requests + shutdown,
+      stdout=subprocess.PIPE,
+      check=True,
+  )
+  return [
+      (m['params']['uri'], len(m['params']['diagnostics']))
+      for m in _decode_lsp_messages(completed.stdout)
+      if m.get('method') == 'textDocument/publishDiagnostics'
+  ]
+
+
 class DslxLsTest(test_base.TestCase):
 
   def test_encode_lsp_message(self) -> None:
@@ -143,6 +190,45 @@ class DslxLsTest(test_base.TestCase):
             'documentHighlightProvider': True,
             'documentFormattingProvider': True,
         },
+    )
+
+  def test_did_close_clears_diagnostics(self) -> None:
+    tempdir = self.create_tempdir()
+    uri = f'file://{tempdir.full_path}/broken.x'
+    self.assertEqual(
+        _published_diagnostic_counts(
+            tempdir.full_path,
+            _did_open(uri, 'fn f() -> u32 { u1:0 }') + _did_close(uri),
+        ),
+        [(uri, 1), (uri, 0)],
+    )
+
+  def test_did_close_reevaluates_importers_against_disk(self) -> None:
+    tempdir = self.create_tempdir()
+    # The buffer for imported.x defines `g`, but the file on disk does not.
+    imported = tempdir.create_file(
+        'imported.x', content='pub fn f() -> u32 { u32:0 }'
+    )
+    imported_uri = f'file://{imported.full_path}'
+    importer_uri = f'file://{tempdir.full_path}/importer.x'
+    self.assertEqual(
+        _published_diagnostic_counts(
+            tempdir.full_path,
+            _did_open(imported_uri, 'pub fn g() -> u32 { u32:1 }')
+            + _did_open(
+                importer_uri,
+                'import imported;\nfn main() -> u32 { imported::g() }',
+            )
+            + _did_close(imported_uri),
+        ),
+        [
+            (imported_uri, 0),
+            (importer_uri, 0),
+            # On close, imported.x gets its diagnostics cleared and importer.x
+            # is re-evaluated against the on-disk contents, which lack `g`.
+            (imported_uri, 0),
+            (importer_uri, 1),
+        ],
     )
 
 

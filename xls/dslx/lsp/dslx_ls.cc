@@ -35,6 +35,7 @@
 
 #include "absl/flags/flag.h"
 #include "absl/status/status.h"
+#include "absl/strings/match.h"
 #include "absl/strings/str_split.h"
 #include "nlohmann/json.hpp"
 #include "verible/common/lsp/json-rpc-dispatcher.h"
@@ -89,16 +90,11 @@ InitializeResult InitializeServer(const nlohmann::json& params) {
   };
 }
 
-// On text change: attempt to parse the buffer and emit diagnostics if needed.
-void TextChangeHandler(const LspUri& file_uri,
-                       const EditTextBuffer& text_buffer,
-                       verible::lsp::JsonRpcDispatcher& dispatcher,
-                       LanguageServerAdapter& adapter) {
-  text_buffer.RequestContent([&](std::string_view file_content) {
-    // Note: this returns a status, but we don't need to surface it from here.
-    adapter.Update(file_uri, file_content).IgnoreError();
-  });
-
+// Re-evaluates the files that may be sensitive to a change in `file_uri` and
+// publishes diagnostics for them and for `file_uri` itself.
+void ReevaluateSensitiveFiles(const LspUri& file_uri,
+                              verible::lsp::JsonRpcDispatcher& dispatcher,
+                              LanguageServerAdapter& adapter) {
   // For now we brute force evaluate all the files in the DAG that may be
   // sensitive to the update. We'll need to be smarter as we observe scaling
   // issues (e.g. only evaluate sensitive files if the original file went from
@@ -118,6 +114,27 @@ void TextChangeHandler(const LspUri& file_uri,
     };
     dispatcher.SendNotification("textDocument/publishDiagnostics", params);
   }
+}
+
+// On text change: attempt to parse the buffer and emit diagnostics if needed.
+void TextChangeHandler(const LspUri& file_uri,
+                       const EditTextBuffer& text_buffer,
+                       verible::lsp::JsonRpcDispatcher& dispatcher,
+                       LanguageServerAdapter& adapter) {
+  text_buffer.RequestContent([&](std::string_view file_content) {
+    adapter.Update(file_uri, file_content).IgnoreError();
+  });
+  ReevaluateSensitiveFiles(file_uri, dispatcher, adapter);
+}
+
+// On close: drop the cached data for the buffer. Files importing it now see
+// its on-disk contents, so they are re-evaluated; the closed file gets an empty
+// diagnostics list, which clears its diagnostics in the editor.
+void CloseHandler(const LspUri& file_uri,
+                  verible::lsp::JsonRpcDispatcher& dispatcher,
+                  LanguageServerAdapter& adapter) {
+  adapter.Close(file_uri);
+  ReevaluateSensitiveFiles(file_uri, dispatcher, adapter);
 }
 
 // Attempt to canonicalize "original_path" and return that if successful.
@@ -220,7 +237,12 @@ absl::Status RealMain() {
   buffers.SetChangeListener(
       [&](const std::string& uri, const EditTextBuffer* buffer) {
         if (buffer == nullptr) {
-          return;  // buffer got deleted. No interest.
+          // A null buffer means the client sent textDocument/didClose. Skip
+          // URIs we never handled, e.g. `untitled:`.
+          if (absl::StartsWith(uri, LspUri::kFileUriPrefix)) {
+            CloseHandler(LspUri(uri), dispatcher, language_server_adapter);
+          }
+          return;
         }
         TextChangeHandler(LspUri(uri), *buffer, dispatcher,
                           language_server_adapter);

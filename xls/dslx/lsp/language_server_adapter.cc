@@ -241,6 +241,12 @@ absl::Status LanguageServerAdapter::Update(
   return insert_value->status();
 }
 
+void LanguageServerAdapter::Close(LspUri file_uri) {
+  uri_parse_data_.erase(file_uri);
+  vfs_contents_.erase(file_uri);
+  import_sensitivity_.RemoveImporter(file_uri);
+}
+
 std::vector<verible::lsp::Diagnostic>
 LanguageServerAdapter::GenerateParseDiagnostics(LspUri uri) const {
   std::vector<verible::lsp::Diagnostic> result;

@@ -30,6 +30,10 @@ class ImportSensitivity {
   void NoteImportAttempt(const LspUri& importer_uri,
                          const LspUri& imported_uri);
 
+  // Forgets the imports attempted by `importer_uri`, e.g. because it was
+  // closed and so no longer needs re-evaluation when its imports change.
+  void RemoveImporter(const LspUri& importer_uri);
+
   std::vector<LspUri> GatherAllSensitiveToChangeIn(const LspUri& uri);
 
  private:

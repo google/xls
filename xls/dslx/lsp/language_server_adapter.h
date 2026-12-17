@@ -63,13 +63,14 @@ class LanguageServerAdapter {
   //
   // Note: this is parsing is triggered for every keystroke. Fine for now.
   // Successful and unsuccessful parses are memoized so that their status
-  // and can be queried.
-  //
-  // Implementation note: since we currently do not react to buffer closed
-  // events in the buffer change listener, we keep track of every file ever
-  // opened and never delete.
+  // and can be queried until the file is closed via `Close`.
   absl::Status Update(LspUri file_uri,
                       std::optional<std::string_view> dslx_code);
+
+  // Drops the contents and parse-and-typecheck result for `file_uri`, e.g.
+  // because the editor closed it. Subsequent imports of the file resolve to
+  // its contents on disk.
+  void Close(LspUri file_uri);
 
   // Generate LSP diagnostics for the file with given `uri`.
   //

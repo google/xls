@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "absl/container/btree_set.h"
+#include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
 #include "absl/log/log.h"
 #include "absl/strings/str_cat.h"
@@ -29,6 +30,14 @@ namespace xls::dslx {
 void ImportSensitivity::NoteImportAttempt(const LspUri& importer_uri,
                                           const LspUri& imported_uri) {
   imported_to_importers_[imported_uri].insert(importer_uri);
+}
+
+void ImportSensitivity::RemoveImporter(const LspUri& importer_uri) {
+  absl::erase_if(imported_to_importers_, [&](auto& entry) {
+    absl::btree_set<LspUri>& importers = entry.second;
+    importers.erase(importer_uri);
+    return importers.empty();
+  });
 }
 
 std::vector<LspUri> ImportSensitivity::GatherAllSensitiveToChangeIn(
@@ -49,12 +58,22 @@ std::vector<LspUri> ImportSensitivity::GatherAllSensitiveToChangeIn(
   // We note which ones we've already checked and we keep a worklist of things
   // we need to check, seeded with the ones we know import `uri`.
   absl::flat_hash_set<LspUri> checked;
-  std::vector<LspUri> to_check(imported_to_importers_[uri].begin(),
-                               imported_to_importers_[uri].end());
+  std::vector<LspUri> to_check;
 
-  for (const LspUri& s : to_check) {
-    add_result(s);
-  }
+  // Note: uses `find` rather than `operator[]` so that lookups do not insert
+  // empty entries, e.g. for files that were just closed.
+  auto add_importers_of = [&](const LspUri& imported) {
+    auto found = imported_to_importers_.find(imported);
+    if (found == imported_to_importers_.end()) {
+      return;
+    }
+    for (const LspUri& s : found->second) {
+      add_result(s);
+      to_check.push_back(s);
+    }
+  };
+
+  add_importers_of(uri);
 
   while (!to_check.empty()) {
     // Pluck off the `to_check` worklist.
@@ -66,11 +85,7 @@ std::vector<LspUri> ImportSensitivity::GatherAllSensitiveToChangeIn(
       continue;
     }
 
-    const absl::btree_set<LspUri>& importers = imported_to_importers_[uri];
-    for (const LspUri& s : importers) {
-      add_result(s);
-    }
-    to_check.insert(to_check.end(), importers.begin(), importers.end());
+    add_importers_of(uri);
   }
 
   VLOG(5) << "GatherAllSensitiveToChangeIn; uri: " << uri << " result: "

@@ -591,6 +591,76 @@ const OUTER_FOO = inner::FOO;  // this is not public, at first
   ASSERT_TRUE(diags.empty());
 }
 
+TEST(LanguageServerAdapterTest, CloseDropsContentsAndParseResult) {
+  LanguageServerAdapter adapter(GetDslxStdlibUri(), /*dslx_paths=*/{});
+  const LspUri kUri("file:///fake/path/test.x");
+  XLS_ASSERT_OK(adapter.Update(kUri, "fn f() { () }"));
+  ASSERT_EQ(adapter.GenerateDocumentSymbols(kUri).size(), 1);
+
+  adapter.Close(kUri);
+
+  EXPECT_FALSE(adapter.vfs_contents().contains(kUri));
+  EXPECT_TRUE(adapter.GenerateDocumentSymbols(kUri).empty());
+  EXPECT_THAT(adapter.Update(kUri, std::nullopt),
+              StatusIs(absl::StatusCode::kNotFound));
+}
+
+TEST(LanguageServerAdapterTest, ClosingImportedFileFallsBackToDiskContents) {
+  XLS_ASSERT_OK_AND_ASSIGN(TempDirectory tempdir, TempDirectory::Create());
+  LanguageServerAdapter adapter(
+      GetDslxStdlibUri(),
+      /*dslx_paths=*/{LspUri::FromFilesystemPath(tempdir.path())});
+
+  // The editor buffer for `imported.x` defines `g`, but the file on disk only
+  // defines `f`.
+  XLS_ASSERT_OK(SetFileContents(tempdir.path() / "imported.x",
+                                "pub fn f() -> u32 { u32:0 }"));
+  const LspUri imported_uri =
+      LspUri::FromFilesystemPath(tempdir.path() / "imported.x");
+  XLS_ASSERT_OK(adapter.Update(imported_uri, "pub fn g() -> u32 { u32:1 }"));
+
+  const LspUri importer_uri =
+      LspUri::FromFilesystemPath(tempdir.path() / "importer.x");
+  XLS_ASSERT_OK(adapter.Update(importer_uri, R"(import imported;
+
+fn main() -> u32 { imported::g() }
+)"));
+  EXPECT_TRUE(adapter.GenerateParseDiagnostics(importer_uri).empty());
+
+  adapter.Close(imported_uri);
+
+  // The importer is still open and is re-evaluated against the disk contents.
+  EXPECT_THAT(
+      adapter.import_sensitivity().GatherAllSensitiveToChangeIn(imported_uri),
+      testing::ElementsAre(imported_uri, importer_uri));
+  EXPECT_THAT(adapter.Update(importer_uri, std::nullopt),
+              StatusIs(absl::StatusCode::kInvalidArgument));
+  EXPECT_EQ(adapter.GenerateParseDiagnostics(importer_uri).size(), 1);
+}
+
+TEST(LanguageServerAdapterTest, ClosingImporterRemovesItFromImportSensitivity) {
+  XLS_ASSERT_OK_AND_ASSIGN(TempDirectory tempdir, TempDirectory::Create());
+  LanguageServerAdapter adapter(
+      GetDslxStdlibUri(),
+      /*dslx_paths=*/{LspUri::FromFilesystemPath(tempdir.path())});
+  XLS_ASSERT_OK(SetFileContents(tempdir.path() / "imported.x",
+                                "pub fn f() -> u32 { u32:0 }"));
+  const LspUri imported_uri =
+      LspUri::FromFilesystemPath(tempdir.path() / "imported.x");
+  const LspUri importer_uri =
+      LspUri::FromFilesystemPath(tempdir.path() / "importer.x");
+  XLS_ASSERT_OK(adapter.Update(importer_uri, "import imported;"));
+  ASSERT_THAT(
+      adapter.import_sensitivity().GatherAllSensitiveToChangeIn(imported_uri),
+      testing::ElementsAre(imported_uri, importer_uri));
+
+  adapter.Close(importer_uri);
+
+  EXPECT_THAT(
+      adapter.import_sensitivity().GatherAllSensitiveToChangeIn(imported_uri),
+      testing::ElementsAre(imported_uri));
+}
+
 // Tests that when DSLX path values are given we can resolve imports against
 // them.
 TEST(LanguageServerAdapterTest, NontrivialDslxPathResolution) {
