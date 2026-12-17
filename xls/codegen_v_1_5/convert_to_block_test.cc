@@ -16,6 +16,7 @@
 
 #include <memory>
 
+#include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "xls/codegen/codegen_options.h"
 #include "xls/codegen_v_1_5/block_conversion_pass.h"
@@ -24,15 +25,20 @@
 #include "xls/common/file/temp_directory.h"
 #include "xls/common/status/matchers.h"
 #include "xls/ir/bits.h"
+#include "xls/ir/channel.h"
+#include "xls/ir/channel_ops.h"
 #include "xls/ir/function_builder.h"
 #include "xls/ir/ir_test_base.h"
 #include "xls/ir/value.h"
+#include "xls/ir/verifier.h"
 #include "xls/passes/pass_base.h"
 #include "xls/scheduling/scheduling_options.h"
 
 namespace xls::codegen {
 namespace {
 
+using ::testing::IsEmpty;
+using ::testing::SizeIs;
 using verilog::CodegenOptions;
 
 class ConvertToBlockTest : public IrTestBase {
@@ -163,6 +169,49 @@ TEST_F(ConvertToBlockTest, ProcWithExplicitStateAccessNextValueStateElement) {
       codegen_options().clock_name("clk").reset("rst", false, false, false),
       scheduling_options().opt_level(3), &delay_estimator_, context,
       &pass_results));
+}
+
+TEST_F(ConvertToBlockTest,
+       SingleProcInMultiProcPackageRemovesUnscheduledProcsAndChannels) {
+  auto p = CreatePackage();
+  Type* u32 = p->GetBitsType(32);
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * in_ch,
+      p->CreateStreamingChannel("in_ch", ChannelOps::kReceiveOnly, u32));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * out_ch,
+      p->CreateStreamingChannel("out_ch", ChannelOps::kSendOnly, u32));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * to_helper,
+      p->CreateStreamingChannel("to_helper", ChannelOps::kSendReceive, u32));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * from_helper,
+      p->CreateStreamingChannel("from_helper", ChannelOps::kSendReceive, u32));
+
+  TokenlessProcBuilder helper_pb("helper", "tkn", p.get());
+  helper_pb.Send(from_helper, helper_pb.Receive(to_helper));
+  XLS_ASSERT_OK(helper_pb.Build().status());
+
+  TokenlessProcBuilder top_pb("top_proc", "tkn", p.get());
+  top_pb.Send(to_helper, top_pb.Receive(in_ch));
+  top_pb.Send(out_ch, top_pb.Receive(from_helper));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * top, top_pb.Build());
+  XLS_ASSERT_OK(p->SetTop(top));
+
+  BlockConversionContext context;
+  PassResults pass_results;
+  XLS_ASSERT_OK(ConvertToBlock(
+      p.get(),
+      codegen_options().clock_name("clk").reset("rst", false, false, false),
+      scheduling_options().schedule_all_procs(false), &delay_estimator_,
+      context, &pass_results));
+
+  XLS_ASSERT_OK(VerifyPackage(p.get(), /*codegen=*/true));
+  EXPECT_THAT(p->procs(), IsEmpty());
+  EXPECT_THAT(p->channels(), IsEmpty());
+  EXPECT_THAT(p->blocks(), SizeIs(1));
+  XLS_ASSERT_OK(p->GetTopAsBlock().status());
 }
 
 }  // namespace
