@@ -504,6 +504,23 @@ bool xls_function_get_name(struct xls_function* function, char** error_out,
 bool xls_function_get_param_name(struct xls_function* function, size_t index,
                                  char** error_out, char** name_out);
 
+// Returns whether the given function carries foreign function (FFI) data, i.e.
+// is annotated with `#[ffi_proto(...)]` in its IR text form. DSLX functions
+// annotated with `#[extern_verilog(...)]` convert to such functions.
+bool xls_function_has_foreign_function_data(
+    const struct xls_function* function);
+
+// Returns the code template of the foreign function data of the given
+// function: the text that code generation emits in place of the function.
+//
+// If successful, true is returned and `string_out` is populated; it is owned
+// by the caller and must be freed with `xls_c_str_free`.
+// If the function carries no foreign function data, false is returned and
+// `error_out` is populated with an error message, which must be freed with
+// `xls_c_str_free`.
+bool xls_function_get_foreign_function_code_template(
+    const struct xls_function* function, char** error_out, char** string_out);
+
 // Returns a string representation of the given `xls_function_type`.
 bool xls_function_type_to_string(struct xls_function_type* xls_function_type,
                                  char** error_out, char** string_out);

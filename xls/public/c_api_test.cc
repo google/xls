@@ -1393,6 +1393,56 @@ fn g(x: bits[32] id=4) -> bits[32] {
   ASSERT_NE(functions2[1], nullptr);
 }
 
+TEST(XlsCApiTest, FunctionForeignFunctionData) {
+  const std::string kPackage = R"(package p
+
+#[ffi_proto("""code_template: "ext {fn} (.a({x}), .out({return}));"
+""")]
+fn ffi_callee(x: bits[32] id=1) -> bits[32] {
+  ret y: bits[32] = identity(x, id=2)
+}
+
+fn plain(x: bits[32] id=3) -> bits[32] {
+  ret y: bits[32] = identity(x, id=4)
+}
+)";
+
+  char* error = nullptr;
+  struct xls_package* package = nullptr;
+  ASSERT_TRUE(xls_parse_ir_package(kPackage.c_str(), "p.ir", &error, &package))
+      << "xls_parse_ir_package error: " << error;
+  absl::Cleanup free_package([package] { xls_package_free(package); });
+
+  struct xls_function* ffi_callee = nullptr;
+  ASSERT_TRUE(
+      xls_package_get_function(package, "ffi_callee", &error, &ffi_callee));
+  EXPECT_TRUE(xls_function_has_foreign_function_data(ffi_callee));
+  char sentinel = '\0';
+  char* ffi_error = &sentinel;
+  char* code_template = nullptr;
+  ASSERT_TRUE(xls_function_get_foreign_function_code_template(
+      ffi_callee, &ffi_error, &code_template));
+  absl::Cleanup free_code_template(
+      [code_template] { xls_c_str_free(code_template); });
+  EXPECT_EQ(ffi_error, nullptr);
+  EXPECT_EQ(std::string_view(code_template),
+            "ext {fn} (.a({x}), .out({return}));");
+
+  struct xls_function* plain = nullptr;
+  ASSERT_TRUE(xls_package_get_function(package, "plain", &error, &plain));
+  EXPECT_FALSE(xls_function_has_foreign_function_data(plain));
+  char* no_template = &sentinel;
+  char* no_template_error = nullptr;
+  EXPECT_FALSE(xls_function_get_foreign_function_code_template(
+      plain, &no_template_error, &no_template));
+  absl::Cleanup free_no_template_error(
+      [no_template_error] { xls_c_str_free(no_template_error); });
+  EXPECT_EQ(no_template, nullptr);
+  ASSERT_NE(no_template_error, nullptr);
+  EXPECT_EQ(std::string_view(no_template_error),
+            "Function `plain` has no foreign function data.");
+}
+
 TEST(XlsCApiTest, ParsePackageAndInterpretFunctionInIt) {
   const std::string kPackage = R"(package p
 

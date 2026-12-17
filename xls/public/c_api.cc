@@ -49,6 +49,7 @@
 #include "xls/ir/bits.h"
 #include "xls/ir/bits_ops.h"
 #include "xls/ir/events.h"
+#include "xls/ir/foreign_function_data.pb.h"
 #include "xls/ir/format_preference.h"
 #include "xls/ir/function.h"
 #include "xls/ir/ir_parser.h"
@@ -1366,6 +1367,35 @@ bool xls_function_get_param_name(struct xls_function* function, size_t index,
   xls::Param* param = cpp_fn->param(index);
   *name_out = xls::ToOwnedCString(param->name());
   *error_out = nullptr;
+  return true;
+}
+
+bool xls_function_has_foreign_function_data(
+    const struct xls_function* function) {
+  CHECK_NE(function, nullptr);
+  const xls::Function* xls_function =
+      reinterpret_cast<const xls::Function*>(function);
+  return xls_function->ForeignFunctionData().has_value();
+}
+
+bool xls_function_get_foreign_function_code_template(
+    const struct xls_function* function, char** error_out, char** string_out) {
+  CHECK_NE(function, nullptr);
+  CHECK_NE(error_out, nullptr);
+  CHECK_NE(string_out, nullptr);
+  const xls::Function* xls_function =
+      reinterpret_cast<const xls::Function*>(function);
+  const std::optional<xls::ForeignFunctionData>& ffi =
+      xls_function->ForeignFunctionData();
+  if (!ffi.has_value()) {
+    *string_out = nullptr;
+    *error_out = xls::ToOwnedCString(absl::StrFormat(
+        "Function `%s` has no foreign function data.", xls_function->name()));
+    return false;
+  }
+
+  *error_out = nullptr;
+  *string_out = xls::ToOwnedCString(ffi->code_template());
   return true;
 }
 

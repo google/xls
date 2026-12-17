@@ -343,6 +343,7 @@ cc_library(
         "//xls/ir:bits",
         "//xls/ir:bits_ops",
         "//xls/ir:events",
+        "//xls/ir:foreign_function_data_cc_proto",
         "//xls/ir:format_preference",
         "//xls/ir:ir_parser",
         "//xls/ir:type",
