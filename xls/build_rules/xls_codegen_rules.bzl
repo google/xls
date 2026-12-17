@@ -20,6 +20,7 @@ load("@bazel_skylib//lib:dicts.bzl", "dicts")
 load("@bazel_skylib//rules:common_settings.bzl", "BuildSettingInfo")
 load(
     "//xls/build_rules:xls_common_rules.bzl",
+    "append_cmd_line_args_to",
     "append_default_to_args",
     "args_to_string",
     "fixup_extra_args",
@@ -309,12 +310,14 @@ def xls_ir_verilog_impl(ctx, src, conv_info):
     codegen_str_args = args_to_string(codegen_args, _CODEGEN_FLAGS + _SCHEDULING_FLAGS)
     uses_combinational_generator = _is_combinational_generator(codegen_args)
     final_args = codegen_str_args
+    ir_interface_proto = None
     if (ctx.file.codegen_options_proto == None and conv_info.ir_interface != None):
         # Mixing proto options and normal ones is not supported. If proto
         # options are being used the user will need to have put the interface
         # proto in manually.
-        final_args += " --ir_interface_proto={}".format(conv_info.ir_interface.path)
-        runfiles_list.append(conv_info.ir_interface)
+        ir_interface_proto = conv_info.ir_interface
+        final_args += " --ir_interface_proto={}".format(ir_interface_proto.path)
+        runfiles_list.append(ir_interface_proto)
 
     uses_fdo = _uses_fdo(codegen_args)
     if (uses_fdo):
@@ -457,7 +460,7 @@ def xls_ir_verilog_impl(ctx, src, conv_info):
     )
 
     # Set top to match module_name if it is set
-    if "module_name" in codegen_args:
+    if codegen_args.get("module_name"):
         codegen_args = {k: v for k, v in codegen_args.items()}
         codegen_args["top"] = codegen_args["module_name"]
     return [
@@ -469,6 +472,9 @@ def xls_ir_verilog_impl(ctx, src, conv_info):
             schedule_file = schedule_file,
             schedule_ir_file = schedule_ir_file,
             block_ir_file = block_ir_file,
+            codegen_options_proto = ctx.file.codegen_options_proto,
+            scheduling_options_proto = ctx.file.scheduling_options_proto,
+            ir_interface_proto = ir_interface_proto,
             **codegen_args
         ),
         my_generated_files,
@@ -556,23 +562,44 @@ def _xls_benchmark_verilog_impl(ctx):
     benchmark_codegen_tool = ctx.executable._xls_benchmark_codegen_tool
     codegen_info = ctx.attr.verilog_target[CodegenInfo]
     opt_ir_info = codegen_info.input_ir
-    if not hasattr(codegen_info, "top"):
-        fail("Verilog target '%s' does not provide a top value" %
-             ctx.attr.verilog_target.label.name)
-    cmd = "{tool} {opt_ir} {block_ir} {verilog} --top={top}".format(
+    cmd = "{tool} {opt_ir} {block_ir} {verilog}".format(
         opt_ir = opt_ir_info.ir_file.short_path,
         verilog = codegen_info.verilog_file.short_path,
-        top = codegen_info.top,
         tool = benchmark_codegen_tool.short_path,
         block_ir = codegen_info.block_ir_file.short_path,
     )
-    for flag in _CODEGEN_FLAGS + _SCHEDULING_FLAGS:
-        if flag in ["input_ir", "top", "verilog_file", "block_ir_file"]:
-            # already handled above
+    codegen_options_proto = getattr(codegen_info, "codegen_options_proto", None)
+    scheduling_options_proto = getattr(codegen_info, "scheduling_options_proto", None)
+    ir_interface_proto = getattr(codegen_info, "ir_interface_proto", None)
+
+    flags = []
+    if codegen_options_proto == None:
+        flags.extend(_CODEGEN_FLAGS)
+    if scheduling_options_proto == None:
+        flags.extend(_SCHEDULING_FLAGS)
+    for flag in flags:
+        if flag == "input_ir":
             continue
         value = getattr(codegen_info, flag, None)
-        if value != None:
-            cmd += " --{flag}={value}".format(flag = flag, value = value)
+        if value == None or (flag == "top" and not value):
+            continue
+        cmd += " --{flag}={value}".format(flag = flag, value = value)
+
+    extra_runfiles = [
+        opt_ir_info.ir_file,
+        codegen_info.block_ir_file,
+        codegen_info.verilog_file,
+    ]
+    proto_flags = [
+        ("codegen_options_proto", codegen_options_proto),
+        ("scheduling_options_proto", scheduling_options_proto),
+        ("ir_interface_proto", ir_interface_proto if codegen_options_proto == None else None),
+    ]
+    for flag, proto_file in proto_flags:
+        if proto_file != None:
+            cmd += " --{flag}={path}".format(flag = flag, path = proto_file.short_path)
+            extra_runfiles.append(proto_file)
+    cmd = append_cmd_line_args_to(cmd)
     executable_file = ctx.actions.declare_file(ctx.label.name + ".sh")
 
     # Get runfiles
@@ -582,11 +609,7 @@ def _xls_benchmark_verilog_impl(ctx):
     runfiles = get_runfiles_for_xls(
         ctx,
         [benchmark_codegen_tool_runfiles],
-        [
-            opt_ir_info.ir_file,
-            codegen_info.block_ir_file,
-            codegen_info.verilog_file,
-        ],
+        extra_runfiles,
     )
 
     ctx.actions.write(
