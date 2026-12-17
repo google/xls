@@ -18,6 +18,7 @@
 #include <string>
 
 #include "xls/common/fuzzing/fuzztest.h"
+#include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "xls/fuzzer/ir_fuzzer/ir_fuzz_domain.h"
 #include "xls/ir/package.h"
@@ -31,6 +32,10 @@ struct VerilogGenerator {
   std::shared_ptr<Package> package;
   SchedulingOptionsFlagsProto scheduling_options;
   CodegenFlagsProto codegen_options;
+
+  // Ensures `package` has a top function and inlines non-FFI invokes (removing
+  // dead functions) so it is ready for scheduling/codegen.
+  absl::Status PrepareForCodegen();
 
   absl::StatusOr<ScheduleAndCodegenResult> GenerateVerilog();
 };

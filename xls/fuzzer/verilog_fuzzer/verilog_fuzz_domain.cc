@@ -23,12 +23,17 @@
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/log/vlog_is_on.h"
+#include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "xls/common/logging/log_lines.h"
 #include "xls/common/status/ret_check.h"
 #include "xls/common/status/status_macros.h"
 #include "xls/fuzzer/ir_fuzzer/ir_fuzz_domain.h"
 #include "xls/ir/package.h"
+#include "xls/passes/dfe_pass.h"
+#include "xls/passes/inlining_pass.h"
+#include "xls/passes/optimization_pass.h"
+#include "xls/passes/pass_base.h"
 #include "xls/public/runtime_codegen_actions.h"
 #include "xls/tools/codegen_flags.pb.h"
 #include "xls/tools/scheduling_options_flags.pb.h"
@@ -44,15 +49,37 @@ fuzztest::Domain<VerilogGenerator> VerilogGeneratorDomain(
                                               std::move(codegen_options));
 }
 
+absl::Status VerilogGenerator::PrepareForCodegen() {
+  XLS_RET_CHECK(package != nullptr);
+  // IrFuzzDomain() sets the top to the generated function (any other functions
+  // are its callees). Otherwise, make the first function the top-level module.
+  if (!package->GetTop().has_value()) {
+    XLS_RET_CHECK_GE(package->functions().size(), 1)
+        << "We expect IrFuzzDomain() to return a package with at least one "
+           "function.\n"
+        << package->DumpIr();
+    XLS_RETURN_IF_ERROR(package->SetTop(package->functions().front().get()))
+        << "Failed to set top-level module in:\n"
+        << package->DumpIr();
+  }
+
+  // Codegen requires non-FFI invokes to be inlined beforehand (as opt_main
+  // does). ScheduleAndCodegenPackage skips scheduling-opt (and thus inlining)
+  // for combinational codegen and when opt_level <= 0. Prune unreachable
+  // functions before full inlining, then remove the inlined callees afterward.
+  OptimizationCompoundPass inline_pass("inline_for_codegen",
+                                       "Inline non-FFI invokes before codegen");
+  inline_pass.Add<DeadFunctionEliminationPass>();
+  inline_pass.Add<InliningPass>(InliningPass::InlineDepth::kFull);
+  inline_pass.Add<DeadFunctionEliminationPass>();
+  PassResults pass_results;
+  OptimizationContext opt_context;
+  return inline_pass.Run(package.get(), {}, &pass_results, opt_context)
+      .status();
+}
+
 absl::StatusOr<ScheduleAndCodegenResult> VerilogGenerator::GenerateVerilog() {
-  XLS_RET_CHECK_GE(package->functions().size(), 1)
-      << "We expect IrFuzzDomain() to return a package with at least one "
-         "function.\n"
-      << package->DumpIr();
-  // Make the function the top-level module.
-  XLS_RETURN_IF_ERROR(package->SetTop(package->functions().front().get()))
-      << "Failed to set top-level module in:\n"
-      << package->DumpIr();
+  XLS_RETURN_IF_ERROR(PrepareForCodegen());
 
   XLS_ASSIGN_OR_RETURN(auto result,
                        ScheduleAndCodegenPackage(
