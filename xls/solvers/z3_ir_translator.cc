@@ -549,6 +549,11 @@ absl::Status IrTranslator::HandleGate(Gate* gate) {
 
 template <typename FnT>
 absl::Status IrTranslator::HandleShift(BinOp* shift, FnT fshift) {
+  // A zero-width shift amount is always 0, leaving the value unchanged.
+  if (IsZeroLen(shift->operand(1))) {
+    NoteTranslation(shift, GetValue(shift->operand(0)));
+    return absl::OkStatus();
+  }
   auto f = [shift, fshift](Z3_context ctx, Z3_ast lhs, Z3_ast rhs) {
     int64_t lhs_bit_count = shift->operand(0)->BitCountOrDie();
     int64_t rhs_bit_count = shift->operand(1)->BitCountOrDie();
@@ -1155,6 +1160,10 @@ absl::Status IrTranslator::HandleZeroExtend(ExtendOp* zero_ext) {
 
 absl::Status IrTranslator::HandleBitSlice(BitSlice* bit_slice) {
   ScopedErrorHandler seh(ctx_);
+  if (bit_slice->width() == 0) {
+    NoteTranslation(bit_slice, CreateZeroBitsValue());
+    return seh.status();
+  }
   XLS_ASSIGN_OR_RETURN(Z3_ast res,
                        HandleBitSlice(GetBitVec(bit_slice->operand(0)),
                                       bit_slice->start(), bit_slice->width()));
@@ -1447,9 +1456,12 @@ absl::Status IrTranslator::HandleOneHotSel(OneHotSelect* one_hot) {
       one_hot,
       [&](Z3_ast selector, absl::Span<Z3_ast const> cases,
           absl::Span<int64_t const> idx) -> absl::StatusOr<Z3_ast> {
+        const Value& base_val = ltt_base_val.Get(idx);
         XLS_ASSIGN_OR_RETURN(
-            Z3_ast base,
-            TranslateLiteralValue(one_hot->GetType(), ltt_base_val.Get(idx)));
+            Z3_ast base, TranslateLiteralValue(one_hot->GetType(), base_val));
+        if (base_val.GetFlatBitCount() == 0) {
+          return base;
+        }
         std::vector<Z3_ast> sel_bits =
             FlattenValue(one_hot->selector()->GetType(), selector);
         if (sel_bits.empty()) {

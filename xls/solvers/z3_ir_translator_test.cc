@@ -498,6 +498,50 @@ TEST_F(Z3IrTranslatorTest, BitSliceUpdateZeroWidthOperands) {
               IsOkAndHolds(IsProvenTrue()));
 }
 
+TEST_F(Z3IrTranslatorTest, BitSliceZeroWidthOperand) {
+  std::unique_ptr<Package> package = CreatePackage();
+  FunctionBuilder fb(TestName(), package.get());
+  BValue z = fb.Param("z", package->GetBitsType(0));
+  fb.Eq(fb.BitSlice(z, /*start=*/0, /*width=*/0), z);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  EXPECT_THAT(TryProve(f, f->return_value(), Predicate::NotEqualToZero(),
+                       absl::InfiniteDuration()),
+              IsOkAndHolds(IsProvenTrue()));
+}
+
+TEST_F(Z3IrTranslatorTest, ShiftZeroWidthAmount) {
+  std::unique_ptr<Package> package = CreatePackage();
+  FunctionBuilder fb(TestName(), package.get());
+  BValue x = fb.Param("x", package->GetBitsType(4));
+  BValue z = fb.Param("z", package->GetBitsType(0));
+  fb.And({fb.Eq(fb.Shll(x, z), x), fb.Eq(fb.Shrl(x, z), x),
+          fb.Eq(fb.Shra(x, z), x)});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  EXPECT_THAT(TryProve(f, f->return_value(), Predicate::NotEqualToZero(),
+                       absl::InfiniteDuration()),
+              IsOkAndHolds(IsProvenTrue()));
+}
+
+TEST_F(Z3IrTranslatorTest, OneHotSelZeroWidthLeaf) {
+  std::unique_ptr<Package> package = CreatePackage();
+  FunctionBuilder fb(TestName(), package.get());
+  BValue sel = fb.Param("sel", package->GetBitsType(1));
+  BValue x = fb.Param("x", package->GetBitsType(4));
+  BValue z = fb.Literal(UBits(0, 0));
+  BValue arr = fb.Array({z, z}, package->GetBitsType(0));
+  BValue tup = fb.Tuple({z, x});
+  BValue zero_tup = fb.Tuple({z, fb.Literal(UBits(0, 4))});
+  BValue ohs_scalar = fb.OneHotSelect(sel, {z});
+  BValue ohs_array = fb.OneHotSelect(sel, {arr});
+  BValue ohs_tuple = fb.OneHotSelect(sel, {tup});
+  fb.And({fb.Eq(ohs_scalar, z), fb.Eq(ohs_array, arr),
+          fb.Eq(ohs_tuple, fb.Select(sel, {zero_tup, tup}))});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  EXPECT_THAT(TryProve(f, f->return_value(), Predicate::NotEqualToZero(),
+                       absl::InfiniteDuration()),
+              IsOkAndHolds(IsProvenTrue()));
+}
+
 TEST_F(Z3IrTranslatorTest, ValueUgtSelf) {
   const std::string program = R"(
 fn f(p: bits[4]) -> bits[1] {
