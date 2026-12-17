@@ -124,6 +124,10 @@ std::optional<Node*> ApplicabilityGuardForArrayIndex(
   ArrayIndex* first_case = cases[0]->As<ArrayIndex>();
   Node* shared_array_ref = first_case->operand(0);
   absl::Span<Node* const> first_case_indices = first_case->indices();
+  if (first_case_indices.size() != 1) {
+    VLOG(3) << "        The first case does not have exactly one index";
+    return std::nullopt;
+  }
   Node* first_case_first_index = first_case_indices.at(0);
   Type* first_case_first_index_type = first_case_first_index->GetType();
   int64_t shared_index_bitwidth =
