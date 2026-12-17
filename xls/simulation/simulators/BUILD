@@ -28,8 +28,10 @@ cc_library(
     name = "iverilog_simulator",
     srcs = ["iverilog_simulator.cc"],
     data = [
-        "@com_icarus_iverilog//:iverilog",
-        "@com_icarus_iverilog//:vvp",
+        "@iverilog//vvp",
+        "@iverilog//:ivl_base",
+        "//dependency_support/iverilog",
+        "//dependency_support/iverilog:vvp"
     ],
     deps = [
         "//xls/codegen/vast",

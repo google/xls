@@ -14,6 +14,21 @@ register_toolchains(
     dev_dependency = True,
 )
 
+# Needed for compilation of yosys and iverilog on macOS.
+# Preserve LLVM's default macOS frameworks and include gnulib's M4 dependencies.
+# CoreServices re-exports CFNetwork, so both are needed for linking.
+osx = use_extension("@llvm//extensions:osx.bzl", "osx")
+osx.frameworks(names = [
+    "CoreFoundation",
+    "Foundation",
+    "Kernel",
+    "OSLog",
+    "Security",
+    "SystemConfiguration",
+    "CoreServices",
+    "CFNetwork",
+])
+
 # Python toolchain
 bazel_dep(name = "rules_python", version = "2.3.2")
 
@@ -237,8 +252,27 @@ single_version_override(
     version = "0.8.3",
 )
 
-rules_hdl_tools = use_extension("@rules_hdl//dependency_support:tools_extension.bzl", "tools_extension")
-use_repo(rules_hdl_tools, "at_clifford_yosys", "com_icarus_iverilog")
+bazel_dep(name = "yosys", version = "0.68.bcr.3")
+
+# MiniSat assumes _DEFAULT_SOURCE implies reallocarray, which macOS lacks.
+# Keep its existing realloc fallback on Apple platforms.
+single_version_override(
+    module_name = "yosys",
+    patch_strip = 1,
+    patches = ["//dependency_support/yosys:macos_realloc.patch"],
+)
+
+bazel_dep(name = "iverilog", version = "13.0.bcr.1")
+
+# Fix macOS executable-path lookup and preserve dynamically loaded plugin APIs.
+single_version_override(
+    module_name = "iverilog",
+    patch_strip = 1,
+    patches = [
+        "//dependency_support/iverilog:include_dyld.patch",
+        "//dependency_support/iverilog:macos_plugin_exports.patch",
+    ],
+)
 
 rules_hdl_pdks = use_extension("@rules_hdl//dependency_support:pdks_extension.bzl", "pdks_extension")
 use_repo(

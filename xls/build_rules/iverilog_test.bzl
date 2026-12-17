@@ -54,8 +54,8 @@ def iverilog_test(name, top, main, srcs, execute = True, tick_defines = None):
         ["-D{}={}".format(k, v) for (k, v) in sorted(tick_defines.items())],
     )
 
-    iverilog_tool = Label("@com_icarus_iverilog//:iverilog")
-    vvp_tool = Label("@com_icarus_iverilog//:vvp")
+    iverilog_tool = Label("//dependency_support/iverilog")
+    vvp_tool = Label("//dependency_support/iverilog:vvp")
     generate_vvp_runner = Label("//xls/dev_tools:generate_vvp_runner")
 
     native.genrule(
@@ -65,7 +65,7 @@ def iverilog_test(name, top, main, srcs, execute = True, tick_defines = None):
         # that points at the genfiles' location, we have to add it to the
         # searched set of paths for inclusions so we can include generated
         # verilog files as we can generated C++ files in cc_library rules.
-        cmd = "$(execpath %s) -s %s $(execpath %s) %s -o $@ -g2001 -I$(GENDIR)" % (iverilog_tool, top, main, defines),
+        cmd = "$(execpath %s) -o $@ -g2001 -I$(GENDIR) %s -s %s $(location %s)" % (iverilog_tool, defines, top, main),
         outs = [name + ".iverilog.out"],
         tools = [
             iverilog_tool,

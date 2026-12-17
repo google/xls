@@ -53,12 +53,10 @@ static absl::Status SetUpIncludes(const std::filesystem::path& temp_dir,
 absl::StatusOr<std::pair<std::string, std::string>> InvokeIverilog(
     absl::Span<const std::string> args) {
   std::vector<std::string> args_vec;
-  XLS_ASSIGN_OR_RETURN(std::filesystem::path iverilog_path,
-                       GetXlsRunfilePath("iverilog-bin", "com_icarus_iverilog"));
-  args_vec.push_back(iverilog_path.string());
-  args_vec.push_back("-B");
-  args_vec.push_back(
-      std::string(absl::StripSuffix(iverilog_path.string(), "iverilog-bin")));
+  XLS_ASSIGN_OR_RETURN(std::filesystem::path iverilog_script,
+                       GetXlsRunfilePath("_main/dependency_support/iverilog/iverilog", ""),
+                       absl::UnimplementedError("Failed to find iverilog wrapper script"));
+  args_vec.push_back(iverilog_script.string());
   args_vec.insert(args_vec.end(), args.begin(), args.end());
   return SubprocessResultToStrings(
       SubprocessErrorAsStatus(InvokeSubprocess(args_vec)));
@@ -67,12 +65,15 @@ absl::StatusOr<std::pair<std::string, std::string>> InvokeIverilog(
 absl::StatusOr<std::pair<std::string, std::string>> InvokeVvp(
     absl::Span<const std::string> args) {
   std::vector<std::string> args_vec;
-  XLS_ASSIGN_OR_RETURN(std::filesystem::path iverilog_path,
-                       GetXlsRunfilePath("vvp-bin", "com_icarus_iverilog"));
-  args_vec.push_back(iverilog_path.string());
+  XLS_ASSIGN_OR_RETURN(std::filesystem::path vvp_path,
+                       GetXlsRunfilePath("_main/dependency_support/iverilog/vvp", ""),
+                       absl::UnimplementedError("Failed to find vvp binary"));
+  XLS_ASSIGN_OR_RETURN(std::filesystem::path vvp_module_path,
+                       GetXlsRunfilePath("ivl_base", "iverilog+"),
+                       absl::UnimplementedError("Failed to find ivl_base"));
+  args_vec.push_back(vvp_path.string());
   args_vec.push_back("-M");
-  args_vec.push_back(
-      std::string(absl::StripSuffix(iverilog_path.string(), "vvp-bin")));
+  args_vec.push_back(vvp_module_path.string());
   args_vec.insert(args_vec.end(), args.begin(), args.end());
   return SubprocessResultToStrings(
       SubprocessErrorAsStatus(InvokeSubprocess(args_vec)));
@@ -113,9 +114,10 @@ class IcarusVerilogSimulator : public VerilogSimulator {
     XLS_ASSIGN_OR_RETURN(TempFile temp_out, TempFile::Create(".out"));
 
     CHECK_OK(SetUpIncludes(temp_dir, includes));
-    std::vector<std::string> args = {top_v_path, "-o", temp_out.path().string(),
+    std::vector<std::string> args = {"-o", temp_out.path().string(),
                                      "-I", temp_dir.string()};
     AppendMacroDefinitionsToArgs(macro_definitions, args);
+    args.push_back(top_v_path);
     XLS_RETURN_IF_ERROR(InvokeIverilog(args).status());
 
     return InvokeVvp({temp_out.path().string()});
@@ -140,9 +142,10 @@ class IcarusVerilogSimulator : public VerilogSimulator {
 
     CHECK_OK(SetUpIncludes(temp_dir, includes));
 
-    std::vector<std::string> args = {top_v_path, "-o", temp_out.path().string(),
+    std::vector<std::string> args = {"-o", temp_out.path().string(),
                                      "-I", temp_dir.string()};
     AppendMacroDefinitionsToArgs(macro_definitions, args);
+    args.push_back(top_v_path);
     XLS_RETURN_IF_ERROR(InvokeIverilog(args).status());
 
     return absl::OkStatus();
