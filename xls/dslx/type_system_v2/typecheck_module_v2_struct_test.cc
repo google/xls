@@ -107,6 +107,86 @@ const Y = S { field1: u32:3, field2: s32:4, ..X };
             "consider removing the `..X`");
 }
 
+TEST(TypecheckV2StructTest, LetStructPatternAddedField) {
+  EXPECT_THAT(R"(
+struct Decoded { opcode: u8, valid: bool, extra: u4 }
+fn f(d: Decoded) -> u8 {
+    let Decoded { opcode, valid: _ } = d;
+    opcode
+}
+)",
+              TypecheckFails(HasSubstr("missing field `extra`")));
+  EXPECT_THAT(R"(
+struct Decoded { opcode: u8, valid: bool, extra: u4 }
+fn f(d: Decoded) -> u8 {
+    let Decoded { opcode, valid: _, .. } = d;
+    opcode
+}
+)",
+              TypecheckSucceeds(HasNodeWithType("opcode", "uN[8]")));
+}
+
+TEST(TypecheckV2StructTest, LetStructPatternUnknownIgnoredField) {
+  EXPECT_THAT(R"(
+struct S { x: u8 }
+fn f(s: S) { let S { y: _, .. } = s; }
+)",
+              TypecheckFails(HasSubstr("Struct `S` has no field `y`")));
+}
+
+TEST(TypecheckV2StructTest, LetStructPatternWrongNominalType) {
+  EXPECT_THAT(R"(
+struct A { x: u8 }
+struct B { x: u8 }
+fn f(a: A) -> u8 { let B { x } = a; x }
+)",
+              TypecheckFails(HasTypeMismatch("A", "B")));
+}
+
+TEST(TypecheckV2StructTest, LetStructPatternExplicitParametric) {
+  EXPECT_THAT(R"(
+struct S<N: u32> { x: uN[N] }
+fn f() -> u8 { let S<8> { x } = S { x: 1 }; x }
+)",
+              TypecheckSucceeds(HasNodeWithType("1", "uN[8]")));
+}
+
+TEST(TypecheckV2StructTest, LetStructPatternValueInsteadOfType) {
+  EXPECT_THAT(R"(
+#![feature(generics)]
+struct S<T: type> { x: T }
+fn f(s: S<u8>) -> u8 { let S<8> { x } = s; x }
+)",
+              TypecheckFails(HasSubstr("TypeInferenceError")));
+}
+
+TEST(TypecheckV2StructTest, LetStructPatternImportedParametric) {
+  ImportData import_data = CreateImportDataForTest();
+  XLS_ASSERT_OK(TypecheckV2("pub struct S<N: u32> { x: uN[N], y: bool }",
+                            "imported", &import_data));
+  EXPECT_THAT(TypecheckV2(R"(
+import imported;
+fn f(s: imported::S<12>) -> u12 {
+    let imported::S { x: value, .. } = s;
+    value
+}
+)",
+                          "main", &import_data),
+              IsOkAndHolds(HasTypeInfo(HasNodeWithType("value", "uN[12]"))));
+}
+
+TEST(TypecheckV2StructTest, LetStructPatternConstexpr) {
+  EXPECT_THAT(R"(
+struct S { x: u32, y: u32 }
+fn f() -> u8 {
+    let S { y: width, .. } = S { x: 4, y: 8 };
+    const_assert!(width == u32:8);
+    uN[width]:0
+}
+)",
+              TypecheckSucceeds(HasNodeWithType("width", "uN[32]")));
+}
+
 TEST(TypecheckV2StructTest, AccessOfStructMember) {
   EXPECT_THAT(
       R"(

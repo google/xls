@@ -213,7 +213,8 @@ absl::Status ProcConfigIrConverter::HandleLet(const Let* node) {
                     std::holds_alternative<RestOfTuple*>(leaves[i]));
     }
   } else {
-    if (std::holds_alternative<TuplePattern*>(node->pattern())) {
+    if (std::holds_alternative<TuplePattern*>(node->pattern()) ||
+        std::holds_alternative<StructPattern*>(node->pattern())) {
       return absl::UnimplementedError(
           "Destructuring let bindings are not yet supported in Proc configs.");
     }

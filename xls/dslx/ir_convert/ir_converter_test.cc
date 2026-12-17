@@ -335,6 +335,33 @@ TEST_F(IrConverterTest, LetTupleBindingRestOfTupleSkipsMiddle) {
   ExpectIr(converted);
 }
 
+TEST_F(IrConverterTest, LetStructBindingEvaluatesRhsOnce) {
+  constexpr std::string_view program = R"(
+struct Decoded { opcode: u8, valid: bool }
+
+fn decode(i: u8) -> Decoded { Decoded { opcode: i, valid: i != 0 } }
+
+pub fn main(i: u8) -> (bool, u8) {
+  let Decoded { valid: alu_valid, opcode } = decode(i);
+  (alu_valid, opcode)
+}
+)";
+  ImportData import_data = CreateImportDataForTest();
+  XLS_ASSERT_OK_AND_ASSIGN(
+      TypecheckedModule tm,
+      ParseAndTypecheck(program, "test_module.x", "test_module", &import_data));
+  PackageConversionData conv{.package =
+                                 std::make_unique<Package>(tm.module->name())};
+  XLS_ASSERT_OK(ConvertOneFunctionIntoPackage(tm.module, "main", &import_data,
+                                              /*parametric_env=*/nullptr,
+                                              ConvertOptions{}, &conv));
+  XLS_ASSERT_OK_AND_ASSIGN(xls::Function * main,
+                           conv.package->GetTopAsFunction());
+  EXPECT_THAT(main->nodes(), testing::Contains(m::Invoke()).Times(1));
+  EXPECT_THAT(main->return_value(), m::Tuple(m::TupleIndex(m::Invoke(), 1),
+                                             m::TupleIndex(m::Invoke(), 0)));
+}
+
 TEST_F(IrConverterTest, Struct) {
   constexpr std::string_view program =
       R"(struct S {

@@ -17,6 +17,7 @@
 import os
 import re
 import subprocess as subp
+import textwrap
 from typing import Optional, Set
 
 from absl import logging
@@ -325,6 +326,74 @@ class ImportModuleWithTypeErrorTest(parameterized.TestCase):
         'xls/dslx/tests/errors/tail_call.x:16:35-16:44', stderr
     )
     self.assertIn('Recursion of function `f` detected', stderr)
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name='unknown_field',
+          pattern='S { opcod: value, .. }',
+          span='3:13-3:18',
+          message='Struct `S` has no field `opcod`',
+      ),
+      dict(
+          testcase_name='missing_field',
+          pattern='S { opcode }',
+          span='3:9-3:21',
+          message=(
+              'Pattern for struct `S` is missing field `valid`.'
+              ' Use `..` to ignore remaining fields.'
+          ),
+      ),
+      dict(
+          testcase_name='nonfinal_rest',
+          pattern='S { .., opcode }',
+          span='3:13-3:15',
+          message='`..` must be the last item in a struct pattern.',
+      ),
+      dict(
+          testcase_name='non_struct',
+          pattern='u8 { .. }',
+          span='3:9-3:11',
+          message='Expected a struct type in let pattern; got `u8`.',
+      ),
+  )
+  def test_struct_let_pattern(self, pattern: str, span: str, message: str):
+    program = textwrap.dedent("""\
+        struct S { opcode: u8, valid: bool }
+        fn f(s: S) {
+            let %s = s;
+        }
+        """) % pattern
+    tmp = self.create_tempfile(content=program)
+    stderr = self._run(tmp.full_path)
+    self.assertIn(f'{tmp.full_path}:{span}\n', stderr)
+    self.assertIn(message, stderr)
+
+  def test_struct_let_pattern_duplicate_field(self):
+    program = textwrap.dedent("""\
+        struct S { opcode: u8 }
+        fn f(s: S) {
+            let S {
+                opcode,
+                opcode: _,
+            } = s;
+        }
+        """)
+    tmp = self.create_tempfile(content=program)
+    stderr = self._run(tmp.full_path)
+
+    msg = 'Duplicate field `opcode` in struct pattern; first specified at 4:9.'
+    duplicate = textwrap.dedent(f"""\
+        0005:         opcode: _,
+        ~~~~~~~~~~~~~~^----^ ParseError: {msg}
+        """)
+    original = textwrap.dedent("""\
+        0004:         opcode,
+        ~~~~~~~~~~~~~~^----^
+        """)
+    self.assertIn(f'{tmp.full_path}:5:9-5:15\n', stderr)
+    self.assertIn(duplicate, stderr)
+    self.assertIn(f'{tmp.full_path}:4:9-4:15\n', stderr)
+    self.assertIn(original, stderr)
 
   def test_let_destructure_same_name(self):
     stderr = self._run(
