@@ -657,6 +657,30 @@ fn test_main() {
 }
 ```
 
+#### Struct Destructuring
+
+A `let` binding can extract fields by name in any order. The right-hand side is
+evaluated once and must have the named struct type.
+
+```dslx
+struct Point3 { x: u32, y: u32, z: u32 }
+
+fn project(p: Point3) -> (u32, u32) {
+    let Point3 { y: row, x, z: _ } = p;
+    (x, row)
+}
+
+fn get_x(p: Point3) -> u32 {
+    let Point3 { x, .. } = p;
+    x
+}
+```
+
+In `project`, `x` binds the field to a variable of the same name, `y: row` binds
+`y` to `row`, and `z: _` explicitly ignores `z`. Each field must appear exactly
+once unless the pattern ends in `..`, which ignores all remaining fields. Adding
+a field to `Point3` would therefore require updating `project` but not `get_x`.
+
 #### Struct Update Syntax
 
 The DSL has syntax for conveniently producing a new value with a subset of

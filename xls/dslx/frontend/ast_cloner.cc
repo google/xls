@@ -789,11 +789,16 @@ class AstCloner : public AstNodeVisitor {
 
     std::vector<StructPattern::Field> fields;
     fields.reserve(n->fields().size());
-    for (const auto& [name, pattern] : n->fields()) {
-      fields.push_back(std::make_pair(name, ClonePattern(pattern)));
+    for (const auto& [name, pattern, label_span] : n->fields()) {
+      fields.push_back({name, ClonePattern(pattern), label_span});
     }
-    old_to_new_[n] =
-        module(n)->Make<StructPattern>(n->span(), std::move(fields));
+    std::optional<TypeAnnotation*> struct_ref;
+    if (n->struct_ref().has_value()) {
+      struct_ref =
+          absl::down_cast<TypeAnnotation*>(old_to_new_.at(*n->struct_ref()));
+    }
+    old_to_new_[n] = module(n)->Make<StructPattern>(
+        n->span(), std::move(fields), struct_ref, n->rest_span());
     return absl::OkStatus();
   }
 

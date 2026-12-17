@@ -161,6 +161,10 @@ class SyntheticSpanAllocator {
       const_cast<Span&>(tuple_pattern->span()) = span;
       return absl::OkStatus();
     }
+    if (auto* struct_pattern = dynamic_cast<StructPattern*>(node)) {
+      const_cast<Span&>(struct_pattern->span()) = span;
+      return absl::OkStatus();
+    }
     if (auto* wildcard = dynamic_cast<WildcardPattern*>(node)) {
       const_cast<Span&>(wildcard->span()) = span;
       return absl::OkStatus();

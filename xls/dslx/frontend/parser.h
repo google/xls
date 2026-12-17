@@ -373,6 +373,9 @@ class Parser : public TokenParser {
   // This is used for tuple-like destructuring let binding.
   absl::StatusOr<PatternTree> ParseNameDefPattern(Bindings& bindings);
 
+  absl::StatusOr<StructPattern*> ParseStructLetPattern(Bindings& bindings);
+  absl::Status CheckPatternBindings(const PatternTree& pattern) const;
+
   absl::StatusOr<Number*> TokenToNumber(const Token& tok);
   absl::StatusOr<NameDef*> TokenToNameDef(const Token& tok) {
     return module_->Make<NameDef>(tok.span(), *tok.GetValue(), nullptr);

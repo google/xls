@@ -444,6 +444,25 @@ TEST(LanguageServerAdapterTest, RenameForParameter) {
   EXPECT_EQ(edit->changes.at(kUri.GetStringView()).size(), 2);
 }
 
+TEST(LanguageServerAdapterTest, RenameStructLetShorthandPreservesField) {
+  LanguageServerAdapter adapter(GetDslxStdlibUri(), /*dslx_paths=*/{});
+  const LspUri kUri("file:///fake/path/test.x");
+  XLS_ASSERT_OK(adapter.Update(kUri, R"(struct S { x: u8, y: u8 }
+fn f(s: S) -> u8 {
+    let S { x, .. } = s;
+    x
+})"));
+
+  // Renaming the binding to another field's name must still select s.x.
+  XLS_ASSERT_OK_AND_ASSIGN(std::optional<verible::lsp::WorkspaceEdit> edit,
+                           adapter.Rename(kUri, {3, 4}, "y"));
+  ASSERT_TRUE(edit.has_value());
+  const auto& changes = edit->changes.at(kUri.GetStringView());
+  ASSERT_EQ(changes.size(), 2);
+  EXPECT_EQ(changes.at(0).at("newText"), "x: y");
+  EXPECT_EQ(changes.at(1).at("newText"), "y");
+}
+
 TEST(LanguageServerAdapterTest, RenameForModuleScopedConstant) {
   LanguageServerAdapter adapter(GetDslxStdlibUri(), /*dslx_paths=*/{});
   const LspUri kUri("file:///fake/path/test.x");

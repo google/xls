@@ -3233,25 +3233,45 @@ StructPattern::~StructPattern() = default;
 
 std::vector<AstNode*> StructPattern::GetChildren(bool want_types) const {
   std::vector<AstNode*> result;
-  result.reserve(fields_.size());
-  for (const auto& [name, pattern] : fields_) {
-    result.push_back(ToAstNode(pattern));
+  if (want_types && struct_ref_.has_value()) {
+    result.push_back(*struct_ref_);
+  }
+  for (const Field& field : fields_) {
+    result.push_back(ToAstNode(field.pattern));
   }
   return result;
 }
 
-std::string StructPattern::ToString() const {
-  if (fields_.empty()) {
-    return "{}";
+absl::StatusOr<std::vector<NameDef*>> StructPattern::GetBindingsInOrder(
+    const StructDef& def) const {
+  std::vector<NameDef*> bindings(def.members().size(), nullptr);
+  for (const auto& [name, pattern, label_span] : fields_) {
+    if (IsWildcardLeaf(pattern)) {
+      continue;
+    }
+    std::optional<int64_t> index = def.named_fields().GetMemberIndex(name);
+    XLS_RET_CHECK(index.has_value());
+    XLS_RET_CHECK(std::holds_alternative<NameDef*>(pattern));
+    bindings[*index] = std::get<NameDef*>(pattern);
   }
-  return absl::StrCat("{ ",
-                      absl::StrJoin(fields_, ", ",
-                                    [](std::string* out, const Field& field) {
-                                      absl::StrAppendFormat(
-                                          out, "%s: %s", field.first,
-                                          PatternToString(field.second));
-                                    }),
-                      " }");
+  return bindings;
+}
+
+std::string StructPattern::ToString() const {
+  std::vector<std::string> fields;
+  for (const auto& [name, pattern, label_span] : fields_) {
+    fields.push_back(label_span.has_value()
+                         ? absl::StrCat(name, ": ", PatternToString(pattern))
+                         : name);
+  }
+  if (rest_span_.has_value()) {
+    fields.push_back("..");
+  }
+  return absl::StrCat(
+      struct_ref_.has_value() ? absl::StrCat((*struct_ref_)->ToString(), " ")
+                              : "",
+      fields.empty() ? "{}"
+                     : absl::StrCat("{ ", absl::StrJoin(fields, ", "), " }"));
 }
 
 namespace {
@@ -3347,8 +3367,8 @@ std::vector<PatternLeaf> FlattenPattern(const PatternTree& pattern) {
       result.insert(result.end(), member_leaves.begin(), member_leaves.end());
     }
   } else if (const auto* fields = std::get_if<StructPattern*>(&pattern)) {
-    for (const auto& [name, member] : (*fields)->fields()) {
-      std::vector<PatternLeaf> member_leaves = FlattenPattern(member);
+    for (const StructPattern::Field& field : (*fields)->fields()) {
+      std::vector<PatternLeaf> member_leaves = FlattenPattern(field.pattern);
       result.insert(result.end(), member_leaves.begin(), member_leaves.end());
     }
   } else if (const auto* constructor =
@@ -3372,9 +3392,9 @@ std::vector<ConstPatternLeaf> FlattenPattern(const ConstPatternTree& pattern) {
       result.insert(result.end(), member_leaves.begin(), member_leaves.end());
     }
   } else if (const auto* fields = std::get_if<const StructPattern*>(&pattern)) {
-    for (const auto& [name, member] : (*fields)->fields()) {
+    for (const StructPattern::Field& field : (*fields)->fields()) {
       std::vector<ConstPatternLeaf> member_leaves =
-          FlattenPattern(ToConstPatternTree(member));
+          FlattenPattern(ToConstPatternTree(field.pattern));
       result.insert(result.end(), member_leaves.begin(), member_leaves.end());
     }
   } else if (const auto* constructor =

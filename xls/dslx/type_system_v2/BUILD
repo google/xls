@@ -555,6 +555,7 @@ cc_library(
         "//xls/dslx:import_data",
         "//xls/dslx:import_routines",
         "//xls/dslx:status_payload_utils",
+        "//xls/dslx/frontend:aggregate_construction",
         "//xls/dslx/frontend:ast",
         "//xls/dslx/frontend:ast_cloner",
         "//xls/dslx/frontend:ast_node",
