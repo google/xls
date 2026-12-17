@@ -1071,6 +1071,29 @@ pub fn or_reduce_lsb<WIDTH: u32, N_WIDTH: u32>(value: uN[WIDTH], n: uN[N_WIDTH])
 Returns the or-reduction of the `n` least significant bits from `value` (i.e.,
 whether any of the `n` least-significant bits are set).
 
+#### `std::shr_with_sticky`
+
+```dslx-snippet
+pub fn shr_with_sticky<W: u32, S: u32>(x: uN[W], shamt: uN[S]) -> (uN[W], bool)
+```
+
+Logically right-shifts `x` by `shamt` and returns `(x >> shamt, sticky)`, where
+`sticky` is `true` iff any bit shifted out of `x` is `1` (equivalent to
+`(x >> shamt, std::or_reduce_lsb(x, shamt))`). Uses a single MSB-first
+binary-staged barrel shifter that accumulates the sticky bit from the bits
+dropped at each shift stage.
+
+#### `std::clzt`, `std::clzt_pow2`
+
+```dslx-snippet
+pub fn clzt<N: u32, RESULT_BITS: u32 = {clog2(N + 1)}>(value: bits[N]) -> uN[RESULT_BITS]
+pub fn clzt_pow2<N: u32, RESULT_BITS: u32 = {clog2(N + 1)}>(value: bits[N]) -> uN[RESULT_BITS]
+```
+
+Counts leading zeroes using a balanced binary tree rather than the built-in
+`clz` (`one_hot` + `encode`). `clzt` accepts arbitrary widths `N`; `clzt_pow2`
+requires power-of-two `N`.
+
 #### `std::convert_to_bits_msb0`
 
 ```dslx-snippet

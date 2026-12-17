@@ -1584,157 +1584,146 @@ pub fn or_reduce_lsb<WIDTH: u32, N_WIDTH: u32>(value: uN[WIDTH], n: uN[N_WIDTH])
     or_reduce_lsb_impl<true>(value, n)  // using impl. typically yielding best QoR
 }
 
-// Combine the values of the two clzt halfs. If left is saturated, zeroes on the
-// right continue and need to be added; otherwise just keep left.
-// The outputs are one bit wider than the input and the inputs are never
-// larger than a leading one followed by zeros. This means that adding will
-// either never carry or in the trivial 'carry'-case number just double.
-// Thus, this whole operation can be lowered to muxing.
-fn combine_clzt_halfs<N: u32>(left: uN[N], right: uN[N]) -> uN[N + 1] {
-    match (left[-1:], right[-1:]) {
-        (1, 1) => left ++ u1:0,  // Both at maximum: add them, i.e. mult by 2
-        (1, 0) => u2:0b01 ++ right[:-1],  // right side less than max zero bits
-        _ => u1:0 ++ left,  // right side can't contribute anymore
+// Logical right-shifts `x` by `shamt` and computes the sticky bit (whether any
+// shifted-out bit is 1), equivalent to `(x >> shamt, or_reduce_lsb(x, shamt))`.
+// Uses a single MSB-first binary-staged barrel shifter that OR-reduces the
+// bits dropped at each stage in parallel with the remaining mux stages.
+pub fn shr_with_sticky<W: u32, S: u32>(x: uN[W], shamt: uN[S]) -> (uN[W], bool) {
+    const if W == u32:0 {
+        (zero!<uN[W]>(), false)
+    } else if S == u32:0 {
+        (x, false)
+    } else {
+        const K = clog2(W);
+        const ACTIVE = min(S, K);
+        let (v, s) = const for (step, (cur_v, cur_s)) in u32:0..ACTIVE {
+            const BIT = ACTIVE - u32:1 - step;
+            const SHIFT = u32:1 << BIT;
+            let do_sh = shamt[BIT+:bool];
+            let drop_nz = or_reduce(cur_v[0+:uN[SHIFT]]);
+            let next_v = if do_sh { cur_v >> SHIFT } else { cur_v };
+            let next_s = cur_s || (do_sh && drop_nz);
+            (next_v, next_s)
+        }((x, false));
+        const if S > K {
+            let overshift = or_reduce(shamt[K as s32:]);
+            (if overshift { uN[W]:0 } else { v }, if overshift { or_reduce(x) } else { s })
+        } else {
+            (v, s)
+        }
     }
 }
 
 #[test]
-fn combine_clzt_halfs_test() {
-    // Exhaustive test of all valid inputs
-
-    // rhs does not matter if left side has less than full bits
-    assert_eq(combine_clzt_halfs(u2:0b00, u2:0b00), u3:0);
-    assert_eq(combine_clzt_halfs(u2:0b00, u2:0b01), u3:0);
-    assert_eq(combine_clzt_halfs(u2:0b00, u2:0b10), u3:0);
-
-    assert_eq(combine_clzt_halfs(u2:0b01, u2:0b00), u3:1);
-    assert_eq(combine_clzt_halfs(u2:0b01, u2:0b01), u3:1);
-    assert_eq(combine_clzt_halfs(u2:0b01, u2:0b10), u3:1);
-
-    // Left side saturated count, add rhs.
-    assert_eq(combine_clzt_halfs(u2:0b10, u2:0b00), u3:2);
-    assert_eq(combine_clzt_halfs(u2:0b10, u2:0b01), u3:3);
-    assert_eq(combine_clzt_halfs(u2:0b10, u2:0b10), u3:4);
-
-    assert_eq(combine_clzt_halfs(u2:0b10, u2:0b10), u3:4);
+fn shr_with_sticky_test() {
+    assert_eq(shr_with_sticky(u8:0xab, u4:0), (u8:0xab, false));
+    assert_eq(shr_with_sticky(u8:0xab, u4:1), (u8:0x55, true));
+    assert_eq(shr_with_sticky(u8:0xaa, u4:1), (u8:0x55, false));
+    assert_eq(shr_with_sticky(u8:0xa0, u4:4), (u8:0x0a, false));
+    assert_eq(shr_with_sticky(u8:0xaa, u4:4), (u8:0x0a, true));
+    assert_eq(shr_with_sticky(u8:0x80, u4:8), (u8:0x00, true));
+    assert_eq(shr_with_sticky(u8:0x00, u4:8), (u8:0x00, false));
+    assert_eq(shr_with_sticky(u8:0x01, u4:15), (u8:0x00, true));
+    // Zero-width, narrow, and non-power-of-two widths.
+    assert_eq(shr_with_sticky(uN[0]:0, u4:3), (uN[0]:0, false));
+    assert_eq(shr_with_sticky(u8:0xff, uN[0]:0), (u8:0xff, false));
+    assert_eq(shr_with_sticky(u1:1, u2:0), (u1:1, false));
+    assert_eq(shr_with_sticky(u1:1, u2:1), (u1:0, true));
+    assert_eq(shr_with_sticky(u1:0, u2:3), (u1:0, false));
+    assert_eq(shr_with_sticky(u3:0b100, u2:2), (u3:0b001, false));
+    assert_eq(shr_with_sticky(u3:0b100, u2:3), (u3:0b000, true));
+    // Shift-amount width narrower than clog2(W).
+    assert_eq(shr_with_sticky(u8:0b1000_0010, u2:2), (u8:0b0010_0000, true));
+    assert_eq(shr_with_sticky(u8:0b1000_0100, u2:2), (u8:0b0010_0001, false));
 }
 
-// What we _actually_ want to write after https://github.com/google/xls/issues/510 is addressed
-
-// Count leading zeroes using a tree of gates. Input is required to be a power of 2 bits.
-// Use clzt() for general-purpose function allowing arbitrary bits.
-// fn clzt_pow2<N: u32, RESULT_BITS: u32 = {clog2(N + 1)}>(value: bits[N]) -> uN[RESULT_BITS] {
-//     const_assert!(is_pow2(N));
-//     if N == 1 {
-//         !value  // Trivial case
-//     } else {
-//         const N_HALF = (N >> 1) as s32;
-//         combine_clzt_halfs(clzt_pow2(value[-N_HALF:]), clzt_pow2(value[:-N_HALF]))
-//     }
-// }
-
-// ... Since we don't have recursion yet, expand manually into clzt_pow_$N()
-
-fn clzt_pow2_1(value: bits[1]) -> uN[1] {
-    !value  // Trivial case
+#[quickcheck(exhaustive)]
+fn prop_shr_with_sticky_u1(x: u1, s: u2) -> bool {
+    shr_with_sticky(x, s) == (x >> s, keep_lsbs(x, s) != 0)
 }
 
-// All the following are identical, just with lifting the N parameter as part
-// of the symbol name to allow recursion.
-fn clzt_pow2_2(value: bits[2]) -> uN[2] {
-    const N_HALF = (u32:2 >> 1) as s32;
-    combine_clzt_halfs(clzt_pow2_1(value[-N_HALF:]), clzt_pow2_1(value[:-N_HALF]))
+#[quickcheck(exhaustive)]
+fn prop_shr_with_sticky_u3(x: u3, s: u2) -> bool {
+    shr_with_sticky(x, s) == (x >> s, keep_lsbs(x, s) != 0)
 }
 
-fn clzt_pow2_4(value: bits[4]) -> uN[3] {
-    const N_HALF = (u32:4 >> 1) as s32;
-    combine_clzt_halfs(clzt_pow2_2(value[-N_HALF:]), clzt_pow2_2(value[:-N_HALF]))
+#[quickcheck(exhaustive)]
+fn prop_shr_with_sticky_u8(x: u8, s: u4) -> bool {
+    shr_with_sticky(x, s) == (x >> s, keep_lsbs(x, s) != 0)
 }
 
-fn clzt_pow2_8(value: bits[8]) -> uN[4] {
-    const N_HALF = (u32:8 >> 1) as s32;
-    combine_clzt_halfs(clzt_pow2_4(value[-N_HALF:]), clzt_pow2_4(value[:-N_HALF]))
+#[quickcheck]
+fn prop_shr_with_sticky_u28(x: u28, s: u8) -> bool {
+    shr_with_sticky(x, s) == (x >> s, keep_lsbs(x, s) != 0)
 }
 
-fn clzt_pow2_16(value: bits[16]) -> uN[5] {
-    const N_HALF = (u32:16 >> 1) as s32;
-    combine_clzt_halfs(clzt_pow2_8(value[-N_HALF:]), clzt_pow2_8(value[:-N_HALF]))
+#[quickcheck]
+fn prop_shr_with_sticky_narrow_shamt(x: u24, s: u3) -> bool {
+    shr_with_sticky(x, s) == (x >> s, keep_lsbs(x, s) != 0)
 }
 
-fn clzt_pow2_32(value: bits[32]) -> uN[6] {
-    const N_HALF = (u32:32 >> 1) as s32;
-    combine_clzt_halfs(clzt_pow2_16(value[-N_HALF:]), clzt_pow2_16(value[:-N_HALF]))
+// Counts leading zeroes over a power-of-two width `N` using a balanced binary
+// tree. At tree level `lv`, each entry holds a count in `[0, 2^lv]` whose bit
+// `lv` is set iff that subtree is all-zero; combining `(left, right)` reduces
+// purely to bit insertion and a mux without carry chains.
+fn clzt_pow2_tree<N: u32, LOG_N: u32 = {clog2(N)}, OUT_W: u32 = {LOG_N + u32:1}>
+    (value: bits[N]) -> uN[OUT_W] {
+    const_assert!(is_pow2(N));
+    let leaves = const for (i, acc) in u32:0..N {
+        let is_zero = !value[i+:bool];
+        update(acc, i, is_zero as uN[OUT_W])
+    }(zero!<uN[OUT_W][N]>());
+
+    let reduced = const for (lv, cur) in u32:0..LOG_N {
+        const GROUPS = N >> (lv + u32:1);
+        const HALF_MAX = uN[OUT_W]:1 << lv;
+        const FULL_MAX = uN[OUT_W]:1 << (lv + u32:1);
+        const for (j, next) in u32:0..GROUPS {
+            let left = cur[u32:2 * j + u32:1];
+            let right = cur[u32:2 * j];
+            let left_sat = left[lv+:bool];
+            let right_sat = right[lv+:bool];
+            let combined = match (left_sat, right_sat) {
+                (true, true) => FULL_MAX,
+                (true, false) => HALF_MAX | right,
+                _ => left,
+            };
+            update(next, j, combined)
+        }(cur)
+    }(leaves);
+
+    reduced[0]
 }
 
-fn clzt_pow2_64(value: bits[64]) -> uN[7] {
-    const N_HALF = (u32:64 >> 1) as s32;
-    combine_clzt_halfs(clzt_pow2_32(value[-N_HALF:]), clzt_pow2_32(value[:-N_HALF]))
-}
-
-fn clzt_pow2_128(value: bits[128]) -> uN[8] {
-    const N_HALF = (u32:128 >> 1) as s32;
-    combine_clzt_halfs(clzt_pow2_64(value[-N_HALF:]), clzt_pow2_64(value[:-N_HALF]))
-}
-
-fn clzt_pow2_256(value: bits[256]) -> uN[9] {
-    const N_HALF = (u32:256 >> 1) as s32;
-    combine_clzt_halfs(clzt_pow2_128(value[-N_HALF:]), clzt_pow2_128(value[:-N_HALF]))
-}
-
-fn clzt_pow2_512(value: bits[512]) -> uN[10] {
-    const N_HALF = (u32:512 >> 1) as s32;
-    combine_clzt_halfs(clzt_pow2_256(value[-N_HALF:]), clzt_pow2_256(value[:-N_HALF]))
-}
-
-// Count leading zeroes for power of 2 numbers.
-// Since we can't have recursion, manually expand this here up to 64 bits
+// Count leading zeroes for power-of-two widths using a balanced binary tree.
 pub fn clzt_pow2<N: u32, RESULT_BITS: u32 = {clog2(N + 1)}>(value: bits[N]) -> uN[RESULT_BITS] {
     const_assert!(is_pow2(N));
-    match N {
-        // These casts for the arguments and return types should not be needed.
-        512 => clzt_pow2_512(value as uN[512]) as uN[RESULT_BITS],
-        256 => clzt_pow2_256(value as uN[256]) as uN[RESULT_BITS],
-        128 => clzt_pow2_128(value as uN[128]) as uN[RESULT_BITS],
-        64 => clzt_pow2_64(value as uN[64]) as uN[RESULT_BITS],
-        32 => clzt_pow2_32(value as uN[32]) as uN[RESULT_BITS],
-        16 => clzt_pow2_16(value as uN[16]) as uN[RESULT_BITS],
-        8 => clzt_pow2_8(value as uN[8]) as uN[RESULT_BITS],
-        4 => clzt_pow2_4(value as uN[4]) as uN[RESULT_BITS],
-        2 => clzt_pow2_2(value as uN[2]) as uN[RESULT_BITS],
-        1 => clzt_pow2_1(value as uN[1]) as uN[RESULT_BITS],
-        _ => clz(value) as uN[RESULT_BITS],  // More bits ? Fall back to builtin for now.
-    }
+    clzt_pow2_tree<N>(value) as uN[RESULT_BITS]
 }
 
-// count leading zero 'recursive'
 #[test]
 fn clzt_pow2_test() {
-    // Individual explicit number
-    assert_eq(clzt_pow2_2(0), u2:2);
-    assert_eq(clzt_pow2_2(1), u2:1);
-    assert_eq(clzt_pow2_2(2), u2:0);
-    assert_eq(clzt_pow2_2(3), u2:0);
+    assert_eq(clzt_pow2(u1:0), u1:1);
+    assert_eq(clzt_pow2(u1:1), u1:0);
 
-    assert_eq(clzt_pow2_4(0b0000), u3:4);
-    assert_eq(clzt_pow2_4(0b0001), u3:3);
-    assert_eq(clzt_pow2_4(0b0010), u3:2);
-
-    assert_eq(clzt_pow2_4(0b0100), u3:1);
-    assert_eq(clzt_pow2_4(0b0101), u3:1);
-
-    assert_eq(clzt_pow2_4(0b1000), u3:0);
-    assert_eq(clzt_pow2_4(0b1001), u3:0);
-
-    assert_eq(clzt_pow2_8(0b10000000), u4:0);
-    assert_eq(clzt_pow2_8(0b01000000), u4:1);
-    assert_eq(clzt_pow2_8(0b00100000), u4:2);
-    assert_eq(clzt_pow2_8(0b00000001), u4:7);
-    assert_eq(clzt_pow2_8(0b00000000), u4:8);
-
-    // Driver function
+    assert_eq(clzt_pow2(u2:0), u2:2);
+    assert_eq(clzt_pow2(u2:1), u2:1);
+    assert_eq(clzt_pow2(u2:2), u2:0);
     assert_eq(clzt_pow2(u2:3), u2:0);
+
+    assert_eq(clzt_pow2(u4:0b0000), u3:4);
+    assert_eq(clzt_pow2(u4:0b0001), u3:3);
     assert_eq(clzt_pow2(u4:0b0010), u3:2);
+    assert_eq(clzt_pow2(u4:0b0100), u3:1);
+    assert_eq(clzt_pow2(u4:0b0101), u3:1);
+    assert_eq(clzt_pow2(u4:0b1000), u3:0);
+    assert_eq(clzt_pow2(u4:0b1001), u3:0);
+
+    assert_eq(clzt_pow2(u8:0b10000000), u4:0);
     assert_eq(clzt_pow2(u8:0b01000000), u4:1);
+    assert_eq(clzt_pow2(u8:0b00100000), u4:2);
+    assert_eq(clzt_pow2(u8:0b00000001), u4:7);
+    assert_eq(clzt_pow2(u8:0b00000000), u4:8);
 }
 
 // Given a number, what is the next power of two. E.g. 5 -> 8; 8 -> 8; 20 -> 32
@@ -1755,17 +1744,25 @@ fn test_next_pow2() {
     assert_eq(next_pow2(65), u32:128);
 }
 
-// General purpose clzt() number that works on any number, though most efficient for powers of two.
+// General purpose clzt() that works on any width using a balanced binary tree.
 // Named std::clzt() with 't'-suffix for 'tree' and to disambiguate from builtin-clz()
 pub fn clzt<N: u32, RESULT_BITS: u32 = {clog2(N + 1)}>(value: bits[N]) -> uN[RESULT_BITS] {
-    const BITS_MISSING_UNTIL_POWER_TWO = next_pow2(N) - N;
-    // To get a proper power of 2 number, pad the trailing end with non-zeroes.
-    clzt_pow2(value ++ mask_bits<BITS_MISSING_UNTIL_POWER_TWO>()) as uN[RESULT_BITS]
+    const if N == u32:0 {
+        zero!<uN[RESULT_BITS]>()
+    } else {
+        const BITS_MISSING_UNTIL_POWER_TWO = next_pow2(N) - N;
+        // To get a proper power of 2 number, pad the trailing end with non-zeroes.
+        clzt_pow2(value ++ mask_bits<BITS_MISSING_UNTIL_POWER_TWO>()) as uN[RESULT_BITS]
+    }
 }
 
 #[test]
 fn clzt_test() {
+    assert_eq(clzt(u1:0), u1:1);
+    assert_eq(clzt(u1:1), u1:0);
     assert_eq(clzt(u2:3), u2:0);
+    assert_eq(clzt(u3:0), u2:3);
+    assert_eq(clzt(u3:1), u2:2);
     assert_eq(clzt(u4:0b0010), u3:2);
     assert_eq(clzt(u8:0b01000000), u4:1);
     assert_eq(clzt(u9:0b010000000), u4:1);
@@ -1773,17 +1770,26 @@ fn clzt_test() {
     assert_eq(clzt(u8:0b000000000), u4:8);
     assert_eq(clzt(u9:0b0000000000), u4:9);
 
-    // Make sure numbers outside the implemented range of clzt() fall back
-    // to builtin clz()
+    // Works beyond 512 bits without falling back to builtin clz().
     assert_eq(clzt(uN[717]:1 << 710), u10:6);
+    assert_eq(clzt(uN[717]:0), u10:717);
 
-    const TEST_UP_TO = u32:555;  // Test a bit beyond implemented 512
+    const TEST_UP_TO = u32:555;
     for (N, _) in 0..TEST_UP_TO {
         let number = uN[TEST_UP_TO + 1]:1 << N;
         let expectd_leading_zeres = (TEST_UP_TO - N) as u10;
         assert_eq(clzt(number), expectd_leading_zeres);
     }(());
 }
+
+#[quickcheck(exhaustive)]
+fn prop_clzt_u4(x: u4) -> bool { clz(x) == clzt(x) as u4 }
+
+#[quickcheck(exhaustive)]
+fn prop_clzt_u9(x: u9) -> bool { clz(x) == clzt(x) as u9 }
+
+#[quickcheck]
+fn prop_clzt_u24(x: u24) -> bool { clz(x) == clzt(x) as u24 }
 
 #[quickcheck]
 fn prop_clzt_same_as_clz(x: u64) -> bool { clz(x) == clzt(x) as u64 }

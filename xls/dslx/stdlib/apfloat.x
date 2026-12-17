@@ -1110,6 +1110,18 @@ pub fn to_uint<RESULT_SZ: u32, EXP_SZ: u32, FRACTION_SZ: u32>
     to_signed_or_unsigned_int<RESULT_SZ, false>(x)
 }
 
+// Computes the residual absolute difference between two signed or unsigned values
+// without incurring a second carry chain. For signed inputs, biases both into the
+// unsigned domain first.
+fn residual_abs_diff<WIDTH: u32, SIGNED: bool>
+    (a: xN[SIGNED][WIDTH], b: xN[SIGNED][WIDTH]) -> abs_diff::AbsDiffResult<WIDTH> {
+    let a_biased =
+        const if SIGNED { !std::msb(a) ++ (a as uN[WIDTH])[:-1] } else { a as uN[WIDTH] };
+    let b_biased =
+        const if SIGNED { !std::msb(b) ++ (b as uN[WIDTH])[:-1] } else { b as uN[WIDTH] };
+    abs_diff::abs_diff(a_biased, b_biased)
+}
+
 // Calculate difference of two values and return values in sign-magnitude form. Returns
 // sign-magnitude tuple (a - b <= 0, |a - b|).
 //
@@ -1117,10 +1129,7 @@ pub fn to_uint<RESULT_SZ: u32, EXP_SZ: u32, FRACTION_SZ: u32>
 //       test if a is strictly greater than b.
 fn sign_magnitude_difference<WIDTH: u32, SIGNED: bool>
     (a: xN[SIGNED][WIDTH], b: xN[SIGNED][WIDTH]) -> (bool, uN[WIDTH]) {
-    // If signed, bias the inputs into an unsigned domain, so we can use unsigned abs_diff.
-    let a_biased = const if SIGNED { !std::msb(a) ++ (a as uN[WIDTH])[:-1] } else { a };
-    let b_biased = const if SIGNED { !std::msb(b) ++ (b as uN[WIDTH])[:-1] } else { b };
-    let abs_diff_result = abs_diff::abs_diff(a_biased, b_biased);
+    let abs_diff_result = residual_abs_diff(a, b);
     (!abs_diff::is_x_larger(abs_diff_result), abs_diff::to_corrected(abs_diff_result))
 }
 
@@ -1254,7 +1263,7 @@ pub fn add<EXP_SZ: u32, FRACTION_SZ: u32, USE_LZA: bool = {false}>
     // normalization.
     const NORMALIZED_FRACTION: u32 = WIDE_FRACTION - 2;
 
-    // Step 0: Swap operands for x to contain value with greater exponent
+    // Step 0: Swap operands for x to contain value with greater exponent.
     let (a_is_smaller, shift) = sign_magnitude_difference(a.bexp, b.bexp);
     let (x, y) = if a_is_smaller { (b, a) } else { (a, b) };
 
@@ -1266,9 +1275,9 @@ pub fn add<EXP_SZ: u32, FRACTION_SZ: u32, USE_LZA: bool = {false}>
     let fraction_x = if x.bexp == 0 { 0 } else { fraction_x };
     let fraction_y = if y.bexp == 0 { 0 } else { fraction_y };
 
-    // Provide space for guard, round and sticky
-    let wide_x = fraction_x as uN[WIDE_FRACTION] << GUARD_ROUND_STICKY_BITS;
-    let wide_y = fraction_y as uN[WIDE_FRACTION] << GUARD_ROUND_STICKY_BITS;
+    // Provide space for guard, round and sticky.
+    let wide_x = (fraction_x as uN[WIDE_FRACTION]) << GUARD_ROUND_STICKY_BITS;
+    let wide_y = (fraction_y as uN[WIDE_FRACTION]) << GUARD_ROUND_STICKY_BITS;
 
     // Shift the smaller fraction to align with the largest exponent.
     // x is already the larger, so no alignment needed which is done for y.
@@ -1276,11 +1285,9 @@ pub fn add<EXP_SZ: u32, FRACTION_SZ: u32, USE_LZA: bool = {false}>
     let addend_x = wide_x as sN[WIDE_FRACTION];
     let addend_x = if x.sign != y.sign { -addend_x } else { addend_x };
 
-    // The smaller (y) needs to be shifted.
-    // Calculate the sticky bit - set to 1 if any set bits have to be shifted
-    // shifted out of the fraction.
-    let sticky = std::or_reduce_lsb(wide_y, shift);
-    let addend_y = or_last_bit(wide_y >> shift, sticky) as sN[WIDE_FRACTION];
+    // The smaller (y) needs to be shifted along with its sticky bit.
+    let (shifted_y, sticky) = std::shr_with_sticky(wide_y, shift);
+    let addend_y = or_last_bit(shifted_y, sticky) as sN[WIDE_FRACTION];
 
     // Step 2: Do some addition!
     // Add one bit to capture potential carry: s28 -> s29.
@@ -1709,9 +1716,8 @@ pub fn fma<EXP_SZ: u32, FRACTION_SZ: u32>
 
     let ab = raw_mul(a, b);
 
-    let (ab_exp_smaller, exp_difference) =
-        sign_magnitude_difference(ab.bexp, c.bexp as sN[EXP_SIGN_CARRY]);
-    let exp_difference = exp_difference as uN[EXP_CARRY];
+    let exp_diff = residual_abs_diff(ab.bexp, c.bexp as sN[EXP_SIGN_CARRY]);
+    let ab_exp_smaller = !abs_diff::is_x_larger(exp_diff);
     let (greater_exp, greater_sign) =
         if ab_exp_smaller { (c.bexp as sN[EXP_SIGN_CARRY], c.sign) } else { (ab.bexp, ab.sign) };
 
@@ -1725,18 +1731,19 @@ pub fn fma<EXP_SZ: u32, FRACTION_SZ: u32>
     let wide_ab = (ab.fraction as uN[WIDE_FRACTION]) << (WIDE_FRACTION - ((FRACTION_SZ + 1) * 2));
     let wide_c = wide_c << (WIDE_FRACTION - (FRACTION_SZ + 1));
 
-    // Shift the operands into their correct positions.
-    // The sticky bits are set to whether anything non-zero gets shifted out.
-    let rshift_ab = if ab_exp_smaller { exp_difference } else { 0 };
-    let rshift_c = if ab_exp_smaller { 0 } else { exp_difference };
-    let shifted_ab = wide_ab >> rshift_ab;
-    let shifted_c = wide_c >> rshift_c;
-    let sticky_ab = std::or_reduce_lsb(wide_ab, rshift_ab) as uN[WIDE_FRACTION];
-    let sticky_c = std::or_reduce_lsb(wide_c, rshift_c) as uN[WIDE_FRACTION];
+    // Only the smaller-exponent operand needs alignment. When `!ab_exp_smaller`
+    // (`exp_diff.correction == true`), absorb the +1 residual shift directly into
+    // `wide_c` (whose low bits are 0, so no sticky bit is lost) without adding an
+    // extra mux level.
+    let to_shift = if ab_exp_smaller { wide_ab } else { wide_c >> u32:1 };
+    let (shifted_smaller, sticky) = std::shr_with_sticky(to_shift, exp_diff.uncorrected);
+    let aligned_smaller = or_last_bit(shifted_smaller, sticky);
 
-    // Add the sticky bit and extend the operands with the sign and carry bits.
-    let shifted_ab = (shifted_ab | sticky_ab) as sN[WIDE_FRACTION_SIGN_CARRY];
-    let shifted_c = (shifted_c | sticky_c) as sN[WIDE_FRACTION_SIGN_CARRY];
+    // Extend the operands with the sign and carry bits.
+    let shifted_ab =
+        (if ab_exp_smaller { aligned_smaller } else { wide_ab }) as sN[WIDE_FRACTION_SIGN_CARRY];
+    let shifted_c =
+        (if ab_exp_smaller { wide_c } else { aligned_smaller }) as sN[WIDE_FRACTION_SIGN_CARRY];
 
     // Set the operands' signs.
     let shifted_ab = if ab.sign != greater_sign { -shifted_ab } else { shifted_ab };
@@ -1765,7 +1772,7 @@ pub fn fma<EXP_SZ: u32, FRACTION_SZ: u32>
 
     // If high bits were cancelled, shift the result back into the MSB (ignoring
     // the zeroed carry bit, which is handled above).
-    let leading_zeroes = clz(abs_fraction);
+    let leading_zeroes = std::clzt(abs_fraction);
     let cancel = leading_zeroes > 1;
     let cancel_fraction = (abs_fraction << (leading_zeroes - 1)) as uN[WIDE_FRACTION];
     let shifted_fraction = match (carry_bit, cancel) {
