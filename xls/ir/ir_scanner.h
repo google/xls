@@ -19,6 +19,7 @@
 #include <ostream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "absl/base/no_destructor.h"
@@ -159,6 +160,8 @@ inline std::ostream& operator<<(std::ostream& os, const Token& token) {
 // driven tokenization.
 absl::StatusOr<std::vector<Token>> TokenizeString(std::string_view str);
 
+// Single-pass, forward-only scanner over a tokenized string. Popped tokens are
+// moved out of the underlying token stream, so backtracking is not supported.
 class Scanner {
  public:
   static absl::StatusOr<Scanner> Create(std::string_view text);
@@ -186,9 +189,14 @@ class Scanner {
   }
 
   // Pop the current token, advance token pointer to next token.
+  //
+  // The popped token is moved out of the token stream, so the scanner only
+  // supports forward scanning: callers cannot backtrack to re-read a token
+  // once it has been popped.
   Token PopToken() {
+    CHECK(!AtEof());
     VLOG(6) << "Popping token: " << tokens_[token_idx_];
-    return tokens_.at(token_idx_++);
+    return std::move(tokens_[token_idx_++]);
   }
 
   // Same as PopToken() but returns a status error if we are at EOF (in which
@@ -243,7 +251,7 @@ class Scanner {
   bool AtEof() const { return token_idx_ >= tokens_.size(); }
 
  private:
-  explicit Scanner(std::vector<Token> tokens) : tokens_(tokens) {}
+  explicit Scanner(std::vector<Token> tokens) : tokens_(std::move(tokens)) {}
 
   int64_t token_idx_ = 0;
   std::vector<Token> tokens_;

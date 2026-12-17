@@ -14,15 +14,14 @@
 
 #include "xls/ir/ir_scanner.h"
 
-#include <cctype>
 #include <cstdint>
-#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include "absl/functional/function_ref.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/status/status.h"
@@ -235,7 +234,7 @@ class Tokenizer {
   // starting at the current index. Current index is updated to one past the
   // last matching character. min_chars is the minimum number of characters
   // which are unconditionally captured.
-  std::string_view CaptureWhile(std::function<bool(char)> test_f,
+  std::string_view CaptureWhile(absl::FunctionRef<bool(char)> test_f,
                                 int64_t min_chars = 0) {
     int64_t start = index();
     while (!EndOfString() &&
@@ -261,19 +260,20 @@ class Tokenizer {
       // digit. Literal numbers can also contain '_'s after the first
       // character which are used to improve readability (example:
       // '0xabcd_ef00').
-      if ((isdigit(current()) != 0) ||
-          (current() == '-' && next().has_value() && (isdigit(*next()) != 0))) {
+      if (absl::ascii_isdigit(current()) ||
+          (current() == '-' && next().has_value() &&
+           absl::ascii_isdigit(*next()))) {
         std::string_view value = CaptureWhile(
             [](char c) { return absl::ascii_isalnum(c) || c == '_'; },
             /*min_chars=*/1);
-        tokens.push_back(Token(LexicalTokenType::kLiteral, value, start_lineno,
-                               start_colno));
+        tokens.emplace_back(LexicalTokenType::kLiteral, value, start_lineno,
+                            start_colno);
         continue;
       }
 
-      if (isalpha(current()) != 0 || current() == '_') {
+      if (absl::ascii_isalpha(current()) || current() == '_') {
         std::string_view value = CaptureWhile([](char c) {
-          return isalpha(c) != 0 || c == '_' || c == '.' || isdigit(c) != 0;
+          return absl::ascii_isalnum(c) || c == '_' || c == '.';
         });
         tokens.push_back(
             Token::MakeIdentOrKeyword(value, start_lineno, start_colno));
@@ -282,8 +282,8 @@ class Tokenizer {
 
       // Look for multi-character tokens.
       if (MatchSubstring("->")) {
-        tokens.push_back(Token(LexicalTokenType::kRightArrow, "->",
-                               start_lineno, start_colno));
+        tokens.emplace_back(LexicalTokenType::kRightArrow, "->", start_lineno,
+                            start_colno);
         Advance(2);
         continue;
       }
@@ -291,27 +291,31 @@ class Tokenizer {
       // Match quoted strings. Double-quoted strings (e.g., "foo") and
       // triple-double-quoted strings (e.g., """foo""") are allowed. Only
       // triple-double-quoted strings can contain new lines.
-      std::optional<std::string_view> content;
-      XLS_ASSIGN_OR_RETURN(
-          content, MatchQuotedString("\"\"\"", /*allow_multiline=*/true));
-      if (content.has_value()) {
-        tokens.push_back(Token(LexicalTokenType::kQuotedString, content.value(),
-                               start_lineno, start_colno));
-        continue;
-      }
-      XLS_ASSIGN_OR_RETURN(content,
-                           MatchQuotedString("\"", /*allow_multiline=*/false));
-      if (content.has_value()) {
-        tokens.push_back(Token(LexicalTokenType::kQuotedString, content.value(),
-                               start_lineno, start_colno));
-        continue;
-      }
-      XLS_ASSIGN_OR_RETURN(content,
-                           MatchQuotedString("`", /*allow_multiline=*/false));
-      if (content.has_value()) {
-        tokens.push_back(Token(LexicalTokenType::kBacktickedString,
-                               content.value(), start_lineno, start_colno));
-        continue;
+      if (current() == '"') {
+        std::optional<std::string_view> content;
+        XLS_ASSIGN_OR_RETURN(
+            content, MatchQuotedString("\"\"\"", /*allow_multiline=*/true));
+        if (content.has_value()) {
+          tokens.emplace_back(LexicalTokenType::kQuotedString, content.value(),
+                              start_lineno, start_colno);
+          continue;
+        }
+        XLS_ASSIGN_OR_RETURN(
+            content, MatchQuotedString("\"", /*allow_multiline=*/false));
+        if (content.has_value()) {
+          tokens.emplace_back(LexicalTokenType::kQuotedString, content.value(),
+                              start_lineno, start_colno);
+          continue;
+        }
+      } else if (current() == '`') {
+        std::optional<std::string_view> content;
+        XLS_ASSIGN_OR_RETURN(content,
+                             MatchQuotedString("`", /*allow_multiline=*/false));
+        if (content.has_value()) {
+          tokens.emplace_back(LexicalTokenType::kBacktickedString,
+                              content.value(), start_lineno, start_colno);
+          continue;
+        }
       }
 
       // Handle single-character tokens.
@@ -375,14 +379,17 @@ class Tokenizer {
               "Invalid character in IR text \"%s\" @ %s", char_str,
               TokenPos{lineno(), colno()}.ToHumanString()));
       }
-      tokens.push_back(Token(token_type, lineno(), colno()));
+      tokens.emplace_back(token_type, lineno(), colno());
       Advance();
     }
     return tokens;
   }
 
   // Returns the character at the current index.
-  char current() const { return str_.at(index_); }
+  char current() const {
+    CHECK_LT(index_, str_.size());
+    return str_[index_];
+  }
 
   // Returns the character at the current index + 1, or nullopt if current index
   // + 1 is beyond the end of the string.
@@ -513,7 +520,7 @@ absl::Status Scanner::DropKeywordOrError(std::string_view keyword) {
         absl::StrFormat("Expected keyword '%s': %s", keyword,
                         popped_status.status().message()));
   }
-  XLS_ASSIGN_OR_RETURN(Token popped, popped_status);
+  XLS_ASSIGN_OR_RETURN(Token popped, std::move(popped_status));
   if (popped.type() == LexicalTokenType::kKeyword &&
       keyword == popped.value()) {
     return absl::OkStatus();
