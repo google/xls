@@ -1328,6 +1328,47 @@ TEST_F(SelectLiftingPassTest,
   EXPECT_THAT(Run(f), absl_testing::IsOkAndHolds(false));
 }
 
+TEST_F(SelectLiftingPassTest, NoLiftSMulWithOneBitOperandAndIdentityCase) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue sel = fb.Param("sel", p->GetBitsType(1));
+  BValue x = fb.Param("x", p->GetBitsType(8));
+  BValue y = fb.Param("y", p->GetBitsType(1));
+  BValue prod = fb.SMul(x, y, /*bit_count=*/8);
+  BValue res = fb.Select(sel, {x, prod});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(res));
+
+  XLS_ASSERT_OK_AND_ASSIGN(DelayEstimator * delay_estimator,
+                           GetDelayEstimator("unit"));
+  OptimizationPassOptions options;
+  options.delay_estimator = delay_estimator;
+
+  solvers::ScopedVerifyEquivalence sve(f);
+  EXPECT_THAT(Run(f, options), absl_testing::IsOkAndHolds(false));
+}
+
+TEST_F(SelectLiftingPassTest, NoLiftMulWithZeroBitOperandAndIdentityCase) {
+  XLS_ASSERT_OK_AND_ASSIGN(DelayEstimator * delay_estimator,
+                           GetDelayEstimator("unit"));
+  OptimizationPassOptions options;
+  options.delay_estimator = delay_estimator;
+
+  for (Op op : {Op::kUMul, Op::kSMul}) {
+    auto p = CreatePackage();
+    FunctionBuilder fb(TestName(), p.get());
+    BValue sel = fb.Param("sel", p->GetBitsType(1));
+    BValue x = fb.Param("x", p->GetBitsType(8));
+    BValue y = fb.Param("y", p->GetBitsType(0));
+    BValue prod = op == Op::kUMul ? fb.UMul(x, y, /*bit_count=*/8)
+                                  : fb.SMul(x, y, /*bit_count=*/8);
+    BValue res = fb.Select(sel, {x, prod});
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(res));
+
+    solvers::ScopedVerifyEquivalence sve(f);
+    EXPECT_THAT(Run(f, options), absl_testing::IsOkAndHolds(false));
+  }
+}
+
 FUZZ_TEST(IrFuzzTest, IrFuzzSelectLifting)
     .WithDomains(IrFuzzDomainWithArgs(/*arg_set_count=*/10));
 
