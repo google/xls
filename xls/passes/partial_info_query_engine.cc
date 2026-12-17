@@ -922,6 +922,26 @@ std::optional<int64_t> PartialInfoQueryEngine::KnownLeadingZeros(
   return info_tree->Get({}).KnownLeadingZeros();
 }
 
+Bits PartialInfoQueryEngine::MaxUnsignedValue(Node* n) const {
+  CHECK(n->GetType()->IsBits()) << n;
+  std::optional<SharedLeafTypeTree<PartialInformation>> info_tree = GetInfo(n);
+  if (!info_tree.has_value() || !info_tree->Get({}).Range().has_value()) {
+    return QueryEngine::MaxUnsignedValue(n);
+  }
+  std::optional<Interval> hull = info_tree->Get({}).Range()->ConvexHull();
+  return hull ? hull->UpperBound() : Bits::AllOnes(n->BitCountOrDie());
+}
+
+Bits PartialInfoQueryEngine::MinUnsignedValue(Node* n) const {
+  CHECK(n->GetType()->IsBits()) << n;
+  std::optional<SharedLeafTypeTree<PartialInformation>> info_tree = GetInfo(n);
+  if (!info_tree.has_value() || !info_tree->Get({}).Range().has_value()) {
+    return QueryEngine::MinUnsignedValue(n);
+  }
+  std::optional<Interval> hull = info_tree->Get({}).Range()->ConvexHull();
+  return hull ? hull->LowerBound() : Bits(n->BitCountOrDie());
+}
+
 std::optional<int64_t> PartialInfoQueryEngine::KnownLeadingSignBits(
     Node* n) const {
   if (!n->GetType()->IsBits() || n->BitCountOrDie() == 0) {

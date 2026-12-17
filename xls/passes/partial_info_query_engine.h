@@ -70,6 +70,8 @@ class PartialInfoQueryEngine : public LazyQueryEngine<PartialInformation> {
   std::optional<int64_t> KnownLeadingOnes(Node* n) const override;
   std::optional<int64_t> KnownLeadingZeros(Node* n) const override;
   std::optional<int64_t> KnownLeadingSignBits(Node* n) const override;
+  Bits MaxUnsignedValue(Node* n) const override;
+  Bits MinUnsignedValue(Node* n) const override;
 
   absl::StatusOr<std::unique_ptr<QueryEngine>> SpecializeOnNodes(
       absl::Span<Node* const> nodes,

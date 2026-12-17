@@ -355,8 +355,13 @@ TEST_P(NarrowingPassTest, ShiftWithKnownOnePrefix) {
           fb.Concat({fb.Literal(UBits(0b111, 3)),
                      fb.Param("amt", p->GetBitsType(2))}));
   XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
-  ASSERT_THAT(Run(p.get()), IsOkAndHolds(false)) << f->DumpIr();
-  EXPECT_THAT(f->return_value(), m::Shll(m::Param("in"), m::Concat()));
+  ScopedVerifyEquivalence stays_equivalent{f};
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true)) << f->DumpIr();
+  EXPECT_THAT(
+      f->return_value(),
+      m::Concat(m::Shll(m::BitSlice(m::Param("in"), /*start=*/0, /*width=*/4),
+                        m::BitSlice(m::Concat(), /*start=*/0, /*width=*/2)),
+                m::Literal(UBits(0, 28))));
 }
 
 TEST_P(NarrowingPassTest, ShiftWithKnownZeroPrefix) {
@@ -388,6 +393,145 @@ TEST_P(NarrowingPassTest, ShiftWithKnownTrailingZerosNarrowed) {
   EXPECT_THAT(f->return_value(),
               m::Concat(m::Shll(m::Type("bits[16]"), m::Param("amt")),
                         m::Literal(UBits(0, 8))));
+}
+
+TEST_P(NarrowingPassTest, ShiftByConstantOffsetShll) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue in = fb.Param("in", p->GetBitsType(12));
+  BValue v = fb.ZeroExtend(fb.Param("v", p->GetBitsType(3)), 4);
+  fb.Shll(in, fb.Add(fb.Literal(UBits(3, 4)), v));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  ScopedVerifyEquivalence stays_equivalent{f};
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(),
+              m::Concat(m::Shll(m::BitSlice(m::Param("in"), /*start=*/0,
+                                            /*width=*/9),
+                                m::Type("bits[3]")),
+                        m::Literal(UBits(0, 3))));
+}
+
+TEST_P(NarrowingPassTest, ShiftByConstantOffsetShrlCommuted) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue in = fb.Param("in", p->GetBitsType(12));
+  BValue v = fb.ZeroExtend(fb.Param("v", p->GetBitsType(3)), 4);
+  fb.Shrl(in, fb.Add(v, fb.Literal(UBits(3, 4))));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  ScopedVerifyEquivalence stays_equivalent{f};
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(),
+              m::ZeroExt(m::Shrl(m::BitSlice(m::Param("in"), /*start=*/3,
+                                             /*width=*/9),
+                                 m::Type("bits[3]"))));
+}
+
+TEST_P(NarrowingPassTest, ShiftByConstantOffsetShra) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue in = fb.Param("in", p->GetBitsType(12));
+  BValue v = fb.ZeroExtend(fb.Param("v", p->GetBitsType(3)), 4);
+  fb.Shra(in, fb.Add(fb.Literal(UBits(3, 4)), v));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  ScopedVerifyEquivalence stays_equivalent{f};
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(),
+              m::SignExt(m::Shra(m::BitSlice(m::Param("in"), /*start=*/3,
+                                             /*width=*/9),
+                                 m::Type("bits[3]"))));
+}
+
+TEST_P(NarrowingPassTest, ShiftByConstantOffsetWrappingNotNarrowed) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue in = fb.Param("in", p->GetBitsType(12));
+  // 3 + 15 wraps modulo 16 to 2, so the offset cannot be extracted.
+  BValue v = fb.Param("v", p->GetBitsType(4));
+  fb.Shll(in, fb.Add(fb.Literal(UBits(3, 4)), v));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  ScopedVerifyEquivalence stays_equivalent{f};
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(false));
+  EXPECT_THAT(f->return_value(), m::Shll(m::Param("in"), m::Add()));
+}
+
+TEST_P(NarrowingPassTest, ShiftByConstantOffsetRangeOnlyNoWrap) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue in = fb.Param("in", p->GetBitsType(12));
+  // v has range [0, 10] in u4 (ternary 0bXXXX allows up to 15).
+  // 3 + 10 = 13 < 16 (no wrap under range analysis), while 3 + 15 wraps.
+  BValue cond = fb.Param("cond", p->GetBitsType(1));
+  BValue v =
+      fb.Select(cond, {fb.ZeroExtend(fb.Param("lo", p->GetBitsType(3)), 4),
+                       fb.Literal(UBits(10, 4))});
+  fb.Shll(in, fb.Add(fb.Literal(UBits(3, 4)), v));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  ScopedVerifyEquivalence stays_equivalent{f};
+  if (GetParam() == NarrowingPass::AnalysisType::kTernary) {
+    EXPECT_THAT(Run(p.get()), IsOkAndHolds(false));
+  } else {
+    ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+    EXPECT_THAT(f->return_value(),
+                m::Concat(m::Shll(m::BitSlice(m::Param("in"), /*start=*/0,
+                                              /*width=*/9),
+                                  m::Type("bits[4]")),
+                          m::Literal(UBits(0, 3))));
+  }
+}
+
+TEST_P(NarrowingPassTest, ShiftByConstantOffsetSaturatesShllAndShra) {
+  {
+    auto p = CreatePackage();
+    FunctionBuilder fb(TestName(), p.get());
+    BValue in = fb.Param("in", p->GetBitsType(8));
+    BValue v = fb.ZeroExtend(fb.Param("v", p->GetBitsType(3)), 5);
+    fb.Shll(in, fb.Add(fb.Literal(UBits(8, 5)), v));
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+    ScopedVerifyEquivalence stays_equivalent{f};
+    ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+    EXPECT_THAT(f->return_value(), m::Literal(UBits(0, 8)));
+  }
+  {
+    auto p = CreatePackage();
+    FunctionBuilder fb(TestName(), p.get());
+    BValue in = fb.Param("in", p->GetBitsType(8));
+    BValue v = fb.ZeroExtend(fb.Param("v", p->GetBitsType(3)), 5);
+    fb.Shra(in, fb.Add(fb.Literal(UBits(8, 5)), v));
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+    ScopedVerifyEquivalence stays_equivalent{f};
+    ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+    EXPECT_THAT(
+        f->return_value(),
+        m::SignExt(m::BitSlice(m::Param("in"), /*start=*/7, /*width=*/1)));
+  }
+}
+
+TEST_P(NarrowingPassTest, ShiftWithKnownOneBitsMasked) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue in = fb.Param("in", p->GetBitsType(16));
+  BValue amt =
+      fb.Concat({fb.Literal(UBits(1, 1)), fb.Param("v", p->GetBitsType(2)),
+                 fb.Literal(UBits(1, 1))});
+  fb.Shll(in, amt);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  ScopedVerifyEquivalence stays_equivalent{f};
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true)) << f->DumpIr();
+  EXPECT_THAT(
+      f->return_value(),
+      m::Concat(m::Shll(m::BitSlice(m::Param("in"), /*start=*/0, /*width=*/7),
+                        m::And(m::BitSlice(m::Concat(), /*start=*/0,
+                                           /*width=*/3),
+                               m::Literal(UBits(0b110, 3)))),
+                m::Literal(UBits(0, 9))));
 }
 
 TEST_P(NarrowingPassTest, ShraNarrowValueAndAmount) {

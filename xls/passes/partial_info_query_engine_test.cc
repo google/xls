@@ -995,6 +995,24 @@ TEST_F(PartialInfoQueryEngineTest, Gate) {
             CreateIntervalSet(20, {{0, 0}, {600, 700}}));
 }
 
+TEST_F(PartialInfoQueryEngineTest, MaxAndMinUnsignedValue) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(8));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  PartialInfoQueryEngine engine;
+  XLS_ASSERT_OK(engine.Populate(f));
+  EXPECT_EQ(engine.MinUnsignedValue(x.node()), UBits(0, 8));
+  EXPECT_EQ(engine.MaxUnsignedValue(x.node()), UBits(255, 8));
+
+  XLS_ASSERT_OK(engine.ReplaceGiven(
+      x.node(), BitsLTT(x.node(), {Interval(UBits(10, 8), UBits(20, 8)),
+                                   Interval(UBits(30, 8), UBits(40, 8))})));
+  EXPECT_EQ(engine.MinUnsignedValue(x.node()), UBits(10, 8));
+  EXPECT_EQ(engine.MaxUnsignedValue(x.node()), UBits(40, 8));
+}
+
 TEST_F(PartialInfoQueryEngineTest, GateWithConditionTrue) {
   auto p = CreatePackage();
   FunctionBuilder fb(TestName(), p.get());
