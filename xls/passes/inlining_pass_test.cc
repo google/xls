@@ -15,6 +15,7 @@
 #include "xls/passes/inlining_pass.h"
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -362,6 +363,34 @@ fn caller(the_token: token, x: bits[32]) -> (token, bits[32]) {
                                        Eq("caller_1_callee_assert_label")));
     }
   }
+}
+
+TEST_F(InliningPassTest, UnlabeledCoversStayUnlabeled) {
+  auto p = CreatePackage();
+  FunctionBuilder callee_fb("callee", p.get());
+  BValue cond = callee_fb.Param("cond", p->GetBitsType(1));
+  callee_fb.Cover(cond);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * callee,
+                           callee_fb.BuildWithReturnValue(cond));
+
+  FunctionBuilder caller_fb("caller", p.get());
+  BValue x = caller_fb.Param("x", p->GetBitsType(1));
+  BValue first = caller_fb.Invoke({x}, callee);
+  caller_fb.Invoke({first}, callee);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * caller, caller_fb.Build());
+
+  ASSERT_THAT(Inline(p.get()), IsOkAndHolds(true));
+  int cover_count = 0;
+  for (const Node* node : caller->nodes()) {
+    if (!node->Is<Cover>()) {
+      continue;
+    }
+    ++cover_count;
+    const Cover* cover = node->As<Cover>();
+    EXPECT_EQ(cover->label(), std::nullopt);
+    EXPECT_EQ(cover->original_label(), std::nullopt);
+  }
+  EXPECT_EQ(cover_count, 2);
 }
 
 void IrFuzzInlining(FuzzPackageWithArgs fuzz_package_with_args) {

@@ -55,7 +55,9 @@ absl::Status AttributeVisitor::HandleCountedFor(CountedFor* counted_for) {
 }
 
 absl::Status AttributeVisitor::HandleCover(Cover* cover) {
-  attributes_.set_label(cover->label());
+  if (cover->label().has_value()) {
+    attributes_.set_label(*cover->label());
+  }
   return absl::OkStatus();
 }
 

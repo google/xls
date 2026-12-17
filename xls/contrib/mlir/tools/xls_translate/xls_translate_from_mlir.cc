@@ -529,7 +529,11 @@ BValue convertOp(AssertOp op, const TranslationState& state, BuilderBase& fb) {
 }
 
 BValue convertOp(CoverOp op, const TranslationState& state, BuilderBase& fb) {
-  return fb.Cover(state.getXlsValue(op.getCondition()), op.getLabel(),
+  std::optional<std::string> label;
+  if (op.getLabel()) {
+    label = op.getLabel()->str();
+  }
+  return fb.Cover(state.getXlsValue(op.getCondition()), std::move(label),
                   state.getLoc(op));
 }
 

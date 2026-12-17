@@ -180,18 +180,20 @@ absl::Status InlineInvoke(Invoke* invoke, OptimizationContext& context,
 
     if (node->Is<Cover>()) {
       Cover* c = node->As<Cover>();
-      std::string original_label = c->original_label().value_or(c->label());
-      std::string new_label =
-          GetPrefixedLabel(invoke, node->As<Cover>()->label(), inline_count);
-      Cover* cover = invoked_node_to_replacement.at(node)->As<Cover>();
-      Node* condition = cover->condition();
-      XLS_ASSIGN_OR_RETURN(auto new_cover,
-                           cover->function_base()->MakeNodeWithName<Cover>(
-                               cover->loc(), condition, new_label,
-                               std::move(original_label), cover->GetName()));
-      XLS_RETURN_IF_ERROR(cover->ReplaceUsesWith(new_cover));
-      XLS_RETURN_IF_ERROR(cover->function_base()->RemoveNode(cover));
-      invoked_node_to_replacement.at(node) = new_cover;
+      if (std::optional<std::string> label = c->label(); label.has_value()) {
+        std::string new_label = GetPrefixedLabel(invoke, *label, inline_count);
+        std::string original_label =
+            c->original_label().value_or(std::move(*label));
+        Cover* cover = invoked_node_to_replacement.at(node)->As<Cover>();
+        Node* condition = cover->condition();
+        XLS_ASSIGN_OR_RETURN(auto new_cover,
+                             cover->function_base()->MakeNodeWithName<Cover>(
+                                 cover->loc(), condition, std::move(new_label),
+                                 std::move(original_label), cover->GetName()));
+        XLS_RETURN_IF_ERROR(cover->ReplaceUsesWith(new_cover));
+        XLS_RETURN_IF_ERROR(cover->function_base()->RemoveNode(cover));
+        invoked_node_to_replacement.at(node) = new_cover;
+      }
     } else if (node->Is<Assert>() && node->As<Assert>()->label().has_value()) {
       Assert* a = node->As<Assert>();
       std::optional<std::string> original_label =

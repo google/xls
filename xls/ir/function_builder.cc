@@ -1931,6 +1931,9 @@ BValue BuilderBase::Assert(BValue token, BValue condition,
                         condition.GetType()->ToString()),
         loc);
   }
+  if (label.has_value() && label->empty()) {
+    return SetError("The label of an assert node cannot be empty.", loc);
+  }
   return AddNode<xls::Assert>(loc, token.node(), condition.node(), message,
                               label, /*original_label=*/std::nullopt, name);
 }
@@ -1996,7 +1999,7 @@ BValue BuilderBase::Trace(BValue token, BValue condition,
                name);
 }
 
-BValue BuilderBase::Cover(BValue condition, std::string_view label,
+BValue BuilderBase::Cover(BValue condition, std::optional<std::string> label,
                           const SourceInfo& loc, std::string_view name) {
   if (ErrorPending()) {
     return BValue();
@@ -2009,10 +2012,10 @@ BValue BuilderBase::Cover(BValue condition, std::string_view label,
                         condition.GetType()->ToString()),
         loc);
   }
-  if (label.empty()) {
+  if (label.has_value() && label->empty()) {
     return SetError("The label of a cover node cannot be empty.", loc);
   }
-  return AddNode<xls::Cover>(loc, condition.node(), label,
+  return AddNode<xls::Cover>(loc, condition.node(), std::move(label),
                              /*original_label=*/std::nullopt, name);
 }
 

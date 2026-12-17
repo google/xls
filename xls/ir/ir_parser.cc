@@ -1314,9 +1314,14 @@ absl::StatusOr<BValue> Parser::ParseNode(
       break;
     }
     case Op::kCover: {
-      QuotedString* label = arg_parser.AddKeywordArg<QuotedString>("label");
+      std::optional<QuotedString>* label =
+          arg_parser.AddOptionalKeywordArg<QuotedString>("label");
       XLS_ASSIGN_OR_RETURN(operands, arg_parser.Run(/*arity=*/1));
-      bvalue = fb->Cover(operands[0], label->value, *loc, node_name);
+      std::optional<std::string> label_string;
+      if (label->has_value()) {
+        label_string = label->value().value;
+      }
+      bvalue = fb->Cover(operands[0], std::move(label_string), *loc, node_name);
       break;
     }
     case Op::kBitSliceUpdate: {

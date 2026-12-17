@@ -594,6 +594,25 @@ cc_library(
     ],
 )
 
+cc_test(
+    name = "xls_translate_to_mlir_test",
+    srcs = ["tools/xls_translate/xls_translate_to_mlir_test.cc"],
+    deps = [
+        ":mlir_xls",
+        ":xls_translate_lib",
+        "//xls/common:xls_gunit_main",
+        "//xls/common/status:matchers",
+        "//xls/ir",
+        "//xls/ir:function_builder",
+        "//xls/ir:source_location",
+        "@googletest//:gtest",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//mlir:FuncDialect",
+        "@llvm-project//mlir:IR",
+        "@llvm-project//mlir:Support",
+    ],
+)
+
 cc_binary(
     name = "xls_translate",
     srcs = ["tools/xls_translate/xls_translate_main.cc"],

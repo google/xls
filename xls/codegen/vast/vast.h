@@ -2017,26 +2017,29 @@ class DeferredImmediateAssertion final : public Statement {
   std::string error_message_;
 };
 
-// Represents a SystemVerilog cover properly statement, such as
+// Represents a SystemVerilog cover property statement, such as
 //
 // ```
-//   cover property <name> (clk, <condition>)
+//   [LABEL:] cover property (@(posedge clk) <condition>);
 // ```
 //
 // Such a statement will cause the simulator to count the number of times that
-// the given condition is true, and associate that value with <name>.
+// the given condition is true, and optionally associate that value with LABEL.
 class Cover final : public Statement {
  public:
-  Cover(LogicRef* clk, Expression* condition, std::string_view label,
+  Cover(LogicRef* clk, Expression* condition, std::optional<std::string> label,
         VerilogFile* file, const SourceInfo& loc)
-      : Statement(file, loc), clk_(clk), condition_(condition), label_(label) {}
+      : Statement(file, loc),
+        clk_(clk),
+        condition_(condition),
+        label_(std::move(label)) {}
 
   std::string Emit(LineInfo* line_info) const final;
 
  private:
   LogicRef* clk_;
   Expression* condition_;
-  std::string label_;
+  std::optional<std::string> label_;
 };
 
 // Places a comment in statement position (we can think of comments as
@@ -2981,8 +2984,9 @@ class VerilogFile {
                                                 bool is_signed = false);
 
   verilog::Cover* Cover(LogicRef* clk, Expression* condition,
-                        std::string_view label, const SourceInfo& loc) {
-    return Make<verilog::Cover>(loc, clk, condition, label);
+                        std::optional<std::string> label,
+                        const SourceInfo& loc) {
+    return Make<verilog::Cover>(loc, clk, condition, std::move(label));
   }
 
   // Returns whether this is a SystemVerilog or Verilog file.

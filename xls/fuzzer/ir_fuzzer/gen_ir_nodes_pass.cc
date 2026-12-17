@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "absl/container/flat_hash_set.h"
@@ -747,11 +748,11 @@ void GenIrNodesPass::HandleCover(const FuzzCoverProto& cover) {
   BValue condition = GetBitsFittedOperand(cover.condition_idx(),
                                           cover.condition_coercion_method(),
                                           /*bit_width=*/1);
-  std::string label = cover.label();
-  if (label.empty()) {
-    label = absl::StrCat("cover_label_", state().context_list().GetListSize());
+  std::optional<std::string> label;
+  if (!cover.label().empty()) {
+    label = cover.label();
   }
-  BValue cover_node = state().fb()->Cover(condition, label);
+  BValue cover_node = state().fb()->Cover(condition, std::move(label));
   state().context_list().AppendElement(cover_node);
 }
 

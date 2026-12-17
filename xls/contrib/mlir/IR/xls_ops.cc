@@ -1660,6 +1660,23 @@ LogicalResult NextValueOp::verify() {
   return success();
 }
 
+// Empty labels are rejected because they cannot be emitted as SystemVerilog
+// assertion/cover labels; unlabeled asserts and covers must omit the label
+// instead.
+LogicalResult AssertOp::verify() {
+  if (getLabel() && getLabel()->empty()) {
+    return emitOpError() << "label must not be empty; omit it instead";
+  }
+  return success();
+}
+
+LogicalResult CoverOp::verify() {
+  if (getLabel() && getLabel()->empty()) {
+    return emitOpError() << "label must not be empty; omit it instead";
+  }
+  return success();
+}
+
 Region& EprocOp::getBodyRegion() { return getBody(); }
 ::llvm::StringRef EprocOp::getName() { return getSymName(); }
 Operation* EprocOp::buildTerminator(Location loc, OpBuilder& builder,

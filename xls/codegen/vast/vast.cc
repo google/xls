@@ -1534,14 +1534,17 @@ std::string DeferredImmediateAssertion::Emit(LineInfo* line_info) const {
 
 std::string Cover::Emit(LineInfo* line_info) const {
   LineInfoStart(line_info, this);
-  // Coverpoints don't work without clock sources. Don't emit them in that
-  // case.
-  LineInfoIncrease(line_info, NumberOfNewlines(label_));
+  std::string result;
+  if (label_.has_value() && !label_->empty()) {
+    LineInfoIncrease(line_info, NumberOfNewlines(*label_));
+    absl::StrAppendFormat(&result, "%s: ", *label_);
+  }
   std::string clock = clk_->Emit(line_info);
   std::string condition = condition_->Emit(line_info);
   LineInfoEnd(line_info, this);
-  return absl::StrFormat("%s: cover property (@(posedge %s) %s);", label_,
-                         clock, condition);
+  absl::StrAppendFormat(&result, "cover property (@(posedge %s) %s);", clock,
+                        condition);
+  return result;
 }
 
 std::string SystemTaskCall::Emit(LineInfo* line_info) const {

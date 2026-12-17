@@ -853,7 +853,8 @@ class BuilderBase {
 
   // Adds a coverpoint to the function that records every time the associated
   // condition evaluates to true.
-  BValue Cover(BValue condition, std::string_view label,
+  BValue Cover(BValue condition,
+               std::optional<std::string> label = std::nullopt,
                const SourceInfo& loc = SourceInfo(),
                std::string_view name = "");
 

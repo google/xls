@@ -3956,6 +3956,20 @@ TEST_P(IrEvaluatorTestBase, GateCompoundTypeTest) {
               ZeroOfType(data.node()->GetType()));
 }
 
+// Covers (labeled or unlabeled) are currently no-ops in the evaluators and
+// record no events (google/xls#499).
+TEST_P(IrEvaluatorTestBase, UnlabeledCover) {
+  Package p("cover_test");
+  FunctionBuilder b("fun", &p);
+  b.Cover(b.Param("cond", p.GetBitsType(1)));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, b.Build());
+
+  for (bool cond : {false, true}) {
+    EXPECT_THAT(RunWithNoEvents(f, {Value(UBits(cond, 1))}),
+                IsOkAndHolds(Value::Tuple({})));
+  }
+}
+
 TEST_P(IrEvaluatorTestBase, Assert) {
   Package p("assert_test");
   FunctionBuilder b("fun", &p);
