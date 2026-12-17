@@ -1537,4 +1537,1837 @@ fn f(s0: bits[0]) -> bits[8] {
               StatusIs(absl::StatusCode::kInvalidArgument));
 }
 
+TEST(IrParserTest, ProcNextValuesAreSortedByParsedId) {
+  // The parser adds each node before setting its id to the one in the text, so
+  // next_value.20 is added before next_value.10 but must sort after it.
+  std::string program = R"(
+package test
+
+proc foo(st: bits[32], init={0}) {
+  st_read: bits[32] = state_read(state_element=st, id=1)
+  lit: bits[1] = literal(value=1, id=2)
+  not_lit: bits[1] = not(lit, id=3)
+  next_value.20: () = next_value(state_element=st, value=st_read, predicate=lit, id=20)
+  next_value.10: () = next_value(state_element=st, value=st_read, predicate=not_lit, id=10)
+}
+)";
+  XLS_ASSERT_OK_AND_ASSIGN(auto package, Parser::ParsePackage(program));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, package->GetProc("foo"));
+  XLS_ASSERT_OK_AND_ASSIGN(StateElement * st,
+                           proc->GetStateElementByName("st"));
+  XLS_ASSERT_OK_AND_ASSIGN(Node * next_10, proc->GetNode("next_value.10"));
+  XLS_ASSERT_OK_AND_ASSIGN(Node * next_20, proc->GetNode("next_value.20"));
+  ASSERT_THAT(proc->next_values(st), ElementsAre(next_10, next_20));
+
+  // RemoveNode finds the node in the set by its id.
+  XLS_ASSERT_OK(proc->RemoveNode(next_10));
+  EXPECT_THAT(proc->next_values(st), ElementsAre(next_20));
+}
+
+TEST(IrParserTest, StagesAreSortedByAssignedId) {
+  // `unused` has no id in the text, so the parser assigns it one after adding
+  // it to its stage.
+  std::string program = R"(
+package test
+
+scheduled_fn f(x: bits[32] id=1) -> bits[32] {
+  stage {
+    unused: bits[32] = not(x)
+    ret neg.2: bits[32] = neg(x, id=2)
+  }
+}
+)";
+  XLS_ASSERT_OK_AND_ASSIGN(auto package, Parser::ParsePackage(program));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, package->GetFunction("f"));
+  XLS_ASSERT_OK_AND_ASSIGN(Node * unused, f->GetNode("unused"));
+  Node* neg = f->return_value();
+  ASSERT_GT(unused->id(), neg->id());
+  ASSERT_THAT(f->stages()[0].logic(), ElementsAre(neg, unused));
+
+  // RemoveNode finds the node in its stage by its id.
+  XLS_ASSERT_OK(f->RemoveNode(unused));
+  EXPECT_THAT(f->stages()[0].logic(), ElementsAre(neg));
+}
+
+namespace {
+
+struct MalformedCase {
+  std::string_view name;
+  std::string_view ir;
+  std::string_view expected_error;
+};
+
+class MalformedIrParserTest : public ::testing::TestWithParam<MalformedCase> {};
+
+TEST_P(MalformedIrParserTest, RejectsMalformedInput) {
+  const MalformedCase& test_case = GetParam();
+  EXPECT_THAT(Parser::ParsePackageNoVerify(test_case.ir),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr(test_case.expected_error)))
+      << test_case.ir;
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    MalformedInputs, MalformedIrParserTest,
+    ::testing::Values(
+        // Truncated inputs at EOF.
+        MalformedCase{"TruncatedChannelAtEof", "package test\nchan c(bits[8],",
+                      ""},
+        MalformedCase{"TruncatedTupleParamAtEof",
+                      "package test\nfn f(x: (bits[8]", "Expected ')'"},
+        MalformedCase{"UnexpectedCloseParenInFunctionBody",
+                      "package test\nfn f(x: bits[8]) -> bits[8] { ) }", ""},
+        // Negative array size.
+        MalformedCase{"NegativeArraySize",
+                      R"(package test
+fn f(x: bits[1][-1]) -> bits[1] {
+  ret literal.1: bits[1] = literal(value=0, id=1)
+}
+)",
+                      "Array size must be non-negative"},
+        // Tuple literal with more elements than its declared tuple type.
+        MalformedCase{"TupleLiteralTooManyElements",
+                      R"(package test
+fn f() -> (bits[8], bits[8]) {
+  ret literal.1: (bits[8], bits[8]) = literal(value=(0, 1, 2), id=1)
+}
+)",
+                      "Too many elements in tuple literal"},
+        // Array literal with more elements than its declared array type.
+        MalformedCase{"ArrayLiteralTooManyElements",
+                      R"(package test
+fn f() -> bits[8][2] {
+  ret literal.1: bits[8][2] = literal(value=[0, 1, 2], id=1)
+}
+)",
+                      "Too many elements in array literal"},
+        // Non-bits return type on umul / smul.
+        MalformedCase{"UMulNonBitsReturnType",
+                      R"(package test
+fn f(x: bits[8] id=1) -> () {
+  ret umul.2: () = umul(x, x, id=2)
+}
+)",
+                      "should be a bits type"},
+        MalformedCase{"SMulNonBitsReturnType",
+                      R"(package test
+fn f(x: bits[8] id=1) -> () {
+  ret smul.2: () = smul(x, x, id=2)
+}
+)",
+                      "should be a bits type"},
+        // Negative tuple_index and negative array_slice width.
+        MalformedCase{"TupleIndexNegativeIndex",
+                      R"(package test
+fn f(x: (bits[8], bits[8]) id=1) -> bits[8] {
+  ret tuple_index.2: bits[8] = tuple_index(x, index=-1, id=2)
+}
+)",
+                      "out of range"},
+        MalformedCase{"ArraySliceNegativeWidth",
+                      R"(package test
+fn f(x: bits[8][2] id=1, s: bits[1] id=2) -> bits[8][1] {
+  ret array_slice.3: bits[8][1] = array_slice(x, s, width=-1, id=3)
+}
+)",
+                      "must have width > 0"},
+        // Negative widths on bit ops (using non-bits declared type for
+        // extend/decode so parsing reaches the builder width checks).
+        MalformedCase{"BitSliceNegativeWidth",
+                      R"(package test
+fn f(x: bits[8] id=1) -> bits[1] {
+  ret bit_slice.2: bits[1] = bit_slice(x, start=0, width=-1, id=2)
+}
+)",
+                      "BitSlice width must be non-negative"},
+        MalformedCase{"DynamicBitSliceNegativeWidth",
+                      R"(package test
+fn f(x: bits[8] id=1, s: bits[2] id=2) -> bits[1] {
+  ret dynamic_bit_slice.3: bits[1] = dynamic_bit_slice(x, s, width=-1, id=3)
+}
+)",
+                      "DynamicBitSlice width must be non-negative"},
+        MalformedCase{"ZeroExtendNegativeBitCount",
+                      R"(package test
+fn f(x: bits[8] id=1) -> () {
+  ret zero_ext.2: () = zero_ext(x, new_bit_count=-1, id=2)
+}
+)",
+                      "ZeroExtend new_bit_count must be non-negative"},
+        MalformedCase{"SignExtendNegativeBitCount",
+                      R"(package test
+fn f(x: bits[8] id=1) -> () {
+  ret sign_ext.2: () = sign_ext(x, new_bit_count=-1, id=2)
+}
+)",
+                      "SignExtend new_bit_count must be non-negative"},
+        MalformedCase{"DecodeNegativeWidth",
+                      R"(package test
+fn f(x: bits[8] id=1) -> () {
+  ret decode.2: () = decode(x, width=-1, id=2)
+}
+)",
+                      "Decode width must be non-negative"},
+        // Overflowing concat and one_hot output bit widths.
+        MalformedCase{"ConcatBitWidthOverflow",
+                      R"(package test
+fn f(a: bits[9223372036854775805] id=1, b: bits[8] id=2) -> bits[1] {
+  ret concat.3: bits[1] = concat(a, b, id=3)
+}
+)",
+                      "overflows int64_t"},
+        MalformedCase{"OneHotBitWidthOverflow",
+                      R"(package test
+fn f(x: bits[9223372036854775807] id=1) -> bits[1] {
+  ret oh.2: bits[1] = one_hot(x, lsb_prio=true, id=2)
+}
+)",
+                      "One-hot output bit width overflows int64_t"},
+        // Zero-operand array_concat and non-array map operand.
+        MalformedCase{"ArrayConcatZeroOperands",
+                      R"(package test
+fn f() -> bits[1][1] {
+  ret a: bits[1][1] = array_concat(id=1)
+}
+)",
+                      "ArrayConcat requires at least one operand"},
+        MalformedCase{"MapNonArrayOperand",
+                      R"(package test
+fn id(a: bits[1] id=1) -> bits[1] {
+  ret identity.2: bits[1] = identity(a, id=2)
+}
+fn f(x: bits[1] id=3) -> bits[1] {
+  ret m: bits[1] = map(x, to_apply=id, id=4)
+}
+)",
+                      "Operand of map must be array-typed"},
+        // INT64_MAX node IDs (param, id attribute, generated name,
+        // ParseNode overflow, SetUnassignedNodeIds overflow, and legacy proc
+        // next-state overflow).
+        MalformedCase{"ParamInt64MaxNodeId",
+                      R"(package test
+fn f(x: bits[8] id=9223372036854775807) -> bits[8] {
+  ret not.1: bits[8] = not(x, id=1)
+}
+)",
+                      "must be less than INT64_MAX"},
+        MalformedCase{"NodeAttrInt64MaxNodeId",
+                      R"(package test
+fn f(x: bits[8] id=1) -> bits[8] {
+  ret not.9223372036854775807: bits[8] = not(x, id=9223372036854775807)
+}
+)",
+                      "must be less than INT64_MAX"},
+        MalformedCase{"GeneratedNameInt64MaxNodeId",
+                      R"(package test
+fn f(x: bits[8] id=1) -> bits[8] {
+  ret not.9223372036854775807: bits[8] = not(x)
+}
+)",
+                      "must be less than INT64_MAX"},
+        MalformedCase{"ParseNodeNextIdOverflow",
+                      R"(package test
+fn f(x: bits[8] id=9223372036854775806) -> bits[8] {
+  ret y: bits[8] = not(x)
+}
+)",
+                      "Package next_node_id overflowed INT64_MAX @"},
+        MalformedCase{"SetUnassignedNodeIdsOverflow",
+                      R"(package test
+fn f(x: bits[8]) -> bits[8] {
+  ret not.9223372036854775806: bits[8] = not(x, id=9223372036854775806)
+}
+)",
+                      "while assigning unassigned node IDs"},
+        MalformedCase{"LegacyProcNextStateNodeIdOverflow",
+                      R"(package test
+proc p(s: bits[8] id=9223372036854775806, init={0}) {
+  next (s)
+}
+)",
+                      "while building proc next-state nodes"},
+        // Oversized int64_t/bool metadata literals are rejected without BigInt
+        // conversion.
+        MalformedCase{"OversizedBitsWidthMetadataLiteral",
+                      R"(package test
+fn f(x: bits[10000000000000000000]) -> bits[1] {
+  ret literal.1: bits[1] = literal(value=0, id=1)
+}
+)",
+                      "Value is not representable as an int64_t"},
+        MalformedCase{"OversizedBoolMetadataLiteral",
+                      R"(package test
+fn f(x: bits[1] id=1) -> bits[2] {
+  ret oh: bits[2] = one_hot(x, lsb_prio=10000000000000000000, id=2)
+}
+)",
+                      "Value is not representable as a bool"},
+        // Composite type flat bit count and leaf count limits in types and
+        // ops.
+        MalformedCase{"ArrayTypeFlatBitCountOverflow",
+                      R"(package test
+fn f(x: bits[9223372036854775807][2] id=1) -> bits[1] {
+  ret literal.2: bits[1] = literal(value=0, id=2)
+}
+)",
+                      "Array type flat bit count overflows int64_t"},
+        MalformedCase{"ArrayTypeLeafCountOverflow",
+                      R"(package test
+fn f(x: bits[0][9223372036854775807] id=1) -> bits[1] {
+  ret literal.2: bits[1] = literal(value=0, id=2)
+}
+)",
+                      "Array type leaf count exceeds maximum"},
+        MalformedCase{"TupleTypeFlatBitCountOverflow",
+                      R"(package test
+fn f(x: (bits[9223372036854775807], bits[9223372036854775807]) id=1) -> bits[1] {
+  ret literal.2: bits[1] = literal(value=0, id=2)
+}
+)",
+                      "Tuple type flat bit count overflows int64_t"},
+        MalformedCase{"TupleOpFlatBitCountOverflow",
+                      R"(package test
+fn f(x: bits[9223372036854775807] id=1) -> bits[1] {
+  ret t: bits[1] = tuple(x, x, id=2)
+}
+)",
+                      "Tuple type flat bit count overflows int64_t"},
+        MalformedCase{"ArrayConcatOpFlatBitCountOverflow",
+                      R"(package test
+fn f(a: bits[9223372036854775807][1] id=1) -> bits[1][1] {
+  ret c: bits[1][1] = array_concat(a, a, id=2)
+}
+)",
+                      "Array type flat bit count overflows int64_t"},
+        // Malformed ops inside scheduled_fn, scheduled_proc,
+        // scheduled_block, and block return errors immediately rather than
+        // propagating a null BValue.
+        MalformedCase{"ScheduledFnMalformedBitSlice",
+                      R"(package test
+scheduled_fn f(x: bits[8] id=1) -> bits[1] {
+  stage {
+    ret bit_slice.2: bits[1] = bit_slice(x, start=0, width=-1, id=2)
+  }
+}
+)",
+                      "BitSlice width must be non-negative"},
+        MalformedCase{"ScheduledProcMalformedBitSlice",
+                      R"(package test
+scheduled_proc p(s: bits[8] id=1, init={0}) {
+  stage {
+    bad: bits[1] = bit_slice(s, start=0, width=-1, id=2)
+  }
+  next (s)
+}
+)",
+                      "BitSlice width must be non-negative"},
+        MalformedCase{"ScheduledBlockMalformedBitSlice",
+                      R"(package test
+scheduled_block b(in: bits[8], out: bits[1]) {
+  in: bits[8] = input_port(name=in, id=1)
+  iv: bits[1] = literal(value=1, id=2)
+  or0: bits[1] = literal(value=1, id=3)
+  controlled_stage(iv, or0) {
+    active_inputs_valid aiv: bits[1] = literal(value=1, id=4)
+    active_outputs_ready aor: bits[1] = literal(value=1, id=5)
+    bad: bits[1] = bit_slice(in, start=0, width=-1, id=6)
+    ret ov: bits[1] = identity(aiv, id=7)
+  }
+  out: () = output_port(iv, name=out, id=8)
+}
+)",
+                      "BitSlice width must be non-negative"},
+        MalformedCase{"BlockMalformedBitSlice",
+                      R"(package test
+block b(in: bits[8], out: bits[1]) {
+  in: bits[8] = input_port(name=in, id=1)
+  bad: bits[1] = bit_slice(in, start=0, width=-1, id=2)
+  out: () = output_port(bad, name=out, id=3)
+}
+)",
+                      "BitSlice width must be non-negative"},
+        // Non-blocking receive on INT64_MAX-width channel with mismatched
+        // declared type does not construct an overflowing tuple type.
+        MalformedCase{"NonBlockingReceiveOverflowingChannelTypeMismatch",
+                      R"(package test
+chan ch(bits[9223372036854775807], id=0, kind=streaming, ops=receive_only, flow_control=none)
+proc p(tkn: token, init={token}) {
+  rcv: bits[1] = receive(tkn, channel=ch, blocking=false, id=1)
+  next (tkn)
+}
+)",
+                      "Receive op type is type:"},
+        // Duplicate input_port / output_port names return builder errors
+        // instead of dereferencing a null BValue before
+        // set_system_verilog_type.
+        MalformedCase{"DuplicateInputPortWithSvType",
+                      R"(package test
+block b(in: bits[8], out: bits[8]) {
+  in: bits[8] = input_port(name=in, id=1)
+  in2: bits[8] = input_port(name=in, sv_type="logic", id=2)
+  out: () = output_port(in, name=out, id=3)
+}
+)",
+                      "Unable to add port to block"},
+        MalformedCase{"DuplicateOutputPortWithSvType",
+                      R"(package test
+block b(in: bits[8], out: bits[8]) {
+  in: bits[8] = input_port(name=in, id=1)
+  out: () = output_port(in, name=out, id=2)
+  out2: () = output_port(in, name=out, sv_type="logic", id=3)
+}
+)",
+                      "Unable to add port to block"}),
+    [](const ::testing::TestParamInfo<MalformedCase>& info) {
+      return std::string(info.param.name);
+    });
+
+}  // namespace
+
+// Zero-leaf array with INT64_MAX elements parses in O(1) without hanging.
+TEST(IrParserTest, ParsesZeroLeafInt64MaxArrayInConstantTime) {
+  XLS_EXPECT_OK(Parser::ParsePackage(R"(package test
+fn f(x: ()[9223372036854775807] id=1) -> bits[1] {
+  ret literal.2: bits[1] = literal(value=0, id=2)
+}
+)"));
+}
+
+// Returning a parameter whose ID is INT64_MAX - 1 does not allocate a new
+// node ID and should parse cleanly.
+TEST(IrParserTest, ParsesFunctionReturningParamWithInt64MaxMinusOneId) {
+  XLS_EXPECT_OK(Parser::ParsePackage(R"(package test
+fn f(x: bits[8] id=9223372036854775806) -> bits[8] {
+  ret x: bits[8] = param(name=x, id=9223372036854775806)
+}
+)"));
+}
+
+namespace {
+
+struct NamedIrLimitCase {
+  std::string_view name;
+  std::string_view ir;
+  std::string_view expected_error;
+};
+
+struct NamedTypeStringCase {
+  std::string_view name;
+  std::string_view type_text;
+};
+
+struct NamedTypeLimitErrorCase {
+  std::string_view name;
+  std::string_view type_text;
+  int64_t limit;
+  std::string_view expected_error;
+};
+
+struct NamedTypeLimitAcceptCase {
+  std::string_view name;
+  std::string_view type_text;
+  int64_t limit;
+};
+
+struct DeclarationAllowedCase {
+  std::string_view name;
+  std::string_view ir;
+};
+
+struct DeclarationRejectedCase {
+  std::string_view name;
+  std::string_view ir;
+  ParseLimits limits;
+  std::string_view expected_error;
+};
+
+constexpr std::string_view kSimpleParseLimitsIr = R"(package test
+fn f(x: bits[8] id=1) -> bits[8] {
+  ret not.2: bits[8] = not(x, id=2)
+}
+)";
+
+constexpr std::string_view kUnassignedOverLimitIr = R"(package test
+fn f(x: bits[8] id=2) -> bits[8] {
+  ret y: bits[8] = not(x)
+}
+)";
+
+constexpr std::string_view kLegacyProcNextIr = R"(package test
+proc p(s: bits[8] id=10, init={0}) {
+  next (s)
+}
+)";
+
+constexpr std::string_view kTwoLiteralsIr = R"(package test
+fn f() -> (bits[8], bits[8]) {
+  a: bits[8] = literal(value=1, id=1)
+  b: bits[8] = literal(value=2, id=2)
+  ret t: (bits[8], bits[8]) = tuple(a, b, id=3)
+}
+)";
+
+constexpr std::string_view kBlockIr = "package test\nblock b() {}\n";
+
+constexpr std::string_view kSchedFnIr =
+    "package test\nscheduled_fn f() -> bits[1] {\n"
+    "  stage {\n    ret literal.1: bits[1] = literal(value=0, id=1)\n"
+    "  }\n}\n";
+
+constexpr std::string_view kSchedProcIr = R"(package test
+scheduled_proc p(s: bits[8] id=1, init={0}) {
+  stage {
+    s_read: bits[8] = state_read(state_element=s, id=2)
+    next_value.3: () = next_value(param=s_read, value=s_read, id=3)
+  }
+}
+)";
+
+constexpr std::string_view kSchedBlockIr =
+    "package test\nscheduled_block b() {}\n";
+
+constexpr std::string_view kSmallProcDagIr = R"(package test
+proc p0<>() {
+}
+proc p1<>() {
+  proc_instantiation a(proc=p0)
+  proc_instantiation b(proc=p0)
+}
+top proc p2<>() {
+  proc_instantiation a(proc=p1)
+  proc_instantiation b(proc=p1)
+}
+)";
+
+constexpr std::string_view kSingleTopProcIr =
+    "package test\ntop proc p<>() {}\n";
+
+constexpr std::string_view kSmallBlockDagIr = R"(package test
+block b0() {
+}
+block b1() {
+  instantiation a(block=b0, kind=block)
+  instantiation b(block=b0, kind=block)
+}
+block b2() {
+  instantiation a(block=b1, kind=block)
+  instantiation b(block=b1, kind=block)
+}
+)";
+
+constexpr std::string_view kFifoInstIr = R"(package test
+block b() {
+  instantiation f(data_type=bits[8], depth=1, bypass=false, register_push_outputs=false, register_pop_outputs=false, kind=fifo)
+}
+)";
+
+std::string MakeProcDiamondDagIr(int levels, bool with_top) {
+  std::string ir = "package test\nproc p0<>() {\n}\n";
+  for (int i = 1; i <= levels; ++i) {
+    absl::StrAppendFormat(&ir,
+                          "%sproc p%d<>() {\n"
+                          "  proc_instantiation a(proc=p%d)\n"
+                          "  proc_instantiation b(proc=p%d)\n"
+                          "}\n",
+                          (with_top && i == levels) ? "top " : "", i, i - 1,
+                          i - 1);
+  }
+  return ir;
+}
+
+std::string MakeBlockDiamondDagIr(int levels) {
+  std::string ir = "package test\nblock b0() {\n}\n";
+  for (int i = 1; i <= levels; ++i) {
+    absl::StrAppendFormat(&ir,
+                          "block b%d() {\n"
+                          "  instantiation a(block=b%d, kind=block)\n"
+                          "  instantiation b(block=b%d, kind=block)\n"
+                          "}\n",
+                          i, i - 1, i - 1);
+  }
+  return ir;
+}
+
+std::string MakeProcLinearChainIr(int levels) {
+  std::string ir = "package test\nproc p0<>() {\n}\n";
+  for (int i = 1; i <= levels; ++i) {
+    absl::StrAppendFormat(&ir,
+                          "%sproc p%d<>() {\n"
+                          "  proc_instantiation child(proc=p%d)\n"
+                          "}\n",
+                          i == levels ? "top " : "", i, i - 1);
+  }
+  return ir;
+}
+
+class ParseTypeNestingDepthAllowedTest
+    : public ::testing::TestWithParam<NamedTypeStringCase> {};
+
+TEST_P(ParseTypeNestingDepthAllowedTest, AllowsTypeAtNestingDepthLimit) {
+  const NamedTypeStringCase& test_case = GetParam();
+  Package p("test");
+  XLS_EXPECT_OK(Parser::ParseType(
+      test_case.type_text, &p, ParseLimits{.type_limits = {.max_depth = 3}}));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    NestingDepthAllowed, ParseTypeNestingDepthAllowedTest,
+    ::testing::Values(NamedTypeStringCase{"ArrayAtLimit", "bits[1][1][1][1]"},
+                      NamedTypeStringCase{"TupleAtLimit", "(((bits[1])))"},
+                      NamedTypeStringCase{"MixedTupleArrayAtLimit",
+                                          "((bits[1])[1])"}),
+    [](const ::testing::TestParamInfo<NamedTypeStringCase>& info) {
+      return std::string(info.param.name);
+    });
+
+class ParseTypeNestingDepthRejectedTest
+    : public ::testing::TestWithParam<NamedTypeStringCase> {};
+
+TEST_P(ParseTypeNestingDepthRejectedTest,
+       RejectsTypeExceedingNestingDepthLimit) {
+  const NamedTypeStringCase& test_case = GetParam();
+  Package p("test");
+  EXPECT_THAT(Parser::ParseType(test_case.type_text, &p,
+                                ParseLimits{.type_limits = {.max_depth = 3}}),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Type nesting depth exceeds maximum 3")));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    NestingDepthRejected, ParseTypeNestingDepthRejectedTest,
+    ::testing::Values(
+        NamedTypeStringCase{"ArrayOverLimit", "bits[1][1][1][1][1]"},
+        NamedTypeStringCase{"TupleOverLimit", "((((bits[1]))))"},
+        NamedTypeStringCase{"MixedTupleArrayOverLimit", "(((bits[1])[1]))"}),
+    [](const ::testing::TestParamInfo<NamedTypeStringCase>& info) {
+      return std::string(info.param.name);
+    });
+
+class BitWidthLimitIrTest : public ::testing::TestWithParam<NamedIrLimitCase> {
+};
+
+TEST_P(BitWidthLimitIrTest, RejectsIrExceedingMaxBitWidth) {
+  const NamedIrLimitCase& test_case = GetParam();
+  EXPECT_THAT(Parser::ParsePackageNoVerify(
+                  test_case.ir, std::nullopt, std::nullopt,
+                  ParseLimits{.type_limits = {.max_bit_width = 8}}),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr(test_case.expected_error)))
+      << test_case.ir;
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    BitWidthLimitIr, BitWidthLimitIrTest,
+    ::testing::Values(
+        NamedIrLimitCase{"ParamAndReturnBitsType",
+                         R"(package test
+fn f(x: bits[9] id=1) -> bits[9] {
+  ret not.2: bits[9] = not(x, id=2)
+}
+)",
+                         "Bit width 9 is outside allowed range [0, 8]"},
+        NamedIrLimitCase{"BitSliceOpWidth",
+                         R"(package test
+fn f(x: bits[8] id=1) -> bits[1] {
+  ret a: bits[1] = bit_slice(x, start=0, width=9, id=2)
+}
+)",
+                         "Bit width 9 is outside allowed range [0, 8]"},
+        NamedIrLimitCase{"DynamicBitSliceOpWidth",
+                         R"(package test
+fn f(x: bits[8] id=1, s: bits[2] id=2) -> bits[1] {
+  ret a: bits[1] = dynamic_bit_slice(x, s, width=9, id=3)
+}
+)",
+                         "Bit width 9 is outside allowed range [0, 8]"},
+        // Use non-bits declared type so parsing reaches CheckBitWidthLimit
+        // rather than stopping at the bits-width annotation mismatch check.
+        NamedIrLimitCase{"ZeroExtendOpWidth",
+                         R"(package test
+fn f(x: bits[8] id=1) -> () {
+  ret a: () = zero_ext(x, new_bit_count=9, id=2)
+}
+)",
+                         "Bit width 9 is outside allowed range [0, 8]"},
+        NamedIrLimitCase{"SignExtendOpWidth",
+                         R"(package test
+fn f(x: bits[8] id=1) -> () {
+  ret a: () = sign_ext(x, new_bit_count=9, id=2)
+}
+)",
+                         "Bit width 9 is outside allowed range [0, 8]"},
+        NamedIrLimitCase{"DecodeOpWidth",
+                         R"(package test
+fn f(x: bits[8] id=1) -> () {
+  ret a: () = decode(x, width=9, id=2)
+}
+)",
+                         "Bit width 9 is outside allowed range [0, 8]"},
+        NamedIrLimitCase{"ConcatOutputWidth",
+                         R"(package test
+fn f(x: bits[8] id=1) -> bits[1] {
+  ret a: bits[1] = concat(x, x, id=2)
+}
+)",
+                         "Concat output bit width exceeds maximum 8"},
+        NamedIrLimitCase{"OneHotOutputWidth",
+                         R"(package test
+fn f(x: bits[8] id=1) -> bits[1] {
+  ret a: bits[1] = one_hot(x, lsb_prio=true, id=2)
+}
+)",
+                         "OneHot output bit width exceeds maximum 8"},
+        NamedIrLimitCase{"HexLiteralWidth",
+                         R"(package test
+fn f() -> bits[8] {
+  ret a: bits[8] = literal(value=0x100, id=1)
+}
+)",
+                         "Hex literal exceeds maximum bit width 8"},
+        NamedIrLimitCase{"BinaryLiteralWidth",
+                         R"(package test
+fn f() -> bits[8] {
+  ret a: bits[8] = literal(value=0b100000000, id=1)
+}
+)",
+                         "Binary literal exceeds maximum bit width 8"},
+        NamedIrLimitCase{"DecimalLiteralDigitCount",
+                         R"(package test
+fn f() -> bits[8] {
+  ret a: bits[8] = literal(value=1000, id=1)
+}
+)",
+                         "Decimal literal exceeds maximum digit count 3"}),
+    [](const ::testing::TestParamInfo<NamedIrLimitCase>& info) {
+      return std::string(info.param.name);
+    });
+
+class TypeValueNodesLimitIrTest
+    : public ::testing::TestWithParam<NamedIrLimitCase> {};
+
+TEST_P(TypeValueNodesLimitIrTest, RejectsIrExceedingMaxTypeValueNodes) {
+  const NamedIrLimitCase& test_case = GetParam();
+  EXPECT_THAT(Parser::ParsePackageNoVerify(
+                  test_case.ir, std::nullopt, std::nullopt,
+                  ParseLimits{.type_limits = {.max_value_nodes = 16}}),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr(test_case.expected_error)))
+      << test_case.ir;
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    TypeValueNodesLimitIr, TypeValueNodesLimitIrTest,
+    ::testing::Values(
+        NamedIrLimitCase{"ArrayType",
+                         R"(package test
+fn f(x: bits[1][16] id=1) -> bits[1] {
+  ret literal.2: bits[1] = literal(value=0, id=2)
+}
+)",
+                         "Array type exceeds maximum value nodes 16"},
+        NamedIrLimitCase{"TupleType",
+                         R"(package test
+fn f(x: (bits[1][8], bits[1][8]) id=1) -> bits[1] {
+  ret literal.2: bits[1] = literal(value=0, id=2)
+}
+)",
+                         "Tuple type exceeds maximum value nodes 16"},
+        NamedIrLimitCase{"ArraySliceOp",
+                         R"(package test
+fn f(x: bits[1][8][1] id=1, s: bits[1] id=2) -> bits[1] {
+  ret a: bits[1] = array_slice(x, s, width=2, id=3)
+}
+)",
+                         "Array type exceeds maximum value nodes 16"},
+        NamedIrLimitCase{"ArrayConcatOp",
+                         R"(package test
+fn f(x: bits[1][8] id=1) -> bits[1][1] {
+  ret a: bits[1][1] = array_concat(x, x, id=2)
+}
+)",
+                         "Array type exceeds maximum value nodes 16"},
+        NamedIrLimitCase{"ArrayOp",
+                         R"(package test
+fn f(x: bits[1][8] id=1) -> bits[1][8][1] {
+  ret a: bits[1][8][1] = array(x, x, id=2)
+}
+)",
+                         "Array type exceeds maximum value nodes 16"},
+        NamedIrLimitCase{"TupleOp",
+                         R"(package test
+fn f(x: bits[1][8] id=1) -> bits[1] {
+  ret a: bits[1] = tuple(x, x, id=2)
+}
+)",
+                         "Tuple type exceeds maximum value nodes 16"},
+        NamedIrLimitCase{"MapOp",
+                         R"(package test
+fn expand(a: bits[1] id=1) -> bits[1][8] {
+  ret array.2: bits[1][8] = array(a, a, a, a, a, a, a, a, id=2)
+}
+fn f(x: bits[1][2] id=3) -> bits[1] {
+  ret m: bits[1] = map(x, to_apply=expand, id=4)
+}
+)",
+                         "Array type exceeds maximum value nodes 16"}),
+    [](const ::testing::TestParamInfo<NamedIrLimitCase>& info) {
+      return std::string(info.param.name);
+    });
+
+class TypeFlatBitsLimitTypeTest
+    : public ::testing::TestWithParam<NamedTypeLimitErrorCase> {};
+
+TEST_P(TypeFlatBitsLimitTypeTest, RejectsTypeExceedingMaxTypeFlatBits) {
+  const NamedTypeLimitErrorCase& test_case = GetParam();
+  Package p("test");
+  EXPECT_THAT(
+      Parser::ParseType(
+          test_case.type_text, &p,
+          ParseLimits{.type_limits = {.max_flat_bits = test_case.limit}}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr(test_case.expected_error)));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    TypeFlatBitsLimitTypes, TypeFlatBitsLimitTypeTest,
+    ::testing::Values(
+        NamedTypeLimitErrorCase{"ArrayOverLimit", "bits[4][4]", 15,
+                                "Array type exceeds maximum flat bits 15"},
+        NamedTypeLimitErrorCase{"TupleOverLimit", "(bits[8], bits[8])", 15,
+                                "Tuple type exceeds maximum flat bits 15"},
+        // Fails fast incrementally before parsing subsequent tuple elements.
+        NamedTypeLimitErrorCase{"TupleFailsFastBeforeInvalidToken",
+                                "(bits[8], bits[8], invalid_token)", 15,
+                                "Tuple type exceeds maximum flat bits 15"},
+        NamedTypeLimitErrorCase{"BitsOverLimit", "bits[16]", 15,
+                                "Bit width 16 exceeds maximum flat bits 15"}),
+    [](const ::testing::TestParamInfo<NamedTypeLimitErrorCase>& info) {
+      return std::string(info.param.name);
+    });
+
+class TypeFlatBitsLimitOpTest
+    : public ::testing::TestWithParam<NamedIrLimitCase> {};
+
+TEST_P(TypeFlatBitsLimitOpTest, RejectsOpWithMaxTypeFlatBits) {
+  const NamedIrLimitCase& test_case = GetParam();
+  EXPECT_THAT(Parser::ParsePackageNoVerify(
+                  test_case.ir, std::nullopt, std::nullopt,
+                  ParseLimits{.type_limits = {.max_flat_bits = 8}}),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr(test_case.expected_error)))
+      << test_case.ir;
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    TypeFlatBitsLimitOps, TypeFlatBitsLimitOpTest,
+    ::testing::Values(
+        // Negative op widths should report the builder's non-negative error
+        // rather than claiming "-1 exceeds maximum flat bits".
+        NamedIrLimitCase{"BitSliceNegativeWidthReportsBuilderError",
+                         R"(package test
+fn f(x: bits[8] id=1) -> bits[1] {
+  ret a: bits[1] = bit_slice(x, start=0, width=-1, id=2)
+}
+)",
+                         "BitSlice width must be non-negative"},
+        NamedIrLimitCase{"ConcatOutputExceedsFlatBits",
+                         R"(package test
+fn f(x: bits[8] id=1) -> bits[1] {
+  ret a: bits[1] = concat(x, x, id=2)
+}
+)",
+                         "Concat output bit width exceeds maximum flat bits 8"},
+        NamedIrLimitCase{"OneHotOutputExceedsFlatBits",
+                         R"(package test
+fn f(x: bits[8] id=1) -> bits[1] {
+  ret a: bits[1] = one_hot(x, lsb_prio=true, id=2)
+}
+)",
+                         "OneHot output bit width exceeds maximum flat bits 8"},
+        NamedIrLimitCase{"ArrayOpExceedsFlatBits",
+                         R"(package test
+fn f(x: bits[8] id=1) -> bits[8][1] {
+  ret a: bits[8][1] = array(x, x, id=2)
+}
+)",
+                         "Array type exceeds maximum flat bits 8"}),
+    [](const ::testing::TestParamInfo<NamedIrLimitCase>& info) {
+      return std::string(info.param.name);
+    });
+
+class TypeTreeNodesLimitAllowedTest
+    : public ::testing::TestWithParam<NamedTypeLimitAcceptCase> {};
+
+TEST_P(TypeTreeNodesLimitAllowedTest, AllowsTypeAtMaxTypeTreeNodes) {
+  const NamedTypeLimitAcceptCase& test_case = GetParam();
+  Package p("test");
+  XLS_EXPECT_OK(Parser::ParseType(
+      test_case.type_text, &p,
+      ParseLimits{.type_limits = {.max_tree_nodes = test_case.limit}}));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    TypeTreeNodesAllowed, TypeTreeNodesLimitAllowedTest,
+    ::testing::Values(
+        NamedTypeLimitAcceptCase{"BitsTypeAtLimit", "bits[1]", 1},
+        NamedTypeLimitAcceptCase{"TokenTypeAtLimit", "token", 1},
+        // (bits[1], bits[1])[0] -> array(1) + tuple(1) + 2*bits(1) = 4 nodes.
+        NamedTypeLimitAcceptCase{"ZeroLengthArrayOfTupleAtLimit",
+                                 "(bits[1], bits[1])[0]", 4},
+        // Nested empty tuples: ((())) has 3 tree nodes.
+        NamedTypeLimitAcceptCase{"NestedEmptyTuplesAtLimit", "((()))", 3}),
+    [](const ::testing::TestParamInfo<NamedTypeLimitAcceptCase>& info) {
+      return std::string(info.param.name);
+    });
+
+class TypeTreeNodesLimitRejectedTest
+    : public ::testing::TestWithParam<NamedTypeLimitErrorCase> {};
+
+TEST_P(TypeTreeNodesLimitRejectedTest, RejectsTypeExceedingMaxTypeTreeNodes) {
+  const NamedTypeLimitErrorCase& test_case = GetParam();
+  Package p("test");
+  EXPECT_THAT(
+      Parser::ParseType(
+          test_case.type_text, &p,
+          ParseLimits{.type_limits = {.max_tree_nodes = test_case.limit}}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr(test_case.expected_error)));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    TypeTreeNodesRejected, TypeTreeNodesLimitRejectedTest,
+    ::testing::Values(
+        NamedTypeLimitErrorCase{"BitsTypeOverLimit", "bits[1]", 0,
+                                "Type exceeds maximum type tree nodes 0"},
+        NamedTypeLimitErrorCase{"TokenTypeOverLimit", "token", 0,
+                                "Type exceeds maximum type tree nodes 0"},
+        NamedTypeLimitErrorCase{"ZeroLengthArrayOfTupleOverLimit",
+                                "(bits[1], bits[1])[0]", 3,
+                                "Array type exceeds maximum type tree nodes 3"},
+        NamedTypeLimitErrorCase{
+            "NestedEmptyTuplesOverLimit", "((()))", 2,
+            "Tuple type exceeds maximum type tree nodes 2"}),
+    [](const ::testing::TestParamInfo<NamedTypeLimitErrorCase>& info) {
+      return std::string(info.param.name);
+    });
+
+class DeclarationAllowanceAllowedTest
+    : public ::testing::TestWithParam<DeclarationAllowedCase> {};
+
+TEST_P(DeclarationAllowanceAllowedTest, AllowsDeclarationByDefault) {
+  const DeclarationAllowedCase& test_case = GetParam();
+  XLS_EXPECT_OK(Parser::ParsePackage(test_case.ir));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    DeclarationAllowanceAllowed, DeclarationAllowanceAllowedTest,
+    ::testing::Values(
+        DeclarationAllowedCase{"BlockAllowedByDefault", kBlockIr},
+        DeclarationAllowedCase{"ScheduledFnAllowedByDefault", kSchedFnIr},
+        DeclarationAllowedCase{"ScheduledProcAllowedByDefault", kSchedProcIr},
+        DeclarationAllowedCase{"ScheduledBlockAllowedByDefault",
+                               kSchedBlockIr}),
+    [](const ::testing::TestParamInfo<DeclarationAllowedCase>& info) {
+      return std::string(info.param.name);
+    });
+
+class DeclarationAllowanceRejectedTest
+    : public ::testing::TestWithParam<DeclarationRejectedCase> {};
+
+TEST_P(DeclarationAllowanceRejectedTest, RejectsDisallowedDeclaration) {
+  const DeclarationRejectedCase& test_case = GetParam();
+  EXPECT_THAT(
+      Parser::ParsePackage(test_case.ir, std::nullopt, test_case.limits),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr(test_case.expected_error)));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    DeclarationAllowanceRejected, DeclarationAllowanceRejectedTest,
+    ::testing::Values(
+        DeclarationRejectedCase{"BlockDisallowed", kBlockIr,
+                                ParseLimits{.allow_blocks = false},
+                                "Block declarations are disallowed"},
+        DeclarationRejectedCase{"ScheduledFnDisallowed", kSchedFnIr,
+                                ParseLimits{.allow_scheduled = false},
+                                "Scheduled declarations are disallowed"},
+        DeclarationRejectedCase{"ScheduledProcDisallowed", kSchedProcIr,
+                                ParseLimits{.allow_scheduled = false},
+                                "Scheduled declarations are disallowed"},
+        DeclarationRejectedCase{"ScheduledBlockDisallowedByAllowBlocks",
+                                kSchedBlockIr,
+                                ParseLimits{.allow_blocks = false},
+                                "Scheduled block declarations are disallowed"},
+        DeclarationRejectedCase{"ScheduledBlockDisallowedByAllowScheduled",
+                                kSchedBlockIr,
+                                ParseLimits{.allow_scheduled = false},
+                                "Scheduled block declarations are disallowed"}),
+    [](const ::testing::TestParamInfo<DeclarationRejectedCase>& info) {
+      return std::string(info.param.name);
+    });
+
+}  // namespace
+
+TEST(IrParserTest, ParseLimitsRejectsNegativeMaxInputBytes) {
+  EXPECT_THAT(Parser::ParsePackage(kSimpleParseLimitsIr, std::nullopt,
+                                   ParseLimits{.max_input_bytes = -1}),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("must be non-negative")));
+}
+
+TEST(IrParserTest, ParseLimitsRejectsNonPositiveMaxNodeId) {
+  EXPECT_THAT(
+      Parser::ParsePackage(kSimpleParseLimitsIr, std::nullopt,
+                           ParseLimits{.package_limits = {.max_node_id = 0}}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("must be positive")));
+}
+
+TEST(IrParserTest, ParseLimitsRejectsNegativeMaxElaboratedInstances) {
+  EXPECT_THAT(
+      Parser::ParsePackage(
+          kSimpleParseLimitsIr, std::nullopt,
+          ParseLimits{.package_limits = {.max_elaborated_instances = -1}}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("must be non-negative")));
+}
+
+TEST(IrParserTest, ParseLimitsAllowsInputAtMaxInputBytes) {
+  XLS_EXPECT_OK(Parser::ParsePackage(
+      kSimpleParseLimitsIr, std::nullopt,
+      ParseLimits{.max_input_bytes =
+                      static_cast<int64_t>(kSimpleParseLimitsIr.size())}));
+}
+
+TEST(IrParserTest, ParseLimitsRejectsInputExceedingMaxInputBytes) {
+  EXPECT_THAT(
+      Parser::ParsePackage(
+          kSimpleParseLimitsIr, std::nullopt,
+          ParseLimits{.max_input_bytes =
+                          static_cast<int64_t>(kSimpleParseLimitsIr.size()) -
+                          1}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("exceeds maximum")));
+}
+
+TEST(IrParserTest, ParseLimitsAllowsTypedValueAtMaxNestingDepth) {
+  XLS_EXPECT_OK(Parser::ParseTypedValue(
+      "(((bits[1]:0)))", ParseLimits{.type_limits = {.max_depth = 3}}));
+}
+
+TEST(IrParserTest, ParseLimitsRejectsTypedValueExceedingMaxNestingDepth) {
+  EXPECT_THAT(
+      Parser::ParseTypedValue("((((bits[1]:0))))",
+                              ParseLimits{.type_limits = {.max_depth = 3}}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Literal nesting depth exceeds maximum 3")));
+}
+
+TEST(IrParserTest, ParseLimitsAllowsUntypedValueAtMaxNestingDepth) {
+  Package p("test");
+  XLS_ASSERT_OK_AND_ASSIGN(Type * depth3_type,
+                           Parser::ParseType("(((bits[1])))", &p));
+  XLS_EXPECT_OK(Parser::ParseValue(
+      "(((0)))", depth3_type, ParseLimits{.type_limits = {.max_depth = 3}}));
+}
+
+TEST(IrParserTest, ParseLimitsRejectsUntypedValueExceedingMaxNestingDepth) {
+  Package p("test");
+  XLS_ASSERT_OK_AND_ASSIGN(Type * depth4_type,
+                           Parser::ParseType("((((bits[1]))))", &p));
+  EXPECT_THAT(Parser::ParseValue("((((0))))", depth4_type,
+                                 ParseLimits{.type_limits = {.max_depth = 3}}),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Literal nesting depth exceeds maximum 3")));
+}
+
+// With type_limits.max_depth set and type_limits.max_value_nodes unset, a tuple
+// containing a type whose saturated value_nodes reaches INT64_MAX must not
+// overflow when checking tuple nesting depth.
+TEST(IrParserTest,
+     ParseLimitsAllowsTupleWithSaturatedValueNodesWithinNestingDepth) {
+  Package p("test");
+  XLS_EXPECT_OK(Parser::ParseType(
+      "(()[100][100][100][100][100][100][100][100][100][100], ())", &p,
+      ParseLimits{.type_limits = {.max_depth = 20}}));
+}
+
+TEST(IrParserTest, ParseLimitsAllowsPackageAtMaxBitWidth) {
+  XLS_EXPECT_OK(
+      Parser::ParsePackage(kSimpleParseLimitsIr, std::nullopt,
+                           ParseLimits{.type_limits = {.max_bit_width = 8}}));
+}
+
+TEST(IrParserTest, ParseLimitsZeroMaxBitWidthAllowsHexZero) {
+  XLS_EXPECT_OK(Parser::ParseTypedValue(
+      "bits[0]:0x0", ParseLimits{.type_limits = {.max_bit_width = 0}}));
+}
+
+TEST(IrParserTest, ParseLimitsZeroMaxBitWidthRejectsHexOne) {
+  EXPECT_THAT(
+      Parser::ParseTypedValue("bits[0]:0x1",
+                              ParseLimits{.type_limits = {.max_bit_width = 0}}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Hex literal exceeds maximum bit width 0")));
+}
+
+TEST(IrParserTest, ParseLimitsZeroMaxBitWidthAllowsDecimalZero) {
+  XLS_EXPECT_OK(Parser::ParseTypedValue(
+      "bits[0]:0", ParseLimits{.type_limits = {.max_bit_width = 0}}));
+}
+
+TEST(IrParserTest, ParseLimitsZeroMaxBitWidthRejectsDecimalOne) {
+  EXPECT_THAT(
+      Parser::ParseTypedValue("bits[0]:1",
+                              ParseLimits{.type_limits = {.max_bit_width = 0}}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Decimal literal exceeds maximum digit count 0")));
+}
+
+TEST(IrParserTest, ParseLimitsNormalizesLeadingZerosInHexLiteral) {
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Value padded_hex,
+      Parser::ParseTypedValue(
+          absl::StrCat("bits[8]:0x", std::string(100000, '0'), "1"),
+          ParseLimits{.type_limits = {.max_bit_width = 8}}));
+  EXPECT_EQ(padded_hex, Value(UBits(1, 8)));
+}
+
+TEST(IrParserTest, ParseLimitsNormalizesLeadingZerosInNegativeHexLiteral) {
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Value padded_neg_hex,
+      Parser::ParseTypedValue(
+          absl::StrCat("bits[8]:-0x", std::string(100000, '0'), "1"),
+          ParseLimits{.type_limits = {.max_bit_width = 8}}));
+  EXPECT_EQ(padded_neg_hex, Value(SBits(-1, 8)));
+}
+
+TEST(IrParserTest, ParseLimitsNormalizesLeadingZerosInBinaryZeroLiteral) {
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Value padded_bin_zero,
+      Parser::ParseTypedValue(
+          absl::StrCat("bits[8]:0b", std::string(100000, '0')),
+          ParseLimits{.type_limits = {.max_bit_width = 8}}));
+  EXPECT_EQ(padded_bin_zero, Value(UBits(0, 8)));
+}
+
+TEST(IrParserTest, ParseLimitsReportsSyntaxErrorForMalformedHexAfterDigits) {
+  EXPECT_THAT(
+      Parser::ParseTypedValue("bits[8]:0x1zzzzz",
+                              ParseLimits{.type_limits = {.max_bit_width = 8}}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Could not convert")));
+}
+
+TEST(IrParserTest,
+     ParseLimitsReportsSyntaxErrorForMalformedHexAfterLeadingZeros) {
+  EXPECT_THAT(Parser::ParseTypedValue(
+                  absl::StrCat("bits[8]:0x", std::string(100000, '0'), "z"),
+                  ParseLimits{.type_limits = {.max_bit_width = 8}}),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Could not convert")));
+}
+
+TEST(IrParserTest, ParseLimitsRejectsTypedValueExceedingMaxTypeValueNodes) {
+  EXPECT_THAT(
+      Parser::ParseTypedValue(
+          "[bits[1]:0, bits[1]:0, bits[1]:0, bits[1]:0]",
+          ParseLimits{.type_limits = {.max_value_nodes = 4}}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Literal value exceeds maximum value nodes 4")));
+}
+
+TEST(IrParserTest, ParseLimitsAllowsTypedValueAtMaxTypeValueNodes) {
+  XLS_EXPECT_OK(Parser::ParseTypedValue(
+      "[bits[1]:0, bits[1]:0, bits[1]:0, bits[1]:0]",
+      ParseLimits{.type_limits = {.max_value_nodes = 5}}));
+}
+
+TEST(IrParserTest, ParseLimitsRejectsUntypedValueExceedingMaxTypeValueNodes) {
+  Package p("test");
+  XLS_ASSERT_OK_AND_ASSIGN(Type * arr4_type,
+                           Parser::ParseType("bits[1][4]", &p));
+  EXPECT_THAT(
+      Parser::ParseValue("[0, 0, 0, 0]", arr4_type,
+                         ParseLimits{.type_limits = {.max_value_nodes = 4}}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Literal value exceeds maximum value nodes 4")));
+}
+
+TEST(IrParserTest, ParseLimitsAllowsUntypedValueAtMaxTypeValueNodes) {
+  Package p("test");
+  XLS_ASSERT_OK_AND_ASSIGN(Type * arr4_type,
+                           Parser::ParseType("bits[1][4]", &p));
+  XLS_EXPECT_OK(
+      Parser::ParseValue("[0, 0, 0, 0]", arr4_type,
+                         ParseLimits{.type_limits = {.max_value_nodes = 5}}));
+}
+
+// Deeply nested tuple types must be rejected without overflowing the C++
+// call stack even when type_limits.max_depth and type_limits.max_tree_nodes
+// are unset.
+TEST(IrParserTest,
+     ParseLimitsTypeValueNodesRejectsDeeplyNestedParensWithoutStackOverflow) {
+  Package p("test");
+  std::string deep_parens =
+      absl::StrCat(std::string(50000, '('), "bits[1]", std::string(50000, ')'));
+  EXPECT_THAT(
+      Parser::ParseType(deep_parens, &p,
+                        ParseLimits{.type_limits = {.max_value_nodes = 10}}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Tuple type exceeds maximum value nodes 10")));
+}
+
+TEST(IrParserTest, ParseLimitsZeroMaxValueNodesRejectsBitsType) {
+  Package p("test");
+  EXPECT_THAT(
+      Parser::ParseType("bits[1]", &p,
+                        ParseLimits{.type_limits = {.max_value_nodes = 0}}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Type exceeds maximum value nodes 0")));
+}
+
+TEST(IrParserTest, ParseLimitsZeroMaxValueNodesRejectsTokenType) {
+  Package p("test");
+  EXPECT_THAT(
+      Parser::ParseType("token", &p,
+                        ParseLimits{.type_limits = {.max_value_nodes = 0}}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Type exceeds maximum value nodes 0")));
+}
+
+TEST(IrParserTest, ParseLimitsOneMaxValueNodeAllowsBitsType) {
+  Package p("test");
+  XLS_EXPECT_OK(Parser::ParseType(
+      "bits[1]", &p, ParseLimits{.type_limits = {.max_value_nodes = 1}}));
+}
+
+TEST(IrParserTest, ParseLimitsOneMaxValueNodeAllowsTokenType) {
+  Package p("test");
+  XLS_EXPECT_OK(Parser::ParseType(
+      "token", &p, ParseLimits{.type_limits = {.max_value_nodes = 1}}));
+}
+
+// Size-0 arrays reset value_nodes to 1 at each level.
+TEST(IrParserTest, ParseLimitsTypeValueNodesResetsForZeroSizeArrays) {
+  Package p("test");
+  XLS_EXPECT_OK(
+      Parser::ParseType("(((bits[1])[0])[0])", &p,
+                        ParseLimits{.type_limits = {.max_value_nodes = 2}}));
+}
+
+TEST(IrParserTest, ParseLimitsHugeDecimalBitsWidthRejectedAsInt64Overflow) {
+  std::string huge_dec(10000, '9');
+  std::string huge_width_ir =
+      absl::StrCat("package test\nfn f(x: bits[", huge_dec,
+                   "]) -> bits[1] {\n  ret literal.1: bits[1] = "
+                   "literal(value=0, id=1)\n}");
+  EXPECT_THAT(Parser::ParsePackageNoVerify(
+                  huge_width_ir, std::nullopt, std::nullopt,
+                  ParseLimits{.max_decimal_literal_digits = 64}),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Value is not representable as an int64_t")));
+}
+
+TEST(IrParserTest, ParseLimitsHugeDecimalLiteralValueRejectedByDigitLimit) {
+  std::string huge_dec(10000, '9');
+  std::string huge_val_ir = absl::StrCat(
+      "package test\nfn f() -> bits[8] {\n  ret literal.1: bits[8] = "
+      "literal(value=",
+      huge_dec, ", id=1)\n}");
+  EXPECT_THAT(
+      Parser::ParsePackageNoVerify(
+          huge_val_ir, std::nullopt, std::nullopt,
+          ParseLimits{.max_decimal_literal_digits = 64}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Decimal literal exceeds maximum digit count 64")));
+}
+
+TEST(IrParserTest, ParseLimitsHugeDecimalOpBoolAttrRejectedWithoutBigInt) {
+  std::string huge_dec(10000, '9');
+  std::string huge_bool_op_ir = absl::StrCat(
+      "package test\nfn f(x: bits[1] id=1) -> bits[2] {\n"
+      "  ret oh: bits[2] = one_hot(x, lsb_prio=",
+      huge_dec, ", id=2)\n}");
+  EXPECT_THAT(Parser::ParsePackageNoVerify(
+                  huge_bool_op_ir, std::nullopt, std::nullopt,
+                  ParseLimits{.max_decimal_literal_digits = 64}),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Value is not representable as a bool")));
+}
+
+TEST(IrParserTest, ParseLimitsHugeDecimalChannelBoolAttrRejected) {
+  std::string huge_dec(10000, '9');
+  std::string huge_bool_chan_ir = absl::StrCat(
+      "package test\n"
+      "chan c(bits[8], id=0, kind=streaming, ops=send_only, "
+      "flow_control=ready_valid, fifo_depth=1, bypass=",
+      huge_dec, ")\n");
+  EXPECT_THAT(Parser::ParsePackageNoVerify(
+                  huge_bool_chan_ir, std::nullopt, std::nullopt,
+                  ParseLimits{.max_decimal_literal_digits = 64}),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Invalid bool value")));
+}
+
+TEST(IrParserTest, ParseLimitsAllowsExplicitNodeIdAtMaxNodeId) {
+  XLS_EXPECT_OK(
+      Parser::ParsePackage(kSimpleParseLimitsIr, std::nullopt,
+                           ParseLimits{.package_limits = {.max_node_id = 2}}));
+}
+
+TEST(IrParserTest, ParseLimitsRejectsExplicitNodeIdExceedingMaxNodeId) {
+  EXPECT_THAT(
+      Parser::ParsePackage(kSimpleParseLimitsIr, std::nullopt,
+                           ParseLimits{.package_limits = {.max_node_id = 1}}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Node id 2 exceeds maximum 1")));
+}
+
+TEST(IrParserTest, ParseLimitsRejectsUnassignedNodeIdExceedingMaxNodeId) {
+  EXPECT_THAT(
+      Parser::ParsePackage(kUnassignedOverLimitIr, std::nullopt,
+                           ParseLimits{.package_limits = {.max_node_id = 3}}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Assigned node id 4 exceeds maximum 3")));
+}
+
+TEST(IrParserTest, ParseLimitsAllowsUnassignedNodeIdAtMaxNodeId) {
+  XLS_EXPECT_OK(
+      Parser::ParsePackage(kUnassignedOverLimitIr, std::nullopt,
+                           ParseLimits{.package_limits = {.max_node_id = 4}}));
+}
+
+TEST(IrParserTest,
+     ParseLimitsRejectsLegacyProcNextStateNodeIdExceedingMaxNodeId) {
+  EXPECT_THAT(
+      Parser::ParsePackage(kLegacyProcNextIr, std::nullopt,
+                           ParseLimits{.package_limits = {.max_node_id = 10}}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Assigned node id exceeds maximum 10 while building "
+                         "proc next-state nodes")));
+}
+
+TEST(IrParserTest, ParseLimitsAllowsLegacyProcNextStateNodeIdAtMaxNodeId) {
+  XLS_EXPECT_OK(
+      Parser::ParsePackage(kLegacyProcNextIr, std::nullopt,
+                           ParseLimits{.package_limits = {.max_node_id = 11}}));
+}
+
+TEST(IrParserTest, ParseLimitsAllowsArrayTypeAtMaxTypeFlatBits) {
+  Package p("test");
+  XLS_EXPECT_OK(Parser::ParseType(
+      "bits[4][4]", &p, ParseLimits{.type_limits = {.max_flat_bits = 16}}));
+}
+
+TEST(IrParserTest, ParseLimitsAllowsTypedTupleValueAtMaxTypeFlatBits) {
+  XLS_EXPECT_OK(Parser::ParseTypedValue(
+      "(bits[8]:0, bits[8]:1)",
+      ParseLimits{.type_limits = {.max_flat_bits = 16}}));
+}
+
+TEST(IrParserTest, ParseLimitsRejectsTypedTupleValueExceedingMaxTypeFlatBits) {
+  EXPECT_THAT(
+      Parser::ParseTypedValue(
+          "(bits[8]:0, bits[8]:1)",
+          ParseLimits{.type_limits = {.max_flat_bits = 15}}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Literal value exceeds maximum flat bits 15")));
+}
+
+TEST(IrParserTest, ParseLimitsRejectsTypedArrayValueExceedingMaxTypeFlatBits) {
+  EXPECT_THAT(
+      Parser::ParseTypedValue(
+          "[bits[8]:0, bits[8]:1]",
+          ParseLimits{.type_limits = {.max_flat_bits = 15}}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Literal value exceeds maximum flat bits 15")));
+}
+
+TEST(IrParserTest, ParseLimitsAllowsUntypedTupleValueAtMaxTypeFlatBits) {
+  Package p("test");
+  XLS_ASSERT_OK_AND_ASSIGN(Type * tup_two_u8,
+                           Parser::ParseType("(bits[8], bits[8])", &p));
+  XLS_EXPECT_OK(Parser::ParseValue(
+      "(0, 1)", tup_two_u8, ParseLimits{.type_limits = {.max_flat_bits = 16}}));
+}
+
+TEST(IrParserTest,
+     ParseLimitsRejectsUntypedTupleValueExceedingMaxTypeFlatBits) {
+  Package p("test");
+  XLS_ASSERT_OK_AND_ASSIGN(Type * tup_two_u8,
+                           Parser::ParseType("(bits[8], bits[8])", &p));
+  EXPECT_THAT(
+      Parser::ParseValue("(0, 1)", tup_two_u8,
+                         ParseLimits{.type_limits = {.max_flat_bits = 15}}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Literal value exceeds maximum flat bits 15")));
+}
+
+TEST(IrParserTest,
+     ParseLimitsRejectsUntypedArrayValueExceedingMaxTypeFlatBits) {
+  Package p("test");
+  XLS_ASSERT_OK_AND_ASSIGN(Type * arr_two_u8,
+                           Parser::ParseType("bits[8][2]", &p));
+  EXPECT_THAT(
+      Parser::ParseValue("[0, 1]", arr_two_u8,
+                         ParseLimits{.type_limits = {.max_flat_bits = 15}}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Literal value exceeds maximum flat bits 15")));
+}
+
+// Remaining per-value flat-bit budget also caps oversized literal tokens.
+TEST(IrParserTest,
+     ParseLimitsRemainingFlatBitBudgetCapsSubsequentLiteralToken) {
+  EXPECT_THAT(Parser::ParseTypedValue(
+                  "(bits[8]:1, bits[4]:0x100)",
+                  ParseLimits{.type_limits = {.max_flat_bits = 12}}),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Hex literal exceeds maximum bit width 4")));
+}
+
+TEST(IrParserTest, ParseLimitsTypeFlatBitsCapsHugeDecimalLiteral) {
+  std::string huge_dec(10000, '9');
+  EXPECT_THAT(
+      Parser::ParseTypedValue(absl::StrCat("bits[1]:", huge_dec),
+                              ParseLimits{.type_limits = {.max_flat_bits = 8}}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Decimal literal exceeds maximum digit count 3")));
+}
+
+TEST(IrParserTest, ParseLimitsTypeFlatBitsCapsHugeHexLiteral) {
+  std::string huge_hex = absl::StrCat("0x", std::string(10000, 'f'));
+  EXPECT_THAT(
+      Parser::ParseTypedValue(absl::StrCat("bits[1]:", huge_hex),
+                              ParseLimits{.type_limits = {.max_flat_bits = 8}}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Hex literal exceeds maximum bit width 8")));
+}
+
+TEST(IrParserTest, ParseLimitsTypeFlatBitsCapsHugeBinaryLiteral) {
+  std::string huge_bin = absl::StrCat("0b", std::string(10000, '1'));
+  EXPECT_THAT(
+      Parser::ParseTypedValue(absl::StrCat("bits[1]:", huge_bin),
+                              ParseLimits{.type_limits = {.max_flat_bits = 8}}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Binary literal exceeds maximum bit width 8")));
+}
+
+TEST(IrParserTest, ParseLimitsTotalLiteralBitsCapsHugeDecimalLiteral) {
+  std::string huge_dec(10000, '9');
+  EXPECT_THAT(
+      Parser::ParseTypedValue(
+          absl::StrCat("bits[1]:", huge_dec),
+          ParseLimits{.package_limits = {.max_total_literal_bits = 8}}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Decimal literal exceeds maximum digit count 3")));
+}
+
+// With large/unset configured limits, target bit_count still rejects huge
+// literals fast while preserving the "not representable" error message.
+TEST(IrParserTest, ParseLimitsTargetBitCountRejectsHugeDecimalLiteral) {
+  std::string huge_dec(10000, '9');
+  EXPECT_THAT(Parser::ParseTypedValue(
+                  absl::StrCat("bits[1]:", huge_dec),
+                  ParseLimits{.type_limits = {.max_bit_width = 1 << 20}}),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("is not representable in 1 bits")));
+}
+
+TEST(IrParserTest, ParseLimitsTargetBitCountRejectsHugeHexLiteral) {
+  std::string huge_hex = absl::StrCat("0x", std::string(10000, 'f'));
+  EXPECT_THAT(Parser::ParseTypedValue(absl::StrCat("bits[1]:", huge_hex),
+                                      ParseLimits{}),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("is not representable in 1 bits")));
+}
+
+TEST(IrParserTest, ParseLimitsAllowsSignedMinDecimalTypedValue) {
+  XLS_EXPECT_OK(Parser::ParseTypedValue("bits[8]:-128", ParseLimits{}));
+}
+
+TEST(IrParserTest, ParseLimitsAllowsSignedMinHexTypedValue) {
+  XLS_EXPECT_OK(Parser::ParseTypedValue("bits[8]:-0x80", ParseLimits{}));
+}
+
+TEST(IrParserTest, ParseLimitsRejectsBelowSignedMinDecimalTypedValue) {
+  EXPECT_THAT(Parser::ParseTypedValue("bits[8]:-129", ParseLimits{}),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("is not representable in 8 bits")));
+}
+
+TEST(IrParserTest, ParseLimitsRejectsUppercaseHexPrefixInTypedValue) {
+  EXPECT_THAT(Parser::ParseTypedValue("bits[8]:0X100", ParseLimits{}),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Invalid numeric base")));
+}
+
+// Deeply nested parentheses must fail without stack overflow even when
+// type_limits.max_depth is unset.
+TEST(IrParserTest,
+     ParseLimitsTypeTreeNodesRejectsDeeplyNestedParensWithoutStackOverflow) {
+  Package p("test");
+  std::string deep_parens =
+      absl::StrCat(std::string(50000, '('), "bits[1]", std::string(50000, ')'));
+  EXPECT_THAT(
+      Parser::ParseType(deep_parens, &p,
+                        ParseLimits{.type_limits = {.max_tree_nodes = 10}}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Tuple type exceeds maximum type tree nodes 10")));
+}
+
+// Incremental rejection before parsing later elements.
+TEST(IrParserTest, ParseLimitsTypeTreeNodesFailsFastBeforeInvalidToken) {
+  Package p("test");
+  EXPECT_THAT(
+      Parser::ParseType("(bits[1], bits[1], invalid_token)", &p,
+                        ParseLimits{.type_limits = {.max_tree_nodes = 2}}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Tuple type exceeds maximum type tree nodes 2")));
+}
+
+TEST(IrParserTest, ParseLimitsAllowsLiteralsAtTotalBudgets) {
+  XLS_EXPECT_OK(Parser::ParsePackage(
+      kTwoLiteralsIr, std::nullopt,
+      ParseLimits{.package_limits = {.max_total_literal_bits = 16,
+                                     .max_total_literal_value_nodes = 2}}));
+}
+
+TEST(IrParserTest, ParseLimitsRejectsLiteralsExceedingMaxTotalLiteralBits) {
+  EXPECT_THAT(
+      Parser::ParsePackage(
+          kTwoLiteralsIr, std::nullopt,
+          ParseLimits{.package_limits = {.max_total_literal_bits = 15}}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Total literal bit count exceeds maximum 15")));
+}
+
+TEST(IrParserTest,
+     ParseLimitsRejectsLiteralsExceedingMaxTotalLiteralValueNodes) {
+  EXPECT_THAT(
+      Parser::ParsePackage(
+          kTwoLiteralsIr, std::nullopt,
+          ParseLimits{.package_limits = {.max_total_literal_value_nodes = 1}}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Total literal value nodes exceeds maximum 1")));
+}
+
+// Remaining literal bit budget caps oversized literal tokens on subsequent
+// literals before ParseNumber().
+TEST(IrParserTest,
+     ParseLimitsRemainingTotalLiteralBitBudgetCapsSubsequentHugeHexLiteral) {
+  std::string second_huge_ir = absl::StrCat(
+      "package test\nfn f() -> (bits[8], bits[8]) {\n"
+      "  a: bits[8] = literal(value=1, id=1)\n"
+      "  b: bits[8] = literal(value=0x",
+      std::string(1000, 'f'),
+      ", id=2)\n"
+      "  ret t: (bits[8], bits[8]) = tuple(a, b, id=3)\n}\n");
+  EXPECT_THAT(
+      Parser::ParsePackage(
+          second_huge_ir, std::nullopt,
+          ParseLimits{.package_limits = {.max_total_literal_bits = 16}}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Hex literal exceeds maximum bit width 8")));
+}
+
+// 31-level new-style proc diamond DAG (2^31 - 1 instances) must be rejected
+// before VerifyPackage elaborates it.
+TEST(IrParserTest, ParseLimitsRejectsDeepTopProcDiamondDag) {
+  std::string proc_dag_ir = MakeProcDiamondDagIr(/*levels=*/30,
+                                                 /*with_top=*/true);
+  EXPECT_THAT(
+      Parser::ParsePackage(
+          proc_dag_ir, std::nullopt,
+          ParseLimits{.package_limits = {.max_elaborated_instances = 100}}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("elaboration exceeds maximum 100 instances")));
+}
+
+// Exact boundary for a 3-level proc diamond (1 + 2*(1 + 2*1) = 7).
+TEST(IrParserTest, ParseLimitsAllowsSmallProcDiamondDagAtInstanceLimit) {
+  XLS_EXPECT_OK(Parser::ParsePackage(
+      kSmallProcDagIr, std::nullopt,
+      ParseLimits{.package_limits = {.max_elaborated_instances = 7}}));
+}
+
+TEST(IrParserTest, ParseLimitsRejectsSmallProcDiamondDagOverInstanceLimit) {
+  EXPECT_THAT(
+      Parser::ParsePackage(
+          kSmallProcDagIr, std::nullopt,
+          ParseLimits{.package_limits = {.max_elaborated_instances = 6}}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Proc `p2` elaboration exceeds maximum 6 instances")));
+}
+
+// Single top new-style proc has 1 elaborated instance.
+TEST(IrParserTest, ParseLimitsAllowsSingleTopProcAtInstanceLimitOne) {
+  XLS_EXPECT_OK(Parser::ParsePackage(
+      kSingleTopProcIr, std::nullopt,
+      ParseLimits{.package_limits = {.max_elaborated_instances = 1}}));
+}
+
+TEST(IrParserTest, ParseLimitsRejectsSingleTopProcAtInstanceLimitZero) {
+  EXPECT_THAT(
+      Parser::ParsePackage(
+          kSingleTopProcIr, std::nullopt,
+          ParseLimits{.package_limits = {.max_elaborated_instances = 0}}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Proc `p` elaboration exceeds maximum 0 instances")));
+}
+
+// 31-level block diamond DAG (2^31 - 1 instances) must be rejected before
+// VerifyBlock elaborates it.
+TEST(IrParserTest, ParseLimitsRejectsDeepBlockDiamondDag) {
+  std::string block_dag_ir = MakeBlockDiamondDagIr(/*levels=*/30);
+  EXPECT_THAT(
+      Parser::ParsePackage(
+          block_dag_ir, std::nullopt,
+          ParseLimits{.package_limits = {.max_elaborated_instances = 100}}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("elaboration exceeds maximum 100 instances")));
+}
+
+// Exact boundary for a 3-level block diamond (7 instances).
+TEST(IrParserTest, ParseLimitsAllowsSmallBlockDiamondDagAtInstanceLimit) {
+  XLS_EXPECT_OK(Parser::ParsePackage(
+      kSmallBlockDagIr, std::nullopt,
+      ParseLimits{.package_limits = {.max_elaborated_instances = 7}}));
+}
+
+TEST(IrParserTest, ParseLimitsRejectsSmallBlockDiamondDagOverInstanceLimit) {
+  EXPECT_THAT(
+      Parser::ParsePackage(
+          kSmallBlockDagIr, std::nullopt,
+          ParseLimits{.package_limits = {.max_elaborated_instances = 6}}),
+      StatusIs(
+          absl::StatusCode::kInvalidArgument,
+          HasSubstr("Block `b2` elaboration exceeds maximum 6 instances")));
+}
+
+// ParsePackageWithEntry also enforces max_elaborated_instances before
+// verification.
+TEST(IrParserTest, ParseLimitsParsePackageWithEntryRejectsDeepBlockDiamondDag) {
+  std::string block_dag_with_fn =
+      absl::StrCat(MakeBlockDiamondDagIr(/*levels=*/30),
+                   "fn entry() -> bits[1] {\n"
+                   "  ret literal.1: bits[1] = literal(value=0, id=1)\n}\n");
+  EXPECT_THAT(
+      Parser::ParsePackageWithEntry(
+          block_dag_with_fn, "entry", std::nullopt,
+          ParseLimits{.package_limits = {.max_elaborated_instances = 100}}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("elaboration exceeds maximum 100 instances")));
+}
+
+// Non-block instantiations count as leaf BlockInstances (parent + leaf = 2).
+TEST(IrParserTest, ParseLimitsAllowsFifoInstantiationAtInstanceLimit) {
+  XLS_EXPECT_OK(Parser::ParsePackageNoVerify(
+      kFifoInstIr, std::nullopt, std::nullopt,
+      ParseLimits{.package_limits = {.max_elaborated_instances = 2}}));
+}
+
+TEST(IrParserTest, ParseLimitsRejectsFifoInstantiationOverInstanceLimit) {
+  EXPECT_THAT(
+      Parser::ParsePackageNoVerify(
+          kFifoInstIr, std::nullopt, std::nullopt,
+          ParseLimits{.package_limits = {.max_elaborated_instances = 1}}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Block `b` elaboration exceeds maximum 1 instances")));
+}
+
+// Non-top new-style proc instantiation DAGs are also bounded.
+TEST(IrParserTest, ParseLimitsRejectsDeepNonTopProcDiamondDag) {
+  std::string non_top_proc_dag_ir = MakeProcDiamondDagIr(/*levels=*/30,
+                                                         /*with_top=*/false);
+  EXPECT_THAT(
+      Parser::ParsePackageNoVerify(
+          non_top_proc_dag_ir, std::nullopt, std::nullopt,
+          ParseLimits{.package_limits = {.max_elaborated_instances = 100}}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("elaboration exceeds maximum 100 instances")));
+}
+
+TEST(IrParserTest, ParseLimitsAllowsProcHierarchyAtMaxHierarchyDepth) {
+  XLS_EXPECT_OK(Parser::ParsePackage(
+      kSmallProcDagIr, std::nullopt,
+      ParseLimits{.package_limits = {.max_hierarchy_depth = 2}}));
+}
+
+TEST(IrParserTest, ParseLimitsRejectsProcHierarchyExceedingMaxHierarchyDepth) {
+  EXPECT_THAT(
+      Parser::ParsePackage(
+          kSmallProcDagIr, std::nullopt,
+          ParseLimits{.package_limits = {.max_hierarchy_depth = 1}}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("elaboration nesting depth exceeds maximum 1")));
+}
+
+TEST(IrParserTest, ParseLimitsAllowsBlockHierarchyAtMaxHierarchyDepth) {
+  XLS_EXPECT_OK(Parser::ParsePackage(
+      kSmallBlockDagIr, std::nullopt,
+      ParseLimits{.package_limits = {.max_hierarchy_depth = 2}}));
+}
+
+TEST(IrParserTest, ParseLimitsRejectsBlockHierarchyExceedingMaxHierarchyDepth) {
+  EXPECT_THAT(
+      Parser::ParsePackage(
+          kSmallBlockDagIr, std::nullopt,
+          ParseLimits{.package_limits = {.max_hierarchy_depth = 1}}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("elaboration nesting depth exceeds maximum 1")));
+}
+
+// Deep linear proc chain with large max_elaborated_instances is bounded by
+// package_limits.max_hierarchy_depth before recursive elaboration runs.
+TEST(IrParserTest,
+     ParseLimitsRejectsDeepLinearProcChainExceedingMaxHierarchyDepth) {
+  std::string proc_chain_ir = MakeProcLinearChainIr(/*levels=*/40);
+  EXPECT_THAT(
+      Parser::ParsePackage(
+          proc_chain_ir, std::nullopt,
+          ParseLimits{.package_limits = {.max_hierarchy_depth = 16,
+                                         .max_elaborated_instances = 100000}}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("elaboration nesting depth exceeds maximum 16")));
+}
+
+constexpr std::string_view kFunctionCallChainIr = R"(package test
+
+fn f0(x: bits[8]) -> bits[8] {
+  ret not.1: bits[8] = not(x)
+}
+
+fn f1(x: bits[8]) -> bits[8] {
+  ret invoke.2: bits[8] = invoke(x, to_apply=f0)
+}
+
+fn f2(x: bits[8]) -> bits[8] {
+  ret invoke.3: bits[8] = invoke(x, to_apply=f1)
+}
+
+top fn f3(x: bits[8]) -> bits[8] {
+  ret invoke.4: bits[8] = invoke(x, to_apply=f2)
+}
+)";
+
+TEST(IrParserTest, ParseLimitsAllowsFunctionCallChainAtMaxHierarchyDepth) {
+  XLS_EXPECT_OK(Parser::ParsePackage(
+      kFunctionCallChainIr, std::nullopt,
+      ParseLimits{.package_limits = {.max_hierarchy_depth = 3}}));
+}
+
+TEST(IrParserTest,
+     ParseLimitsRejectsFunctionCallChainExceedingMaxHierarchyDepth) {
+  EXPECT_THAT(
+      Parser::ParsePackage(
+          kFunctionCallChainIr, std::nullopt,
+          ParseLimits{.package_limits = {.max_hierarchy_depth = 2}}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("elaboration nesting depth exceeds maximum 2")));
+}
+
+TEST(IrParserTest, ParseLimitsTypeDepthDoesNotRestrictCallHierarchyDepth) {
+  XLS_EXPECT_OK(
+      Parser::ParsePackage(kFunctionCallChainIr, std::nullopt,
+                           ParseLimits{.type_limits = {.max_depth = 0}}));
+}
+
+TEST(IrParserTest, ParseLimitsHierarchyDepthDoesNotRestrictTypeDepth) {
+  constexpr std::string_view kNestedTypeIr = R"(package test
+top fn f(x: (((bits[8])))) -> (((bits[8]))) {
+  ret x: (((bits[8]))) = param(name=x)
+}
+)";
+  XLS_EXPECT_OK(Parser::ParsePackage(
+      kNestedTypeIr, std::nullopt,
+      ParseLimits{.package_limits = {.max_hierarchy_depth = 0}}));
+}
+
+TEST(IrParserTest, ParseLimitsAllowsPackageAtMaxFunctionBases) {
+  XLS_EXPECT_OK(Parser::ParsePackage(
+      kFunctionCallChainIr, std::nullopt,
+      ParseLimits{.package_limits = {.max_function_bases = 4}}));
+}
+
+TEST(IrParserTest, ParseLimitsRejectsPackageExceedingMaxFunctionBases) {
+  EXPECT_THAT(
+      Parser::ParsePackage(
+          kFunctionCallChainIr, std::nullopt,
+          ParseLimits{.package_limits = {.max_function_bases = 3}}),
+      StatusIs(
+          absl::StatusCode::kInvalidArgument,
+          HasSubstr("Package function/proc/block count exceeds maximum 3")));
+}
+
+TEST(IrParserTest, ParseLimitsUntrustedDefaultsSetsAllBounds) {
+  constexpr ParseLimits kDefaults = ParseLimits::UntrustedDefaults();
+  EXPECT_FALSE(kDefaults.allow_blocks);
+  EXPECT_FALSE(kDefaults.allow_scheduled);
+  EXPECT_TRUE(kDefaults.max_input_bytes.has_value());
+  EXPECT_TRUE(kDefaults.max_decimal_literal_digits.has_value());
+  EXPECT_TRUE(kDefaults.type_limits.max_depth.has_value());
+  EXPECT_TRUE(kDefaults.type_limits.max_bit_width.has_value());
+  EXPECT_TRUE(kDefaults.type_limits.max_flat_bits.has_value());
+  EXPECT_TRUE(kDefaults.type_limits.max_value_nodes.has_value());
+  EXPECT_TRUE(kDefaults.type_limits.max_tree_nodes.has_value());
+  EXPECT_TRUE(kDefaults.package_limits.max_function_bases.has_value());
+  EXPECT_TRUE(kDefaults.package_limits.max_hierarchy_depth.has_value());
+  EXPECT_TRUE(kDefaults.package_limits.max_node_id.has_value());
+  EXPECT_TRUE(kDefaults.package_limits.max_elaborated_instances.has_value());
+  EXPECT_TRUE(kDefaults.package_limits.max_total_literal_bits.has_value());
+  EXPECT_TRUE(
+      kDefaults.package_limits.max_total_literal_value_nodes.has_value());
+}
+
+TEST(IrParserTest, ParseLimitsUntrustedDefaultsAllowsSimpleFunction) {
+  XLS_EXPECT_OK(Parser::ParsePackage(kSimpleParseLimitsIr, std::nullopt,
+                                     ParseLimits::UntrustedDefaults()));
+}
+
+TEST(IrParserTest, ParseLimitsUntrustedDefaultsRejectsBlocks) {
+  EXPECT_THAT(Parser::ParsePackage("package test\nblock b() {}\n", std::nullopt,
+                                   ParseLimits::UntrustedDefaults()),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Block declarations are disallowed")));
+}
+
+TEST(IrParserTest, ParseLimitsUntrustedDefaultsRejectsScheduledBlocks) {
+  EXPECT_THAT(
+      Parser::ParsePackage("package test\nscheduled_block b() {}\n",
+                           std::nullopt, ParseLimits::UntrustedDefaults()),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Scheduled block declarations are disallowed")));
+}
+
+// scheduled_block `ret` without `source fn` returns InvalidArgumentError
+// instead of hitting a CHECK failure.
+TEST(IrParserTest, ScheduledBlockRetWithoutSourceFnRejected) {
+  constexpr std::string_view kSchedBlockRetNoSourceIr = R"(package test
+scheduled_block b() {
+  x: bits[8] = literal(value=0, id=1)
+  ret x
+}
+)";
+  EXPECT_THAT(Parser::ParsePackageNoVerify(kSchedBlockRetNoSourceIr),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("function source")));
+}
+
+// scheduled_block `ret` with `source proc` returns InvalidArgumentError
+// instead of hitting a CHECK failure.
+TEST(IrParserTest, ScheduledBlockRetWithSourceProcRejected) {
+  constexpr std::string_view kSchedBlockRetProcSourceIr = R"(package test
+scheduled_block b() {
+  source proc foo(__state: bits[8], init={0}) {
+  }
+  x: bits[8] = literal(value=0, id=1)
+  ret x
+}
+)";
+  EXPECT_THAT(Parser::ParsePackageNoVerify(kSchedBlockRetProcSourceIr),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("function source")));
+}
+
 }  // namespace xls

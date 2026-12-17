@@ -145,6 +145,7 @@ absl::StatusOr<Type*> TypeManager::GetTypeFromProto(const TypeProto& proto) {
       XLS_ASSIGN_OR_RETURN(Type * element, GetTypeFromProto(element_proto));
       elements.push_back(element);
     }
+    XLS_RETURN_IF_ERROR(ValidateTupleTypeLimits(elements));
     return GetTupleType(elements);
   }
   if (proto.type_enum() == TypeProto::ARRAY) {
@@ -158,6 +159,8 @@ absl::StatusOr<Type*> TypeManager::GetTypeFromProto(const TypeProto& proto) {
     }
     XLS_ASSIGN_OR_RETURN(Type * element_type,
                          GetTypeFromProto(proto.array_element()));
+    XLS_RETURN_IF_ERROR(
+        ValidateArrayTypeLimits(proto.array_size(), element_type));
     return GetArrayType(proto.array_size(), element_type);
   }
   if (proto.type_enum() == TypeProto::TOKEN) {

@@ -15,6 +15,7 @@
 #include "xls/ir/verify_node.h"
 
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 
@@ -181,17 +182,27 @@ class NodeChecker : public DfsVisitor {
             receive->channel_name(), receive->GetName()));
       }
     }
-    Type* expected_type =
-        receive->is_blocking()
-            ? receive->package()->GetTupleType(
-                  {receive->package()->GetTokenType(), channel_type})
-            : receive->package()->GetTupleType(
-                  {receive->package()->GetTokenType(), channel_type,
-                   receive->package()->GetBitsType(1)});
-    if (receive->GetType() != expected_type) {
+    Package* package = receive->package();
+    bool type_matches = false;
+    if (receive->GetType()->IsTuple()) {
+      const TupleType* tuple_type = receive->GetType()->AsTupleOrDie();
+      if (receive->is_blocking()) {
+        type_matches = tuple_type->size() == 2 &&
+                       tuple_type->element_type(0) == package->GetTokenType() &&
+                       tuple_type->element_type(1) == channel_type;
+      } else {
+        type_matches = tuple_type->size() == 3 &&
+                       tuple_type->element_type(0) == package->GetTokenType() &&
+                       tuple_type->element_type(1) == channel_type &&
+                       tuple_type->element_type(2) == package->GetBitsType(1);
+      }
+    }
+    if (!type_matches) {
       return absl::InternalError(absl::StrFormat(
-          "Expected %s to have type %s, has type %s", receive->GetName(),
-          expected_type->ToString(), receive->GetType()->ToString()));
+          "Expected %s to have type (%s, %s%s), has type %s",
+          receive->GetName(), package->GetTokenType()->ToString(),
+          channel_type->ToString(), receive->is_blocking() ? "" : ", bits[1]",
+          receive->GetType()->ToString()));
     }
     return absl::OkStatus();
   }
@@ -271,14 +282,23 @@ class NodeChecker : public DfsVisitor {
           absl::StrFormat("Width of bit slice must be non-negative: %s",
                           bit_slice->ToString()));
     }
-    const int64_t bits_required = bit_slice->start() + bit_slice->width();
-    if (operand_type->bit_count() < bits_required) {
+    if (bit_slice->start() > operand_type->bit_count() ||
+        bit_slice->width() > operand_type->bit_count() - bit_slice->start()) {
+      if (bit_slice->start() <=
+          std::numeric_limits<int64_t>::max() - bit_slice->width()) {
+        const int64_t bits_required = bit_slice->start() + bit_slice->width();
+        return absl::InternalError(absl::StrFormat(
+            "Expected operand 0 of %s to have at least %d bits (start "
+            "%d + width %d), has only %d: %s",
+            bit_slice->GetName(), bits_required, bit_slice->start(),
+            bit_slice->width(), operand_type->bit_count(),
+            bit_slice->ToString()));
+      }
       return absl::InternalError(absl::StrFormat(
-          "Expected operand 0 of %s to have at least %d bits (start "
-          "%d + width %d), has only %d: %s",
-          bit_slice->GetName(), bits_required, bit_slice->start(),
-          bit_slice->width(), operand_type->bit_count(),
-          bit_slice->ToString()));
+          "Expected operand 0 of %s to have at least start %d + width %d bits "
+          "(overflows int64_t), has only %d: %s",
+          bit_slice->GetName(), bit_slice->start(), bit_slice->width(),
+          operand_type->bit_count(), bit_slice->ToString()));
     }
     return absl::OkStatus();
   }
@@ -323,7 +343,14 @@ class NodeChecker : public DfsVisitor {
     for (int64_t i = 0; i < concat->operand_count(); ++i) {
       Type* operand_type = concat->operand(i)->GetType();
       XLS_RETURN_IF_ERROR(ExpectHasBitsType(concat->operand(i)));
-      total_bits += operand_type->AsBitsOrDie()->bit_count();
+      int64_t operand_bits = operand_type->AsBitsOrDie()->bit_count();
+      if (operand_bits < 0 ||
+          operand_bits > std::numeric_limits<int64_t>::max() - total_bits) {
+        return absl::InternalError(
+            absl::StrFormat("Total bit count of concat %s overflows int64_t",
+                            concat->GetName()));
+      }
+      total_bits += operand_bits;
     }
     return ExpectHasBitsType(concat, /*expected_bit_count=*/total_bits);
   }
@@ -360,9 +387,18 @@ class NodeChecker : public DfsVisitor {
     Type* i_type = body->param(0)->GetType();
 
     int64_t trip_count = counted_for->trip_count();
-    int64_t max_i = counted_for->stride() * (trip_count - 1);
-    int64_t min_i_bits =
-        (trip_count <= 1) ? 1 : Bits::MinBitCountUnsigned(max_i);
+    int64_t stride = counted_for->stride();
+    XLS_RET_CHECK_GE(stride, 0);
+    int64_t min_i_bits = 1;
+    if (trip_count > 1) {
+      if (stride > std::numeric_limits<int64_t>::max() / (trip_count - 1)) {
+        return absl::InternalError(
+            absl::StrFormat("CountedFor stride %d * (trip_count - 1) (%d) "
+                            "overflows int64_t: %s",
+                            stride, trip_count - 1, counted_for->ToString()));
+      }
+      min_i_bits = Bits::MinBitCountUnsigned(stride * (trip_count - 1));
+    }
 
     if (!i_type->IsBits() || i_type->AsBitsOrDie()->bit_count() < min_i_bits) {
       return absl::InternalError(absl::StrFormat(
@@ -590,6 +626,16 @@ class NodeChecker : public DfsVisitor {
             array_concat->operand(0)->GetName(), array_concat->ToString()));
       }
 
+      if (operand_type->size() < 0) {
+        return absl::InternalError(absl::StrFormat(
+            "Array size of operand %d of array_concat %s is negative (%d)", i,
+            array_concat->GetName(), operand_type->size()));
+      }
+      if (operand_type->size() > std::numeric_limits<int64_t>::max() - size) {
+        return absl::InternalError(absl::StrFormat(
+            "Total array size of array_concat %s overflows int64_t",
+            array_concat->GetName()));
+      }
       size += operand_type->size();
     }
 
@@ -773,6 +819,11 @@ class NodeChecker : public DfsVisitor {
     XLS_RETURN_IF_ERROR(ExpectOperandCount(one_hot, 1));
     XLS_RETURN_IF_ERROR(ExpectOperandHasBitsType(one_hot, 0));
     int64_t operand_bit_count = one_hot->operand(0)->BitCountOrDie();
+    if (operand_bit_count == std::numeric_limits<int64_t>::max()) {
+      return absl::InternalError(absl::StrFormat(
+          "Operand bit count of %s overflows output bit width: %s",
+          one_hot->GetName(), one_hot->ToString()));
+    }
     // The output of one_hot should be one wider than the input to account for
     // the default value.
     return ExpectHasBitsType(one_hot, operand_bit_count + 1);

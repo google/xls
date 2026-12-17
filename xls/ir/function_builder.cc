@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <ostream>
@@ -110,6 +111,15 @@ SendChannelRef ResolveBSendChannelRef(BSendChannelRef ref) {
           },
       },
       ref);
+}
+
+absl::Status ValidateReceiveReturnType(Package* package, Type* payload_type,
+                                       bool is_blocking) {
+  if (is_blocking) {
+    return ValidateTupleTypeLimits({package->GetTokenType(), payload_type});
+  }
+  return ValidateTupleTypeLimits(
+      {package->GetTokenType(), payload_type, package->GetBitsType(1)});
 }
 }  // namespace
 Type* BValue::GetType() const {
@@ -289,6 +299,10 @@ BValue BuilderBase::OneHot(BValue input, LsbOrMsb priority,
                         input.GetType()->ToString()),
         loc);
   }
+  if (input.GetType()->AsBitsOrDie()->bit_count() ==
+      std::numeric_limits<int64_t>::max()) {
+    return SetError("One-hot output bit width overflows int64_t", loc);
+  }
   return AddNode<xls::OneHot>(loc, input.node(), priority, name);
 }
 
@@ -454,9 +468,16 @@ BValue BuilderBase::Tuple(absl::Span<const BValue> elements,
     return BValue();
   }
   std::vector<Node*> nodes;
+  std::vector<Type*> element_types;
   nodes.reserve(elements.size());
+  element_types.reserve(elements.size());
   for (const BValue& value : elements) {
     nodes.push_back(value.node());
+    element_types.push_back(GetType(value));
+  }
+  if (absl::Status status = ValidateTupleTypeLimits(element_types);
+      !status.ok()) {
+    return SetError(status.message(), loc);
   }
   return AddNode<xls::Tuple>(loc, nodes, name);
 }
@@ -465,6 +486,11 @@ BValue BuilderBase::Array(absl::Span<const BValue> elements, Type* element_type,
                           const SourceInfo& loc, std::string_view name) {
   if (ErrorPending()) {
     return BValue();
+  }
+  if (absl::Status status = ValidateArrayTypeLimits(
+          static_cast<int64_t>(elements.size()), element_type);
+      !status.ok()) {
+    return SetError(status.message(), loc);
   }
   std::vector<Node*> nodes;
   nodes.reserve(elements.size());
@@ -496,7 +522,7 @@ BValue BuilderBase::TupleIndex(BValue arg, int64_t idx, const SourceInfo& loc,
   }
 
   const TupleType* tuple_type = arg_type->AsTupleOrDie();
-  if (idx >= tuple_type->size()) {
+  if (idx < 0 || idx >= tuple_type->size()) {
     return SetError(
         absl::StrFormat("Tuple index %d out of range for tuple type %s", idx,
                         tuple_type->ToString()),
@@ -525,6 +551,21 @@ BValue BuilderBase::Map(BValue operand, Function* to_apply,
                         const SourceInfo& loc, std::string_view name) {
   if (ErrorPending()) {
     return BValue();
+  }
+  if (!GetType(operand)->IsArray()) {
+    return SetError(
+        absl::StrFormat("Operand of map must be array-typed, is type: %s",
+                        GetType(operand)->ToString()),
+        loc);
+  }
+  if (to_apply == nullptr || to_apply->return_value() == nullptr) {
+    return SetError("Map applied function must have a return value", loc);
+  }
+  if (absl::Status status =
+          ValidateArrayTypeLimits(GetType(operand)->AsArrayOrDie()->size(),
+                                  to_apply->return_value()->GetType());
+      !status.ok()) {
+    return SetError(status.message(), loc);
   }
   return AddNode<xls::Map>(loc, operand.node(), to_apply, name);
 }
@@ -577,7 +618,7 @@ BValue BuilderBase::ArraySlice(BValue array, BValue start, int64_t width,
   if (ErrorPending()) {
     return BValue();
   }
-  if (width == 0) {
+  if (width <= 0) {
     return SetError("Array slice operation must have width > 0", loc);
   }
   if (!array.node()->GetType()->IsArray()) {
@@ -591,6 +632,11 @@ BValue BuilderBase::ArraySlice(BValue array, BValue start, int64_t width,
                                     "be bits types, start is: %s",
                                     start.node()->GetType()->ToString()),
                     loc);
+  }
+  if (absl::Status status = ValidateArrayTypeLimits(
+          width, array.node()->GetType()->AsArrayOrDie()->element_type());
+      !status.ok()) {
+    return SetError(status.message(), loc);
   }
 
   return AddNode<xls::ArraySlice>(loc, array.node(), start.node(), width, name);
@@ -650,9 +696,13 @@ BValue BuilderBase::ArrayConcat(absl::Span<const BValue> operands,
   if (ErrorPending()) {
     return BValue();
   }
+  if (operands.empty()) {
+    return SetError("ArrayConcat requires at least one operand", loc);
+  }
 
   std::vector<Node*> node_operands;
   Type* zeroth_element_type = nullptr;
+  int64_t total_size = 0;
 
   for (const BValue operand : operands) {
     node_operands.push_back(operand.node());
@@ -678,6 +728,22 @@ BValue BuilderBase::ArrayConcat(absl::Span<const BValue> operands,
               zeroth_element_type->ToString()),
           loc);
     }
+    if (operand_type->size() < 0) {
+      return SetError(absl::StrFormat("Array size must be non-negative; "
+                                      "found %d",
+                                      operand_type->size()),
+                      loc);
+    }
+    if (operand_type->size() >
+        std::numeric_limits<int64_t>::max() - total_size) {
+      return SetError("Total array-concat size overflows int64_t", loc);
+    }
+    total_size += operand_type->size();
+  }
+  if (absl::Status status =
+          ValidateArrayTypeLimits(total_size, zeroth_element_type);
+      !status.ok()) {
+    return SetError(status.message(), loc);
   }
 
   return AddNode<xls::ArrayConcat>(loc, node_operands, name);
@@ -704,6 +770,12 @@ BValue BuilderBase::SignExtend(BValue arg, int64_t new_bit_count,
   if (ErrorPending()) {
     return BValue();
   }
+  if (new_bit_count < 0) {
+    return SetError(absl::StrFormat("SignExtend new_bit_count must be "
+                                    "non-negative; got %d",
+                                    new_bit_count),
+                    loc);
+  }
   return AddNode<xls::ExtendOp>(loc, arg.node(), new_bit_count, Op::kSignExt,
                                 name);
 }
@@ -713,6 +785,12 @@ BValue BuilderBase::ZeroExtend(BValue arg, int64_t new_bit_count,
   if (ErrorPending()) {
     return BValue();
   }
+  if (new_bit_count < 0) {
+    return SetError(absl::StrFormat("ZeroExtend new_bit_count must be "
+                                    "non-negative; got %d",
+                                    new_bit_count),
+                    loc);
+  }
   return AddNode<xls::ExtendOp>(loc, arg.node(), new_bit_count, Op::kZeroExt,
                                 name);
 }
@@ -721,6 +799,11 @@ BValue BuilderBase::BitSlice(BValue arg, int64_t start, int64_t width,
                              const SourceInfo& loc, std::string_view name) {
   if (ErrorPending()) {
     return BValue();
+  }
+  if (width < 0) {
+    return SetError(
+        absl::StrFormat("BitSlice width must be non-negative; got %d", width),
+        loc);
   }
   return AddNode<xls::BitSlice>(loc, arg.node(), start, width, name);
 }
@@ -740,6 +823,12 @@ BValue BuilderBase::DynamicBitSlice(BValue arg, BValue start, int64_t width,
                                     std::string_view name) {
   if (ErrorPending()) {
     return BValue();
+  }
+  if (width < 0) {
+    return SetError(
+        absl::StrFormat("DynamicBitSlice width must be non-negative; got %d",
+                        width),
+        loc);
   }
   return AddNode<xls::DynamicBitSlice>(loc, arg.node(), start.node(), width,
                                        name);
@@ -795,6 +884,11 @@ BValue BuilderBase::Decode(BValue arg, std::optional<int64_t> width,
         absl::StrFormat(
             "Decode argument width be no greater than 16-bits; is %d bits",
             arg_width),
+        loc);
+  }
+  if (width.has_value() && *width < 0) {
+    return SetError(
+        absl::StrFormat("Decode width must be non-negative; got %d", *width),
         loc);
   }
   return AddNode<xls::Decode>(
@@ -1082,6 +1176,7 @@ BValue BuilderBase::Concat(absl::Span<const BValue> operands,
     return BValue();
   }
   std::vector<Node*> node_operands;
+  int64_t total_bits = 0;
   for (const BValue operand : operands) {
     node_operands.push_back(operand.node());
     if (!operand.node()->GetType()->IsBits()) {
@@ -1092,6 +1187,12 @@ BValue BuilderBase::Concat(absl::Span<const BValue> operands,
               operand.node()->GetType()->ToString()),
           loc);
     }
+    int64_t operand_bits =
+        operand.node()->GetType()->AsBitsOrDie()->bit_count();
+    if (operand_bits > std::numeric_limits<int64_t>::max() - total_bits) {
+      return SetError("Total bit count of concat overflows int64_t", loc);
+    }
+    total_bits += operand_bits;
   }
   return AddNode<xls::Concat>(loc, node_operands, name);
 }
@@ -1109,10 +1210,15 @@ BValue BuilderBase::Receive(BReceiveChannelRef channel, BValue token,
         loc);
   }
   ReceiveChannelRef raw_channel = ResolveBReceiveChannelRef(channel);
+  Type* payload_type = ChannelRefType(raw_channel);
+  if (absl::Status status = ValidateReceiveReturnType(package(), payload_type,
+                                                      /*is_blocking=*/true);
+      !status.ok()) {
+    return SetError(status.message(), loc);
+  }
   return AddNode<xls::Receive>(loc, token.node(), /*predicate=*/std::nullopt,
                                ChannelRefName(raw_channel),
-                               /*is_blocking=*/true,
-                               ChannelRefType(raw_channel), name);
+                               /*is_blocking=*/true, payload_type, name);
 }
 
 BValue BuilderBase::ReceiveNonBlocking(BReceiveChannelRef channel, BValue token,
@@ -1129,10 +1235,15 @@ BValue BuilderBase::ReceiveNonBlocking(BReceiveChannelRef channel, BValue token,
         loc);
   }
   ReceiveChannelRef raw_channel = ResolveBReceiveChannelRef(channel);
+  Type* payload_type = ChannelRefType(raw_channel);
+  if (absl::Status status = ValidateReceiveReturnType(package(), payload_type,
+                                                      /*is_blocking=*/false);
+      !status.ok()) {
+    return SetError(status.message(), loc);
+  }
   return AddNode<xls::Receive>(loc, token.node(), /*predicate=*/std::nullopt,
                                ChannelRefName(raw_channel),
-                               /*is_blocking=*/false,
-                               ChannelRefType(raw_channel), name);
+                               /*is_blocking=*/false, payload_type, name);
 }
 
 BValue BuilderBase::ReceiveIf(BReceiveChannelRef channel, BValue token,
@@ -1157,9 +1268,15 @@ BValue BuilderBase::ReceiveIf(BReceiveChannelRef channel, BValue token,
         loc);
   }
   ReceiveChannelRef raw_channel = ResolveBReceiveChannelRef(channel);
-  return AddNode<xls::Receive>(
-      loc, token.node(), pred.node(), ChannelRefName(raw_channel),
-      /*is_blocking=*/true, ChannelRefType(raw_channel), name);
+  Type* payload_type = ChannelRefType(raw_channel);
+  if (absl::Status status = ValidateReceiveReturnType(package(), payload_type,
+                                                      /*is_blocking=*/true);
+      !status.ok()) {
+    return SetError(status.message(), loc);
+  }
+  return AddNode<xls::Receive>(loc, token.node(), pred.node(),
+                               ChannelRefName(raw_channel),
+                               /*is_blocking=*/true, payload_type, name);
 }
 
 BValue BuilderBase::ReceiveIfNonBlocking(BReceiveChannelRef channel,
@@ -1185,9 +1302,15 @@ BValue BuilderBase::ReceiveIfNonBlocking(BReceiveChannelRef channel,
         loc);
   }
   ReceiveChannelRef raw_channel = ResolveBReceiveChannelRef(channel);
-  return AddNode<xls::Receive>(
-      loc, token.node(), pred.node(), ChannelRefName(raw_channel),
-      /*is_blocking=*/false, ChannelRefType(raw_channel), name);
+  Type* payload_type = ChannelRefType(raw_channel);
+  if (absl::Status status = ValidateReceiveReturnType(package(), payload_type,
+                                                      /*is_blocking=*/false);
+      !status.ok()) {
+    return SetError(status.message(), loc);
+  }
+  return AddNode<xls::Receive>(loc, token.node(), pred.node(),
+                               ChannelRefName(raw_channel),
+                               /*is_blocking=*/false, payload_type, name);
 }
 
 BValue BuilderBase::Send(BSendChannelRef channel, BValue token, BValue data,
@@ -1370,6 +1493,9 @@ absl::StatusOr<Function*> FunctionBuilder::Build() {
   if (function_ == nullptr) {
     return absl::FailedPreconditionError(
         "Cannot build function multiple times");
+  }
+  if (ErrorPending()) {
+    return GetError();
   }
   if (function_->node_count() == 0) {
     return absl::InvalidArgumentError("Function cannot be empty");
@@ -1653,6 +1779,9 @@ absl::StatusOr<Proc*> ProcBuilder::Build() {
 }
 
 absl::StatusOr<Proc*> ProcBuilder::Build(absl::Span<const BValue> next_state) {
+  if (ErrorPending()) {
+    return GetError();
+  }
   if (!next_state.empty()) {
     if (next_state.size() != state_elements_.size()) {
       return absl::InvalidArgumentError(
@@ -1808,6 +1937,12 @@ BValue BuilderBase::AddArithOp(Op op, BValue lhs, BValue rhs,
     }
     width = lhs.BitCountOrDie();
   }
+  if (width < 0) {
+    return SetError(absl::StrFormat("Arithmetic result width must be "
+                                    "non-negative; got %d",
+                                    width),
+                    loc);
+  }
   return AddNode<ArithOp>(loc, lhs.node(), rhs.node(), width, op, name);
 }
 
@@ -1839,6 +1974,15 @@ BValue BuilderBase::AddPartialProductOp(Op op, BValue lhs, BValue rhs,
           loc);
     }
     width = lhs.BitCountOrDie();
+  }
+  if (width < 0) {
+    return SetError(absl::StrFormat("Partial product result width must be "
+                                    "non-negative; got %d",
+                                    width),
+                    loc);
+  }
+  if (width > std::numeric_limits<int64_t>::max() / 2) {
+    return SetError("Tuple type flat bit count overflows int64_t", loc);
   }
   return AddNode<PartialProductOp>(loc, lhs.node(), rhs.node(), width, op,
                                    name);
@@ -1896,6 +2040,11 @@ BValue BuilderBase::AddNaryOp(Op op, absl::Span<const BValue> args,
     return SetError(absl::StrFormat("Op %s is not a operation of class NaryOp",
                                     OpToString(op)),
                     loc);
+  }
+  if (args.empty()) {
+    return SetError(
+        absl::StrFormat("Expected at least 1 operand for %s", OpToString(op)),
+        loc);
   }
   std::vector<Node*> nodes;
   for (const BValue& bvalue : args) {

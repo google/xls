@@ -15,6 +15,7 @@
 #include "xls/ir/type.h"
 
 #include <cstdint>
+#include <limits>
 
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
@@ -23,6 +24,7 @@
 #include "absl/status/status_matchers.h"
 #include "xls/common/status/matchers.h"
 #include "xls/ir/type_manager.h"
+#include "xls/ir/xls_type.pb.h"
 
 namespace xls {
 namespace {
@@ -365,6 +367,115 @@ TEST(TypeTest, StructuralMetadataDeeplyNestedType) {
               Pair(&inner_tuple, int64_t{0}));
   EXPECT_THAT(deep_type.GetSubtypeAndOffset({1, 0}),
               Pair(&inner_arr, int64_t{3}));
+}
+
+TEST(TypeTest, ZeroLeafLargeArrayConstructsInConstantTime) {
+  TupleType empty_tuple({});
+  ArrayType huge_empty(std::numeric_limits<int64_t>::max(), &empty_tuple);
+  EXPECT_EQ(huge_empty.size(), std::numeric_limits<int64_t>::max());
+  EXPECT_EQ(huge_empty.GetFlatBitCount(), 0);
+  EXPECT_EQ(huge_empty.leaf_count(), 0);
+}
+
+TEST(TypeTest, ValidateArrayTypeLimitsAllowsInt64MaxZeroLeafElements) {
+  TupleType empty_tuple({});
+  XLS_EXPECT_OK(ValidateArrayTypeLimits(std::numeric_limits<int64_t>::max(),
+                                        &empty_tuple));
+}
+
+TEST(TypeTest, ValidateArrayTypeLimitsRejectsNullElementType) {
+  EXPECT_THAT(ValidateArrayTypeLimits(0, nullptr),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Array element type must not be null")));
+}
+
+TEST(TypeTest, ValidateTupleTypeLimitsRejectsNullElementType) {
+  BitsType b0(0);
+  EXPECT_THAT(ValidateTupleTypeLimits({&b0, nullptr}),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Tuple element type must not be null")));
+}
+
+TEST(TypeTest, ValidateArrayTypeLimitsRejectsNegativeSize) {
+  BitsType b0(0);
+  EXPECT_THAT(ValidateArrayTypeLimits(-1, &b0),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Array size must be non-negative")));
+}
+
+TEST(TypeTest, ValidateArrayTypeLimitsRejectsFlatBitCountOverflow) {
+  BitsType b_max(std::numeric_limits<int64_t>::max());
+  EXPECT_THAT(
+      ValidateArrayTypeLimits(2, &b_max),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Array type flat bit count overflows int64_t")));
+}
+
+TEST(TypeTest, ValidateArrayTypeLimitsRejectsLeafCountOverflow) {
+  BitsType b0(0);
+  EXPECT_THAT(ValidateArrayTypeLimits(std::numeric_limits<int64_t>::max(), &b0),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Array type leaf count exceeds maximum")));
+}
+
+TEST(TypeTest, ValidateTupleTypeLimitsRejectsFlatBitCountOverflow) {
+  BitsType b_max(std::numeric_limits<int64_t>::max());
+  EXPECT_THAT(
+      ValidateTupleTypeLimits({&b_max, &b_max}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Tuple type flat bit count overflows int64_t")));
+}
+
+TEST(TypeTest, ValidateTupleTypeLimitsAllowsMaxBitsWithZeroWidthElement) {
+  BitsType b0(0);
+  BitsType b_max(std::numeric_limits<int64_t>::max());
+  XLS_EXPECT_OK(ValidateTupleTypeLimits({&b_max, &b0}));
+}
+
+TEST(TypeTest, GetTypeFromProtoRejectsArrayFlatBitCountOverflow) {
+  TypeManager manager;
+  TypeProto array_proto;
+  array_proto.set_type_enum(TypeProto::ARRAY);
+  array_proto.set_array_size(2);
+  array_proto.mutable_array_element()->set_type_enum(TypeProto::BITS);
+  array_proto.mutable_array_element()->set_bit_count(
+      std::numeric_limits<int64_t>::max());
+  EXPECT_THAT(
+      manager.GetTypeFromProto(array_proto),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Array type flat bit count overflows int64_t")));
+}
+
+TEST(TypeTest, GetTypeFromProtoRejectsArrayLeafCountOverflow) {
+  TypeManager manager;
+  TypeProto array_proto;
+  array_proto.set_type_enum(TypeProto::ARRAY);
+  array_proto.set_array_size(std::numeric_limits<int64_t>::max());
+  array_proto.mutable_array_element()->set_type_enum(TypeProto::BITS);
+  array_proto.mutable_array_element()->set_bit_count(0);
+  EXPECT_THAT(manager.GetTypeFromProto(array_proto),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Array type leaf count exceeds maximum")));
+}
+
+TEST(TypeTest, GetTypeFromProtoRejectsTupleFlatBitCountOverflow) {
+  TypeManager manager;
+  TypeProto tuple_proto;
+  tuple_proto.set_type_enum(TypeProto::TUPLE);
+  for (int i = 0; i < 2; ++i) {
+    TypeProto* elem = tuple_proto.add_tuple_elements();
+    elem->set_type_enum(TypeProto::BITS);
+    elem->set_bit_count(std::numeric_limits<int64_t>::max());
+  }
+  EXPECT_THAT(
+      manager.GetTypeFromProto(tuple_proto),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Tuple type flat bit count overflows int64_t")));
+}
+
+TEST(TypeTest, ArrayTypeRejectsNegativeSize) {
+  BitsType b8(8);
+  EXPECT_DEATH(ArrayType(-1, &b8), "Array size must be non-negative");
 }
 
 }  // namespace

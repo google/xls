@@ -33,7 +33,9 @@
 namespace xls {
 namespace {
 
+using ::absl_testing::IsOkAndHolds;
 using ::absl_testing::StatusIs;
+using ::testing::HasSubstr;
 
 TEST(NumberParserTest, ParseNumbersAsUint64) {
   auto expect_uint64_value = [](std::string_view s, uint64_t expected) {
@@ -187,6 +189,96 @@ TEST(NumberParserTest, ParseNumberErrors) {
               StatusIs(absl::StatusCode::kInvalidArgument,
                        ::testing::HasSubstr(
                            "Value is not representable as an int64_t")));
+}
+
+TEST(NumberParserTest, ParseNumberAsInt64RejectsUppercaseHexPrefix) {
+  EXPECT_THAT(ParseNumberAsInt64("0X1").status(),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Invalid numeric base")));
+}
+
+TEST(NumberParserTest, ParseNumberAsInt64RejectsUppercaseBinaryPrefix) {
+  EXPECT_THAT(ParseNumberAsInt64("0B1").status(),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Invalid numeric base")));
+}
+
+TEST(NumberParserTest, ParseNumberAsInt64RejectsHugeDecimalWithoutBigInt) {
+  const std::string huge_decimal = "1" + std::string(100000, '0');
+  EXPECT_THAT(ParseNumberAsInt64(huge_decimal).status(),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Value is not representable as an int64_t")));
+}
+
+TEST(NumberParserTest, ParseNumberAsUint64RejectsHugeDecimalWithoutBigInt) {
+  const std::string huge_decimal = "1" + std::string(100000, '0');
+  EXPECT_THAT(ParseNumberAsUint64(huge_decimal).status(),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Value is not representable as an uint64_t")));
+}
+
+TEST(NumberParserTest, ParseNumberAsBoolRejectsHugeDecimalWithoutBigInt) {
+  const std::string huge_decimal = "1" + std::string(100000, '0');
+  EXPECT_THAT(ParseNumberAsBool(huge_decimal).status(),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Value is not representable as a bool")));
+}
+
+TEST(NumberParserTest, ParseNumberAsInt64NormalizesLeadingZeroHex) {
+  const std::string leading_zero_hex = "0x" + std::string(100000, '0') + "1";
+  EXPECT_THAT(ParseNumberAsInt64(leading_zero_hex), IsOkAndHolds(1));
+}
+
+TEST(NumberParserTest, ParseNumberAsUint64NormalizesLeadingZeroHex) {
+  const std::string leading_zero_hex = "0x" + std::string(100000, '0') + "1";
+  EXPECT_THAT(ParseNumberAsUint64(leading_zero_hex), IsOkAndHolds(1));
+}
+
+TEST(NumberParserTest, ParseNumberAsBoolNormalizesLeadingZeroHex) {
+  const std::string leading_zero_hex = "0x" + std::string(100000, '0') + "1";
+  EXPECT_THAT(ParseNumberAsBool(leading_zero_hex), IsOkAndHolds(true));
+}
+
+TEST(NumberParserTest, ParseNumberAsInt64NormalizesLeadingZeroBinary) {
+  const std::string leading_zero_bin = "0b" + std::string(100000, '0') + "1";
+  EXPECT_THAT(ParseNumberAsInt64(leading_zero_bin), IsOkAndHolds(1));
+}
+
+struct ValidBoolCase {
+  std::string_view name;
+  std::string_view input;
+  bool expected;
+};
+
+class ParseNumberAsBoolValidTest
+    : public ::testing::TestWithParam<ValidBoolCase> {};
+
+TEST_P(ParseNumberAsBoolValidTest, ParsesValidBoolLiteral) {
+  const ValidBoolCase& test_case = GetParam();
+  EXPECT_THAT(ParseNumberAsBool(test_case.input),
+              IsOkAndHolds(test_case.expected));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ValidBoolLiterals, ParseNumberAsBoolValidTest,
+    ::testing::Values(ValidBoolCase{"TrueKeyword", "true", true},
+                      ValidBoolCase{"FalseKeyword", "false", false},
+                      ValidBoolCase{"ZeroDigit", "0", false},
+                      ValidBoolCase{"OneDigit", "1", true}),
+    [](const ::testing::TestParamInfo<ValidBoolCase>& info) {
+      return std::string(info.param.name);
+    });
+
+TEST(NumberParserTest, ParseNumberAsBoolRejectsNegativeZero) {
+  EXPECT_THAT(ParseNumberAsBool("-0").status(),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Value is not representable as a bool")));
+}
+
+TEST(NumberParserTest, ParseNumberAsBoolRejectsOutOfRangeInteger) {
+  EXPECT_THAT(ParseNumberAsBool("2").status(),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Value is not representable as a bool")));
 }
 
 // Decimal numbers are parsed in chunks of up to 19 digits; exercise the chunk
