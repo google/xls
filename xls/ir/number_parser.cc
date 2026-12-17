@@ -159,14 +159,16 @@ absl::StatusOr<Bits> ParseUnsignedNumberWithoutPrefix(std::string_view input,
                                    bit_count);
 }
 
-absl::StatusOr<std::pair<Sign, Bits>> GetSignAndMagnitude(
+namespace {
+
+struct ParsedSignAndFormat {
+  Sign sign;
+  FormatPreference format;
+  std::string_view digits;
+};
+
+absl::StatusOr<ParsedSignAndFormat> ParseSignAndFormatPrefix(
     std::string_view input) {
-  // Literal numbers can be one of:
-  //   1) decimal numbers, eg '123'
-  //   2) binary numbers, eg '0b010101'
-  //   3) hexadecimal numbers, eg '0xdeadbeef'
-  // Binary and hexadecimal numbers can be arbitrarily large. Decimal numbers
-  // must fit in 64 bits.
   if (input.empty()) {
     return absl::InvalidArgumentError(
         absl::StrFormat("Cannot parse empty string as a number."));
@@ -202,10 +204,114 @@ absl::StatusOr<std::pair<Sign, Bits>> GetSignAndMagnitude(
     // On a decimal number, unspecified sign implies it's positive.
     sign = Sign::kPositive;
   }
+  return ParsedSignAndFormat{
+      .sign = sign,
+      .format = format,
+      .digits = numeric_substring,
+  };
+}
+
+struct ParsedUint64Magnitude {
+  Sign sign;
+  uint64_t magnitude;
+  bool overflow;
+};
+
+// Parses the sign and unsigned magnitude of a numeric literal directly into a
+// `uint64_t` (recording overflow instead of constructing an arbitrary-width
+// `Bits` value). Validates syntax identically to `GetSignAndMagnitude`.
+absl::StatusOr<ParsedUint64Magnitude> ParseSignAndUint64Magnitude(
+    std::string_view input) {
+  XLS_ASSIGN_OR_RETURN(ParsedSignAndFormat prefix,
+                       ParseSignAndFormatPrefix(input));
+  uint64_t base = 10;
+  switch (prefix.format) {
+    case FormatPreference::kUnsignedDecimal:
+      base = 10;
+      break;
+    case FormatPreference::kBinary:
+      base = 2;
+      break;
+    case FormatPreference::kHex:
+      base = 16;
+      break;
+    default:
+      return absl::InvalidArgumentError(
+          absl::StrFormat("Invalid format: %d", prefix.format));
+  }
+
+  bool has_digits = false;
+  uint64_t magnitude = 0;
+  bool overflow = false;
+  for (char c : prefix.digits) {
+    if (c == '_') {
+      continue;
+    }
+    has_digits = true;
+    uint64_t digit = 0;
+    if (prefix.format == FormatPreference::kUnsignedDecimal) {
+      if (c >= '0' && c <= '9') {
+        digit = static_cast<uint64_t>(c - '0');
+      } else {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "Could not convert %s to 32-bit decimal number", input));
+      }
+    } else if (prefix.format == FormatPreference::kBinary) {
+      if (c == '0' || c == '1') {
+        digit = static_cast<uint64_t>(c - '0');
+      } else {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "Could not convert %s to binary number: invalid digit '%c'", input,
+            c));
+      }
+    } else {
+      if (c >= '0' && c <= '9') {
+        digit = static_cast<uint64_t>(c - '0');
+      } else if (c >= 'a' && c <= 'f') {
+        digit = static_cast<uint64_t>(10 + (c - 'a'));
+      } else if (c >= 'A' && c <= 'F') {
+        digit = static_cast<uint64_t>(10 + (c - 'A'));
+      } else {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "Could not convert %s to hexadecimal number: invalid digit '%c'",
+            input, c));
+      }
+    }
+    if (!overflow) {
+      if (magnitude > (std::numeric_limits<uint64_t>::max() - digit) / base) {
+        overflow = true;
+      } else {
+        magnitude = magnitude * base + digit;
+      }
+    }
+  }
+  if (!has_digits) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Could not convert %s to a number", input));
+  }
+  return ParsedUint64Magnitude{
+      .sign = prefix.sign,
+      .magnitude = magnitude,
+      .overflow = overflow,
+  };
+}
+
+}  // namespace
+
+absl::StatusOr<std::pair<Sign, Bits>> GetSignAndMagnitude(
+    std::string_view input) {
+  // Literal numbers can be one of:
+  //   1) decimal numbers, eg '123'
+  //   2) binary numbers, eg '0b010101'
+  //   3) hexadecimal numbers, eg '0xdeadbeef'
+  // Binary and hexadecimal numbers can be arbitrarily large. Decimal numbers
+  // must fit in 64 bits.
+  XLS_ASSIGN_OR_RETURN(ParsedSignAndFormat prefix,
+                       ParseSignAndFormatPrefix(input));
   XLS_ASSIGN_OR_RETURN(Bits value,
-                       ParseUnsignedNumberHelper(numeric_substring, format,
+                       ParseUnsignedNumberHelper(prefix.digits, prefix.format,
                                                  /*orig_string=*/input));
-  return std::make_pair(sign, value);
+  return std::make_pair(prefix.sign, value);
 }
 
 absl::StatusOr<Bits> ParseNumber(std::string_view input) {
@@ -228,44 +334,40 @@ absl::StatusOr<Bits> ParseNumber(std::string_view input) {
 }
 
 absl::StatusOr<uint64_t> ParseNumberAsUint64(std::string_view input) {
-  XLS_ASSIGN_OR_RETURN((auto [sign, magnitude]), GetSignAndMagnitude(input));
-  bool is_negative = sign == Sign::kNegative;
-  if ((is_negative && !magnitude.IsZero()) || magnitude.bit_count() > 64) {
+  XLS_ASSIGN_OR_RETURN(ParsedUint64Magnitude parsed,
+                       ParseSignAndUint64Magnitude(input));
+  bool is_negative = parsed.sign == Sign::kNegative;
+  if (parsed.overflow || (is_negative && parsed.magnitude != 0)) {
     return absl::InvalidArgumentError(absl::StrFormat(
         "Value is not representable as an uint64_t: %s", input));
   }
-  return magnitude.ToUint64();
+  return parsed.magnitude;
 }
 
 absl::StatusOr<int64_t> ParseNumberAsInt64(std::string_view input) {
-  XLS_ASSIGN_OR_RETURN((auto [sign, magnitude]), GetSignAndMagnitude(input));
-  bool is_negative = sign == Sign::kNegative;
+  XLS_ASSIGN_OR_RETURN(ParsedUint64Magnitude parsed,
+                       ParseSignAndUint64Magnitude(input));
+  bool is_negative = parsed.sign == Sign::kNegative;
   auto not_representable = [&]() {
     return absl::InvalidArgumentError(
         absl::StrFormat("Value is not representable as an int64_t: %s", input));
   };
+  constexpr uint64_t kInt64Max =
+      static_cast<uint64_t>(std::numeric_limits<int64_t>::max());
+  constexpr uint64_t kInt64MinMagnitude = uint64_t{1} << 63;
   if (!is_negative) {
-    // A non-negative number must fit in 63 bits to be represented as a 64-bit
-    // twos-complement number.
-    if (magnitude.bit_count() > 63) {
+    if (parsed.overflow || parsed.magnitude > kInt64Max) {
       return not_representable();
     }
-    return bits_ops::ZeroExtend(magnitude, 64).ToInt64();
+    return static_cast<int64_t>(parsed.magnitude);
   }
-
-  // To be representable as a 64-bit twos -complement negative number the
-  // magnitude must be representable in 63 bits OR the magnitude must be equal
-  // to the magnitude of the most negative number (0x80000...).
-  if (magnitude.bit_count() >= 64) {
-    if ((magnitude.bit_count() == 64) && magnitude.msb() &&
-        (magnitude.PopCount() == 1)) {
-      return std::numeric_limits<int64_t>::min();
-    }
+  if (parsed.overflow || parsed.magnitude > kInt64MinMagnitude) {
     return not_representable();
   }
-  // At this point 'magnitude' is an unsigned number of 63 or fewer bits. Zero
-  // extend and negate for the result.
-  return bits_ops::Negate(bits_ops::ZeroExtend(magnitude, 64)).ToInt64();
+  if (parsed.magnitude == kInt64MinMagnitude) {
+    return std::numeric_limits<int64_t>::min();
+  }
+  return -static_cast<int64_t>(parsed.magnitude);
 }
 
 absl::StatusOr<bool> ParseNumberAsBool(std::string_view input) {
@@ -275,19 +377,14 @@ absl::StatusOr<bool> ParseNumberAsBool(std::string_view input) {
   if (input == "false") {
     return false;
   }
-  XLS_ASSIGN_OR_RETURN((auto [sign, magnitude]), GetSignAndMagnitude(input));
-  bool is_negative = sign == Sign::kNegative;
-  auto not_representable = [&]() {
+  XLS_ASSIGN_OR_RETURN(ParsedUint64Magnitude parsed,
+                       ParseSignAndUint64Magnitude(input));
+  if (parsed.sign == Sign::kNegative || parsed.overflow ||
+      parsed.magnitude > 1) {
     return absl::InvalidArgumentError(
         absl::StrFormat("Value is not representable as a bool: %s", input));
-  };
-  if (is_negative) {
-    return not_representable();
   }
-  if (magnitude.bit_count() > 1) {
-    return not_representable();
-  }
-  return magnitude.bit_count() > 0 && magnitude.Get(0);
+  return parsed.magnitude == 1;
 }
 
 }  // namespace xls

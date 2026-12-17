@@ -690,6 +690,7 @@ cc_library(
         "@abseil-cpp//absl/container:flat_hash_set",
         "@abseil-cpp//absl/container:inlined_vector",
         "@abseil-cpp//absl/container:linked_hash_map",
+        "@abseil-cpp//absl/functional:function_ref",
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/log:check",
         "@abseil-cpp//absl/log:vlog_is_on",
@@ -877,6 +878,22 @@ cc_library(
         "@abseil-cpp//absl/strings",
         "@abseil-cpp//absl/strings:str_format",
         "@abseil-cpp//absl/types:span",
+    ],
+)
+
+cc_library(
+    name = "ir_resource_limits",
+    hdrs = ["ir_resource_limits.h"],
+)
+
+cc_test(
+    name = "ir_resource_limits_test",
+    size = "small",
+    srcs = ["ir_resource_limits_test.cc"],
+    deps = [
+        ":ir_resource_limits",
+        "//xls/common:xls_gunit_main",
+        "@googletest//:gtest",
     ],
 )
 
@@ -1168,10 +1185,12 @@ cc_test(
     deps = [
         ":bits",
         ":channel",
+        ":channel_ops",
         ":function_builder",
         ":ir",
         ":ir_test_base",
         ":source_location",
+        ":type",
         ":value",
         ":verifier",
         "//xls/common:xls_gunit_main",
@@ -1271,6 +1290,7 @@ cc_test(
         ":ir_test_base",
         ":op",
         ":source_location",
+        ":state_element",
         ":value",
         ":verifier",
         "//xls/common:xls_gunit_main",
@@ -1339,6 +1359,7 @@ cc_test(
     deps = [
         ":type",
         ":type_manager",
+        ":xls_type_cc_proto",
         "//xls/common:xls_gunit_main",
         "//xls/common/status:matchers",
         "@abseil-cpp//absl/container:flat_hash_map",

@@ -14,8 +14,11 @@
 
 #include "xls/ir/type.h"
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <limits>
 #include <ostream>
 #include <string>
 #include <string_view>
@@ -23,6 +26,7 @@
 #include <vector>
 
 #include "absl/algorithm/container.h"
+#include "absl/container/inlined_vector.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/status/status.h"
@@ -30,6 +34,7 @@
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
+#include "absl/types/span.h"
 #include "cppitertools/enumerate.hpp"
 #include "xls/common/status/ret_check.h"
 #include "xls/ir/xls_type.pb.h"
@@ -264,9 +269,10 @@ TokenType& TokenType::operator=(TokenType&& other) {
 
 TupleType::TupleType(absl::Span<Type* const> members)
     : Type(TypeKind::kTuple), members_(members.begin(), members.end()) {
+  CHECK_OK(ValidateTupleTypeLimits(members));
   bit_count_ = 0;
   int64_t leaf_count = absl::c_accumulate(
-      members, 0,
+      members, int64_t{0},
       [](int64_t sum, Type* member) { return sum + member->leaf_count(); });
   leaf_types_.reserve(leaf_count);
   tree_index_vectors_.reserve(leaf_count);
@@ -287,18 +293,21 @@ TupleType::TupleType(absl::Span<Type* const> members)
 
 ArrayType::ArrayType(int64_t size, Type* element_type)
     : Type(TypeKind::kArray), size_(size), element_type_(element_type) {
+  CHECK_OK(ValidateArrayTypeLimits(size, element_type));
   bit_count_ = size * element_type->GetFlatBitCount();
 
-  leaf_types_.reserve(size * element_type->leaf_count());
-  tree_index_vectors_.reserve(size * element_type->leaf_count());
-  for (int64_t i = 0; i < size; ++i) {
-    absl::c_copy(element_type->leaf_types(), std::back_inserter(leaf_types_));
-    for (int64_t j = 0; j < element_type->leaf_count(); ++j) {
-      std::vector<int64_t>& tree_index = tree_index_vectors_.emplace_back();
-      tree_index.reserve(element_type->tree_index_vectors()[j].size() + 1);
-      tree_index.push_back(i);
-      absl::c_copy(element_type->tree_index_vectors()[j],
-                   std::back_inserter(tree_index));
+  if (size > 0 && element_type->leaf_count() > 0) {
+    leaf_types_.reserve(size * element_type->leaf_count());
+    tree_index_vectors_.reserve(size * element_type->leaf_count());
+    for (int64_t i = 0; i < size; ++i) {
+      absl::c_copy(element_type->leaf_types(), std::back_inserter(leaf_types_));
+      for (int64_t j = 0; j < element_type->leaf_count(); ++j) {
+        std::vector<int64_t>& tree_index = tree_index_vectors_.emplace_back();
+        tree_index.reserve(element_type->tree_index_vectors()[j].size() + 1);
+        tree_index.push_back(i);
+        absl::c_copy(element_type->tree_index_vectors()[j],
+                     std::back_inserter(tree_index));
+      }
     }
   }
 }
@@ -407,6 +416,72 @@ absl::StatusOr<Type*> InstantiationType::GetInputPortType(
     std::string_view name) const {
   XLS_RET_CHECK(input_types_.contains(name));
   return input_types_.at(name);
+}
+
+namespace {
+
+int64_t MaxTypeLeafCount() {
+  // Composite types eagerly reserve both `leaf_types_` and
+  // `tree_index_vectors_` to their total leaf count; exceeding either
+  // container's `max_size()` would trigger `std::length_error` / abort.
+  const size_t max_size =
+      std::min(absl::InlinedVector<Type*, 1>().max_size(),
+               absl::InlinedVector<std::vector<int64_t>, 1>().max_size());
+  return static_cast<int64_t>(
+      std::min<size_t>(max_size, std::numeric_limits<int64_t>::max()));
+}
+
+}  // namespace
+
+absl::Status ValidateArrayTypeLimits(int64_t size, const Type* element_type) {
+  if (element_type == nullptr) {
+    return absl::InvalidArgumentError("Array element type must not be null");
+  }
+  if (size < 0) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Array size must be non-negative; found %d", size));
+  }
+  if (size > 0) {
+    int64_t elem_bits = element_type->GetFlatBitCount();
+    if (elem_bits < 0 ||
+        (elem_bits > 0 &&
+         size > std::numeric_limits<int64_t>::max() / elem_bits)) {
+      return absl::InvalidArgumentError(
+          "Array type flat bit count overflows int64_t");
+    }
+    int64_t elem_leaves = element_type->leaf_count();
+    if (elem_leaves < 0 ||
+        (elem_leaves > 0 && size > MaxTypeLeafCount() / elem_leaves)) {
+      return absl::InvalidArgumentError(
+          "Array type leaf count exceeds maximum representable size");
+    }
+  }
+  return absl::OkStatus();
+}
+
+absl::Status ValidateTupleTypeLimits(absl::Span<Type* const> element_types) {
+  const int64_t max_leaves = MaxTypeLeafCount();
+  int64_t total_flat_bits = 0;
+  int64_t total_leaves = 0;
+  for (const Type* elem_type : element_types) {
+    if (elem_type == nullptr) {
+      return absl::InvalidArgumentError("Tuple element type must not be null");
+    }
+    int64_t elem_bits = elem_type->GetFlatBitCount();
+    if (elem_bits < 0 ||
+        elem_bits > std::numeric_limits<int64_t>::max() - total_flat_bits) {
+      return absl::InvalidArgumentError(
+          "Tuple type flat bit count overflows int64_t");
+    }
+    total_flat_bits += elem_bits;
+    int64_t elem_leaves = elem_type->leaf_count();
+    if (elem_leaves < 0 || elem_leaves > max_leaves - total_leaves) {
+      return absl::InvalidArgumentError(
+          "Tuple type leaf count exceeds maximum representable size");
+    }
+    total_leaves += elem_leaves;
+  }
+  return absl::OkStatus();
 }
 
 }  // namespace xls

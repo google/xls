@@ -14,6 +14,8 @@
 
 #include "xls/ir/function_builder.h"
 
+#include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 #include <vector>
@@ -1448,6 +1450,284 @@ TEST(FunctionBuilderTest, ProcBuilderAddChannelStrictnessAndFlowControl) {
   EXPECT_EQ(streaming->strictness(), ChannelStrictness::kTotalOrder);
   EXPECT_EQ(streaming->flow_control(), FlowControl::kValidData);
   EXPECT_EQ(streaming->channel_config().fifo_config()->depth(), 2);
+}
+
+TEST(FunctionBuilderTest, ArrayConcatRejectsEmptyOperands) {
+  Package p("p");
+  FunctionBuilder b("empty_array_concat", &p);
+  BValue c = b.ArrayConcat({});
+  EXPECT_THAT(b.BuildWithReturnValue(c).status(),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("ArrayConcat requires at least one operand")));
+}
+
+TEST(FunctionBuilderTest, MapRejectsNonArrayOperand) {
+  Package p("p");
+  FunctionBuilder id_b("id_fn", &p);
+  BValue a = id_b.Param("a", p.GetBitsType(1));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * id_fn, id_b.BuildWithReturnValue(a));
+
+  FunctionBuilder b("map_non_array", &p);
+  BValue x = b.Param("x", p.GetBitsType(1));
+  b.Map(x, id_fn);
+  EXPECT_THAT(b.Build().status(),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Operand of map must be array-typed")));
+}
+
+TEST(FunctionBuilderTest, MapRejectsFunctionWithoutReturnValue) {
+  Package p("p");
+  FunctionBuilder no_ret_b("no_ret_fn", &p, /*should_verify=*/false);
+  no_ret_b.Param("a", p.GetBitsType(1));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * no_ret_fn,
+                           no_ret_b.BuildWithNoReturnValue());
+
+  FunctionBuilder b("map_no_return", &p);
+  BValue arr = b.Param("arr", p.GetArrayType(2, p.GetBitsType(1)));
+  b.Map(arr, no_ret_fn);
+  EXPECT_THAT(
+      b.Build().status(),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Map applied function must have a return value")));
+}
+
+TEST(FunctionBuilderTest, ConcatRejectsBitWidthOverflow) {
+  Package p("p");
+  FunctionBuilder b("concat_overflow", &p);
+  BValue a =
+      b.Param("a", p.GetBitsType(std::numeric_limits<int64_t>::max() - 2));
+  BValue c = b.Param("b", p.GetBitsType(8));
+  b.Concat({a, c});
+  EXPECT_THAT(b.Build().status(), StatusIs(absl::StatusCode::kInvalidArgument,
+                                           HasSubstr("overflows")));
+}
+
+TEST(FunctionBuilderTest, OneHotRejectsBitWidthOverflow) {
+  Package p("p");
+  FunctionBuilder b("one_hot_overflow", &p);
+  BValue x = b.Param("x", p.GetBitsType(std::numeric_limits<int64_t>::max()));
+  b.OneHot(x, LsbOrMsb::kLsb);
+  EXPECT_THAT(
+      b.Build().status(),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("One-hot output bit width overflows int64_t")));
+}
+
+TEST(FunctionBuilderTest, ZeroExtendRejectsNegativeBitCount) {
+  Package p("p");
+  FunctionBuilder b("zero_ext_neg", &p);
+  BValue x = b.Param("x", p.GetBitsType(8));
+  b.ZeroExtend(x, -1);
+  EXPECT_THAT(
+      b.Build().status(),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("ZeroExtend new_bit_count must be non-negative")));
+}
+
+TEST(FunctionBuilderTest, SignExtendRejectsNegativeBitCount) {
+  Package p("p");
+  FunctionBuilder b("sign_ext_neg", &p);
+  BValue x = b.Param("x", p.GetBitsType(8));
+  b.SignExtend(x, -1);
+  EXPECT_THAT(
+      b.Build().status(),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("SignExtend new_bit_count must be non-negative")));
+}
+
+TEST(FunctionBuilderTest, DecodeRejectsNegativeWidth) {
+  Package p("p");
+  FunctionBuilder b("decode_neg", &p);
+  BValue x = b.Param("x", p.GetBitsType(8));
+  b.Decode(x, -1);
+  EXPECT_THAT(b.Build().status(),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Decode width must be non-negative")));
+}
+
+TEST(FunctionBuilderTest, ArrayConcatRejectsFlatBitCountOverflow) {
+  Package p("p");
+  FunctionBuilder b("array_concat_bits_overflow", &p);
+  BValue a = b.Param(
+      "a",
+      p.GetArrayType(1, p.GetBitsType(std::numeric_limits<int64_t>::max())));
+  b.ArrayConcat({a, a});
+  EXPECT_THAT(
+      b.Build().status(),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Array type flat bit count overflows int64_t")));
+}
+
+TEST(FunctionBuilderTest, ArrayConcatRejectsTotalSizeOverflow) {
+  Package p("p");
+  FunctionBuilder b("array_concat_size_overflow", &p);
+  BValue a = b.Param("a", p.GetArrayType(std::numeric_limits<int64_t>::max(),
+                                         p.GetTupleType({})));
+  b.ArrayConcat({a, a});
+  EXPECT_THAT(b.Build().status(),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Total array-concat size overflows int64_t")));
+}
+
+TEST(FunctionBuilderTest, EmptyArrayRejectsNullElementType) {
+  Package p("p");
+  FunctionBuilder b("array_null_element_type", &p);
+  b.Array({}, nullptr);
+  EXPECT_THAT(b.Build().status(),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Array element type must not be null")));
+}
+
+TEST(FunctionBuilderTest, NonEmptyArrayRejectsNullElementType) {
+  Package p("p");
+  FunctionBuilder b("array_non_empty_null_element_type", &p);
+  BValue x = b.Param("x", p.GetBitsType(8));
+  b.Array({x}, nullptr);
+  EXPECT_THAT(b.Build().status(),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Array element type must not be null")));
+}
+
+TEST(FunctionBuilderTest, ArraySliceRejectsFlatBitCountOverflow) {
+  Package p("p");
+  FunctionBuilder b("array_slice_bits_overflow", &p);
+  BValue a = b.Param(
+      "a",
+      p.GetArrayType(1, p.GetBitsType(std::numeric_limits<int64_t>::max())));
+  BValue s = b.Param("s", p.GetBitsType(1));
+  b.ArraySlice(a, s, 2);
+  EXPECT_THAT(
+      b.Build().status(),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Array type flat bit count overflows int64_t")));
+}
+
+TEST(FunctionBuilderTest, ArraySliceRejectsLeafCountOverflow) {
+  Package p("p");
+  FunctionBuilder b("array_slice_leaf_overflow", &p);
+  BValue a = b.Param("a", p.GetArrayType(1, p.GetBitsType(0)));
+  BValue s = b.Param("s", p.GetBitsType(1));
+  b.ArraySlice(a, s, std::numeric_limits<int64_t>::max());
+  EXPECT_THAT(b.Build().status(),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Array type leaf count exceeds maximum")));
+}
+
+TEST(FunctionBuilderTest, MapRejectsFlatBitCountOverflow) {
+  Package p("p");
+  FunctionBuilder wide_b("wide_fn", &p);
+  wide_b.Param("a", p.GetBitsType(1));
+  BValue wide =
+      wide_b.Param("w", p.GetBitsType(std::numeric_limits<int64_t>::max()));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * wide_fn,
+                           wide_b.BuildWithReturnValue(wide));
+
+  FunctionBuilder b("map_bits_overflow", &p);
+  BValue arr = b.Param("arr", p.GetArrayType(2, p.GetBitsType(1)));
+  b.Map(arr, wide_fn);
+  EXPECT_THAT(
+      b.Build().status(),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Array type flat bit count overflows int64_t")));
+}
+
+TEST(FunctionBuilderTest, ArrayRejectsFlatBitCountOverflow) {
+  Package p("p");
+  FunctionBuilder b("array_bits_overflow", &p);
+  Type* max_bits = p.GetBitsType(std::numeric_limits<int64_t>::max());
+  BValue x = b.Param("x", max_bits);
+  b.Array({x, x}, max_bits);
+  EXPECT_THAT(
+      b.Build().status(),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Array type flat bit count overflows int64_t")));
+}
+
+TEST(FunctionBuilderTest, TupleRejectsFlatBitCountOverflow) {
+  Package p("p");
+  FunctionBuilder b("tuple_bits_overflow", &p);
+  BValue x = b.Param("x", p.GetBitsType(std::numeric_limits<int64_t>::max()));
+  b.Tuple({x, x});
+  EXPECT_THAT(
+      b.Build().status(),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Tuple type flat bit count overflows int64_t")));
+}
+
+TEST(FunctionBuilderTest, UMulRejectsNegativeResultWidth) {
+  Package p("p");
+  FunctionBuilder b("umul_neg_width", &p);
+  BValue x = b.Param("x", p.GetBitsType(8));
+  b.UMul(x, x, -1);
+  EXPECT_THAT(
+      b.Build().status(),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Arithmetic result width must be non-negative")));
+}
+
+TEST(FunctionBuilderTest, UMulpRejectsFlatBitCountOverflow) {
+  Package p("p");
+  FunctionBuilder b("umulp_overflow_width", &p);
+  BValue x = b.Param("x", p.GetBitsType(8));
+  b.UMulp(x, x, std::numeric_limits<int64_t>::max());
+  EXPECT_THAT(b.Build().status(),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Partial product output tuple")));
+}
+
+TEST(FunctionBuilderTest, ProcBuildReturnsPendingError) {
+  Package p("p");
+  ProcBuilder pb("proc_pending_error", &p);
+  BValue st = pb.ReadStateElement("st", Value(UBits(0, 8)));
+  BValue bad = pb.ZeroExtend(st, -1);
+  EXPECT_THAT(
+      pb.Build({bad}).status(),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("ZeroExtend new_bit_count must be non-negative")));
+}
+
+TEST(FunctionBuilderTest,
+     ProcReceiveNonBlockingRejectsTupleFlatBitCountOverflow) {
+  Package p("p");
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * max_bits_ch,
+      p.CreateStreamingChannel(
+          "max_bits_ch", ChannelOps::kReceiveOnly,
+          p.GetBitsType(std::numeric_limits<int64_t>::max())));
+  ProcBuilder pb("proc_receive_non_blocking_overflow", &p);
+  BValue tok = pb.Literal(Value::Token());
+  pb.ReceiveNonBlocking(max_bits_ch, tok);
+  EXPECT_THAT(
+      pb.Build().status(),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Tuple type flat bit count overflows int64_t")));
+}
+
+TEST(FunctionBuilderTest,
+     ProcReceiveIfNonBlockingRejectsTupleFlatBitCountOverflow) {
+  Package p("p");
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * max_bits_ch,
+      p.CreateStreamingChannel(
+          "max_bits_ch", ChannelOps::kReceiveOnly,
+          p.GetBitsType(std::numeric_limits<int64_t>::max())));
+  ProcBuilder pb("proc_receive_if_non_blocking_overflow", &p);
+  BValue tok = pb.Literal(Value::Token());
+  BValue pred = pb.Literal(UBits(1, 1));
+  pb.ReceiveIfNonBlocking(max_bits_ch, tok, pred);
+  EXPECT_THAT(
+      pb.Build().status(),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Tuple type flat bit count overflows int64_t")));
+}
+
+TEST(FunctionBuilderTest, NaryAndRejectsEmptyOperands) {
+  Package p("p");
+  FunctionBuilder b("empty_nary", &p);
+  b.And(absl::Span<const BValue>{});
+  EXPECT_THAT(b.Build().status(),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Expected at least 1 operand for and")));
 }
 
 }  // namespace xls

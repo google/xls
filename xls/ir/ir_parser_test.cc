@@ -1537,4 +1537,440 @@ fn f(s0: bits[0]) -> bits[8] {
               StatusIs(absl::StatusCode::kInvalidArgument));
 }
 
+TEST(IrParserTest, ProcNextValuesAreSortedByParsedId) {
+  // The parser adds each node before setting its id to the one in the text, so
+  // next_value.20 is added before next_value.10 but must sort after it.
+  std::string program = R"(
+package test
+
+proc foo(st: bits[32], init={0}) {
+  st_read: bits[32] = state_read(state_element=st, id=1)
+  lit: bits[1] = literal(value=1, id=2)
+  not_lit: bits[1] = not(lit, id=3)
+  next_value.20: () = next_value(state_element=st, value=st_read, predicate=lit, id=20)
+  next_value.10: () = next_value(state_element=st, value=st_read, predicate=not_lit, id=10)
+}
+)";
+  XLS_ASSERT_OK_AND_ASSIGN(auto package, Parser::ParsePackage(program));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, package->GetProc("foo"));
+  XLS_ASSERT_OK_AND_ASSIGN(StateElement * st,
+                           proc->GetStateElementByName("st"));
+  XLS_ASSERT_OK_AND_ASSIGN(Node * next_10, proc->GetNode("next_value.10"));
+  XLS_ASSERT_OK_AND_ASSIGN(Node * next_20, proc->GetNode("next_value.20"));
+  ASSERT_THAT(proc->next_values(st), ElementsAre(next_10, next_20));
+
+  // RemoveNode finds the node in the set by its id.
+  XLS_ASSERT_OK(proc->RemoveNode(next_10));
+  EXPECT_THAT(proc->next_values(st), ElementsAre(next_20));
+}
+
+TEST(IrParserTest, StagesAreSortedByAssignedId) {
+  // `unused` has no id in the text, so the parser assigns it one after adding
+  // it to its stage.
+  std::string program = R"(
+package test
+
+scheduled_fn f(x: bits[32] id=1) -> bits[32] {
+  stage {
+    unused: bits[32] = not(x)
+    ret neg.2: bits[32] = neg(x, id=2)
+  }
+}
+)";
+  XLS_ASSERT_OK_AND_ASSIGN(auto package, Parser::ParsePackage(program));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, package->GetFunction("f"));
+  XLS_ASSERT_OK_AND_ASSIGN(Node * unused, f->GetNode("unused"));
+  Node* neg = f->return_value();
+  ASSERT_GT(unused->id(), neg->id());
+  ASSERT_THAT(f->stages()[0].logic(), ElementsAre(neg, unused));
+
+  // RemoveNode finds the node in its stage by its id.
+  XLS_ASSERT_OK(f->RemoveNode(unused));
+  EXPECT_THAT(f->stages()[0].logic(), ElementsAre(neg));
+}
+
+namespace {
+
+struct MalformedCase {
+  std::string_view name;
+  std::string_view ir;
+  std::string_view expected_error;
+};
+
+class MalformedIrParserTest : public ::testing::TestWithParam<MalformedCase> {};
+
+TEST_P(MalformedIrParserTest, RejectsMalformedInput) {
+  const MalformedCase& test_case = GetParam();
+  EXPECT_THAT(Parser::ParsePackageNoVerify(test_case.ir),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr(test_case.expected_error)))
+      << test_case.ir;
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    MalformedInputs, MalformedIrParserTest,
+    ::testing::Values(
+        // Truncated inputs at EOF.
+        MalformedCase{"TruncatedChannelAtEof", "package test\nchan c(bits[8],",
+                      ""},
+        MalformedCase{"TruncatedTupleParamAtEof",
+                      "package test\nfn f(x: (bits[8]", "Expected ')'"},
+        MalformedCase{"UnexpectedCloseParenInFunctionBody",
+                      "package test\nfn f(x: bits[8]) -> bits[8] { ) }", ""},
+        // Negative array size.
+        MalformedCase{"NegativeArraySize",
+                      R"(package test
+fn f(x: bits[1][-1]) -> bits[1] {
+  ret literal.1: bits[1] = literal(value=0, id=1)
+}
+)",
+                      "Array size must be non-negative"},
+        // Tuple literal with more elements than its declared tuple type.
+        MalformedCase{"TupleLiteralTooManyElements",
+                      R"(package test
+fn f() -> (bits[8], bits[8]) {
+  ret literal.1: (bits[8], bits[8]) = literal(value=(0, 1, 2), id=1)
+}
+)",
+                      "Too many elements in tuple literal"},
+        // Array literal with more elements than its declared array type.
+        MalformedCase{"ArrayLiteralTooManyElements",
+                      R"(package test
+fn f() -> bits[8][2] {
+  ret literal.1: bits[8][2] = literal(value=[0, 1, 2], id=1)
+}
+)",
+                      "Too many elements in array literal"},
+        // Non-bits return type on umul / smul.
+        MalformedCase{"UMulNonBitsReturnType",
+                      R"(package test
+fn f(x: bits[8] id=1) -> () {
+  ret umul.2: () = umul(x, x, id=2)
+}
+)",
+                      "should be a bits type"},
+        MalformedCase{"SMulNonBitsReturnType",
+                      R"(package test
+fn f(x: bits[8] id=1) -> () {
+  ret smul.2: () = smul(x, x, id=2)
+}
+)",
+                      "should be a bits type"},
+        // Negative tuple_index and negative array_slice width.
+        MalformedCase{"TupleIndexNegativeIndex",
+                      R"(package test
+fn f(x: (bits[8], bits[8]) id=1) -> bits[8] {
+  ret tuple_index.2: bits[8] = tuple_index(x, index=-1, id=2)
+}
+)",
+                      "out of range"},
+        MalformedCase{"ArraySliceNegativeWidth",
+                      R"(package test
+fn f(x: bits[8][2] id=1, s: bits[1] id=2) -> bits[8][1] {
+  ret array_slice.3: bits[8][1] = array_slice(x, s, width=-1, id=3)
+}
+)",
+                      "must have width > 0"},
+        // Negative widths on bit ops (using non-bits declared type for
+        // extend/decode so parsing reaches the builder width checks).
+        MalformedCase{"BitSliceNegativeWidth",
+                      R"(package test
+fn f(x: bits[8] id=1) -> bits[1] {
+  ret bit_slice.2: bits[1] = bit_slice(x, start=0, width=-1, id=2)
+}
+)",
+                      "BitSlice width must be non-negative"},
+        MalformedCase{"DynamicBitSliceNegativeWidth",
+                      R"(package test
+fn f(x: bits[8] id=1, s: bits[2] id=2) -> bits[1] {
+  ret dynamic_bit_slice.3: bits[1] = dynamic_bit_slice(x, s, width=-1, id=3)
+}
+)",
+                      "DynamicBitSlice width must be non-negative"},
+        MalformedCase{"ZeroExtendNegativeBitCount",
+                      R"(package test
+fn f(x: bits[8] id=1) -> () {
+  ret zero_ext.2: () = zero_ext(x, new_bit_count=-1, id=2)
+}
+)",
+                      "ZeroExtend new_bit_count must be non-negative"},
+        MalformedCase{"SignExtendNegativeBitCount",
+                      R"(package test
+fn f(x: bits[8] id=1) -> () {
+  ret sign_ext.2: () = sign_ext(x, new_bit_count=-1, id=2)
+}
+)",
+                      "SignExtend new_bit_count must be non-negative"},
+        MalformedCase{"DecodeNegativeWidth",
+                      R"(package test
+fn f(x: bits[8] id=1) -> () {
+  ret decode.2: () = decode(x, width=-1, id=2)
+}
+)",
+                      "Decode width must be non-negative"},
+        // Overflowing concat and one_hot output bit widths.
+        MalformedCase{"ConcatBitWidthOverflow",
+                      R"(package test
+fn f(a: bits[9223372036854775805] id=1, b: bits[8] id=2) -> bits[1] {
+  ret concat.3: bits[1] = concat(a, b, id=3)
+}
+)",
+                      "overflows int64_t"},
+        MalformedCase{"OneHotBitWidthOverflow",
+                      R"(package test
+fn f(x: bits[9223372036854775807] id=1) -> bits[1] {
+  ret oh.2: bits[1] = one_hot(x, lsb_prio=true, id=2)
+}
+)",
+                      "One-hot output bit width overflows int64_t"},
+        // Zero-operand array_concat and non-array map operand.
+        MalformedCase{"ArrayConcatZeroOperands",
+                      R"(package test
+fn f() -> bits[1][1] {
+  ret a: bits[1][1] = array_concat(id=1)
+}
+)",
+                      "ArrayConcat requires at least one operand"},
+        MalformedCase{"MapNonArrayOperand",
+                      R"(package test
+fn id(a: bits[1] id=1) -> bits[1] {
+  ret identity.2: bits[1] = identity(a, id=2)
+}
+fn f(x: bits[1] id=3) -> bits[1] {
+  ret m: bits[1] = map(x, to_apply=id, id=4)
+}
+)",
+                      "Operand of map must be array-typed"},
+        // INT64_MAX node IDs (param, id attribute, generated name,
+        // ParseNode overflow, SetUnassignedNodeIds overflow, and legacy proc
+        // next-state overflow).
+        MalformedCase{"ParamInt64MaxNodeId",
+                      R"(package test
+fn f(x: bits[8] id=9223372036854775807) -> bits[8] {
+  ret not.1: bits[8] = not(x, id=1)
+}
+)",
+                      "must be less than INT64_MAX"},
+        MalformedCase{"NodeAttrInt64MaxNodeId",
+                      R"(package test
+fn f(x: bits[8] id=1) -> bits[8] {
+  ret not.9223372036854775807: bits[8] = not(x, id=9223372036854775807)
+}
+)",
+                      "must be less than INT64_MAX"},
+        MalformedCase{"GeneratedNameInt64MaxNodeId",
+                      R"(package test
+fn f(x: bits[8] id=1) -> bits[8] {
+  ret not.9223372036854775807: bits[8] = not(x)
+}
+)",
+                      "must be less than INT64_MAX"},
+        MalformedCase{"ParseNodeNextIdOverflow",
+                      R"(package test
+fn f(x: bits[8] id=9223372036854775806) -> bits[8] {
+  ret y: bits[8] = not(x)
+}
+)",
+                      "Package next_node_id overflowed INT64_MAX @"},
+        MalformedCase{"SetUnassignedNodeIdsOverflow",
+                      R"(package test
+fn f(x: bits[8]) -> bits[8] {
+  ret not.9223372036854775806: bits[8] = not(x, id=9223372036854775806)
+}
+)",
+                      "while assigning unassigned node IDs"},
+        MalformedCase{"LegacyProcNextStateNodeIdOverflow",
+                      R"(package test
+proc p(s: bits[8] id=9223372036854775806, init={0}) {
+  next (s)
+}
+)",
+                      "while building proc next-state nodes"},
+        // Oversized int64_t/bool metadata literals are rejected without BigInt
+        // conversion.
+        MalformedCase{"OversizedBitsWidthMetadataLiteral",
+                      R"(package test
+fn f(x: bits[10000000000000000000]) -> bits[1] {
+  ret literal.1: bits[1] = literal(value=0, id=1)
+}
+)",
+                      "Value is not representable as an int64_t"},
+        MalformedCase{"OversizedBoolMetadataLiteral",
+                      R"(package test
+fn f(x: bits[1] id=1) -> bits[2] {
+  ret oh: bits[2] = one_hot(x, lsb_prio=10000000000000000000, id=2)
+}
+)",
+                      "Value is not representable as a bool"},
+        // Composite type flat bit count and leaf count limits in types and
+        // ops.
+        MalformedCase{"ArrayTypeFlatBitCountOverflow",
+                      R"(package test
+fn f(x: bits[9223372036854775807][2] id=1) -> bits[1] {
+  ret literal.2: bits[1] = literal(value=0, id=2)
+}
+)",
+                      "Array type flat bit count overflows int64_t"},
+        MalformedCase{"ArrayTypeLeafCountOverflow",
+                      R"(package test
+fn f(x: bits[0][9223372036854775807] id=1) -> bits[1] {
+  ret literal.2: bits[1] = literal(value=0, id=2)
+}
+)",
+                      "Array type leaf count exceeds maximum"},
+        MalformedCase{"TupleTypeFlatBitCountOverflow",
+                      R"(package test
+fn f(x: (bits[9223372036854775807], bits[9223372036854775807]) id=1) -> bits[1] {
+  ret literal.2: bits[1] = literal(value=0, id=2)
+}
+)",
+                      "Tuple type flat bit count overflows int64_t"},
+        MalformedCase{"TupleOpFlatBitCountOverflow",
+                      R"(package test
+fn f(x: bits[9223372036854775807] id=1) -> bits[1] {
+  ret t: bits[1] = tuple(x, x, id=2)
+}
+)",
+                      "Tuple type flat bit count overflows int64_t"},
+        MalformedCase{"ArrayConcatOpFlatBitCountOverflow",
+                      R"(package test
+fn f(a: bits[9223372036854775807][1] id=1) -> bits[1][1] {
+  ret c: bits[1][1] = array_concat(a, a, id=2)
+}
+)",
+                      "Array type flat bit count overflows int64_t"},
+        // Malformed ops inside scheduled_fn, scheduled_proc,
+        // scheduled_block, and block return errors immediately rather than
+        // propagating a null BValue.
+        MalformedCase{"ScheduledFnMalformedBitSlice",
+                      R"(package test
+scheduled_fn f(x: bits[8] id=1) -> bits[1] {
+  stage {
+    ret bit_slice.2: bits[1] = bit_slice(x, start=0, width=-1, id=2)
+  }
+}
+)",
+                      "BitSlice width must be non-negative"},
+        MalformedCase{"ScheduledProcMalformedBitSlice",
+                      R"(package test
+scheduled_proc p(s: bits[8] id=1, init={0}) {
+  stage {
+    bad: bits[1] = bit_slice(s, start=0, width=-1, id=2)
+  }
+  next (s)
+}
+)",
+                      "BitSlice width must be non-negative"},
+        MalformedCase{"ScheduledBlockMalformedBitSlice",
+                      R"(package test
+scheduled_block b(in: bits[8], out: bits[1]) {
+  in: bits[8] = input_port(name=in, id=1)
+  iv: bits[1] = literal(value=1, id=2)
+  or0: bits[1] = literal(value=1, id=3)
+  controlled_stage(iv, or0) {
+    active_inputs_valid aiv: bits[1] = literal(value=1, id=4)
+    active_outputs_ready aor: bits[1] = literal(value=1, id=5)
+    bad: bits[1] = bit_slice(in, start=0, width=-1, id=6)
+    ret ov: bits[1] = identity(aiv, id=7)
+  }
+  out: () = output_port(iv, name=out, id=8)
+}
+)",
+                      "BitSlice width must be non-negative"},
+        MalformedCase{"BlockMalformedBitSlice",
+                      R"(package test
+block b(in: bits[8], out: bits[1]) {
+  in: bits[8] = input_port(name=in, id=1)
+  bad: bits[1] = bit_slice(in, start=0, width=-1, id=2)
+  out: () = output_port(bad, name=out, id=3)
+}
+)",
+                      "BitSlice width must be non-negative"},
+        // Non-blocking receive on INT64_MAX-width channel with mismatched
+        // declared type does not construct an overflowing tuple type.
+        MalformedCase{"NonBlockingReceiveOverflowingChannelTypeMismatch",
+                      R"(package test
+chan ch(bits[9223372036854775807], id=0, kind=streaming, ops=receive_only, flow_control=none)
+proc p(tkn: token, init={token}) {
+  rcv: bits[1] = receive(tkn, channel=ch, blocking=false, id=1)
+  next (tkn)
+}
+)",
+                      "Receive op type is type:"},
+        // Duplicate input_port / output_port names return builder errors
+        // instead of dereferencing a null BValue before
+        // set_system_verilog_type.
+        MalformedCase{"DuplicateInputPortWithSvType",
+                      R"(package test
+block b(in: bits[8], out: bits[8]) {
+  in: bits[8] = input_port(name=in, id=1)
+  in2: bits[8] = input_port(name=in, sv_type="logic", id=2)
+  out: () = output_port(in, name=out, id=3)
+}
+)",
+                      "Unable to add port to block"},
+        MalformedCase{"DuplicateOutputPortWithSvType",
+                      R"(package test
+block b(in: bits[8], out: bits[8]) {
+  in: bits[8] = input_port(name=in, id=1)
+  out: () = output_port(in, name=out, id=2)
+  out2: () = output_port(in, name=out, sv_type="logic", id=3)
+}
+)",
+                      "Unable to add port to block"}),
+    [](const ::testing::TestParamInfo<MalformedCase>& info) {
+      return std::string(info.param.name);
+    });
+
+}  // namespace
+
+// Zero-leaf array with INT64_MAX elements parses in O(1) without hanging.
+TEST(IrParserTest, ParsesZeroLeafInt64MaxArrayInConstantTime) {
+  XLS_EXPECT_OK(Parser::ParsePackage(R"(package test
+fn f(x: ()[9223372036854775807] id=1) -> bits[1] {
+  ret literal.2: bits[1] = literal(value=0, id=2)
+}
+)"));
+}
+
+// Returning a parameter whose ID is INT64_MAX - 1 does not allocate a new
+// node ID and should parse cleanly.
+TEST(IrParserTest, ParsesFunctionReturningParamWithInt64MaxMinusOneId) {
+  XLS_EXPECT_OK(Parser::ParsePackage(R"(package test
+fn f(x: bits[8] id=9223372036854775806) -> bits[8] {
+  ret x: bits[8] = param(name=x, id=9223372036854775806)
+}
+)"));
+}
+
+// scheduled_block `ret` without `source fn` returns InvalidArgumentError
+// instead of hitting a CHECK failure.
+TEST(IrParserTest, ScheduledBlockRetWithoutSourceFnRejected) {
+  constexpr std::string_view kSchedBlockRetNoSourceIr = R"(package test
+scheduled_block b() {
+  x: bits[8] = literal(value=0, id=1)
+  ret x
+}
+)";
+  EXPECT_THAT(Parser::ParsePackageNoVerify(kSchedBlockRetNoSourceIr),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("function source")));
+}
+
+// scheduled_block `ret` with `source proc` returns InvalidArgumentError
+// instead of hitting a CHECK failure.
+TEST(IrParserTest, ScheduledBlockRetWithSourceProcRejected) {
+  constexpr std::string_view kSchedBlockRetProcSourceIr = R"(package test
+scheduled_block b() {
+  source proc foo(__state: bits[8], init={0}) {
+  }
+  x: bits[8] = literal(value=0, id=1)
+  ret x
+}
+)";
+  EXPECT_THAT(Parser::ParsePackageNoVerify(kSchedBlockRetProcSourceIr),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("function source")));
+}
+
 }  // namespace xls
