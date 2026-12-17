@@ -1468,6 +1468,39 @@ absl::StatusOr<bool> SimplifyMultiplyByVariablePowerOfTwo(
   return true;
 }
 
+// Builds the remainder mask for a divisor with at most one set bit: keep
+// the low k bits of the dividend for d = 2^k, or no bits for d = 0.
+absl::StatusOr<Node*> MakeUModMask(Node* umod, const QueryEngine& qe) {
+  Node* divisor = umod->operand(1);
+  FunctionBase* fb = umod->function_base();
+  const SourceInfo& loc = umod->loc();
+  if (qe.AtLeastOneBitTrue(divisor)) {
+    // The caller proved that at most one bit is set. Since d is nonzero,
+    // it must be a power of two, so the mask is simply d - 1.
+    XLS_ASSIGN_OR_RETURN(
+        Node * one,
+        fb->MakeNode<Literal>(loc, Value(UBits(1, divisor->BitCountOrDie()))));
+    return fb->MakeNode<BinOp>(loc, divisor, one, Op::kSub);
+  }
+
+  // Decrement would give all ones for d = 0, but x % 0 must be zero.
+  // Instead, fill down from the set bit of d >> 1. Negation fills *up*
+  // from a single set bit, so reverse the bits around it. For example:
+  //
+  //   d           d >> 1      reverse     negate      reverse (mask)
+  //   00001000 -> 00000100 -> 00100000 -> 11100000 -> 00000111
+  //   00000000 -> 00000000 -> 00000000 -> 00000000 -> 00000000
+  XLS_ASSIGN_OR_RETURN(Node * one,
+                       fb->MakeNode<Literal>(loc, Value(UBits(1, 1))));
+  XLS_ASSIGN_OR_RETURN(Node * shifted,
+                       fb->MakeNode<BinOp>(loc, divisor, one, Op::kShrl));
+  XLS_ASSIGN_OR_RETURN(Node * reversed,
+                       fb->MakeNode<UnOp>(loc, shifted, Op::kReverse));
+  XLS_ASSIGN_OR_RETURN(Node * negated,
+                       fb->MakeNode<UnOp>(loc, reversed, Op::kNeg));
+  return fb->MakeNode<UnOp>(loc, negated, Op::kReverse);
+}
+
 struct LeadingZerosTrailingOnes {
   int64_t leading_zeros;
   int64_t trailing_ones;
@@ -1633,6 +1666,15 @@ absl::StatusOr<bool> MatchArithPatterns(int64_t opt_level, Node* n,
     return true;
   }
 
+  // Fold 0 % d before constructing a remainder mask, even when d can be 0.
+  if (n->OpIn({Op::kUMod, Op::kSMod}) &&
+      query_engine.IsAllZeros(n->operand(0))) {
+    VLOG(2) << "FOUND: UMod/SMod of zero";
+    XLS_RETURN_IF_ERROR(
+        n->ReplaceUsesWithNew<Literal>(ZeroOfType(n->GetType())).status());
+    return true;
+  }
+
   // Pattern: UMod/SMod by a literal.
   if (n->OpIn({Op::kUMod, Op::kSMod}) &&
       query_engine.IsFullyKnown(n->operand(1))) {
@@ -1716,10 +1758,10 @@ absl::StatusOr<bool> MatchArithPatterns(int64_t opt_level, Node* n,
     return true;
   }
 
-  // If the only possibly-set divisor bit is at index k, the remainder is
-  // zero when that bit is clear, and the low k bits of the dividend otherwise.
   if (n->op() == Op::kUMod) {
     Node* divisor = n->operand(1);
+    // If only bit k can be set, select between zero and the low k bits of
+    // the dividend.
     if (auto ternary = query_engine.GetTernary(divisor); ternary.has_value()) {
       const Bits possible_set_bits = ternary_ops::ToKnownBitsValues(
           ternary->Get({}), /*default_set=*/true);
@@ -1751,6 +1793,16 @@ absl::StatusOr<bool> MatchArithPatterns(int64_t opt_level, Node* n,
         return true;
       }
     }
+
+    // If the set bit's position can vary, build the mask from the divisor.
+    if (query_engine.AtMostOneBitTrue(divisor)) {
+      XLS_ASSIGN_OR_RETURN(Node * mask, MakeUModMask(n, query_engine));
+      XLS_RETURN_IF_ERROR(
+          n->ReplaceUsesWithNew<NaryOp>(
+               absl::MakeConstSpan({n->operand(0), mask}), Op::kAnd)
+              .status());
+      return true;
+    }
   }
 
   // Convert UMod/SMod of a small constant (e.g., 13 % x) into a divide,
@@ -1759,15 +1811,9 @@ absl::StatusOr<bool> MatchArithPatterns(int64_t opt_level, Node* n,
   if (n->OpIn({Op::kUMod, Op::kSMod}) &&
       query_engine.IsFullyKnown(n->operand(0))) {
     Bits dividend = *query_engine.KnownValueAsBits(n->operand(0));
-    if (dividend.IsZero()) {
-      // 0 % x == 0, for all x.
-      VLOG(2) << "FOUND: UMod/SMod of zero";
-      XLS_RETURN_IF_ERROR(
-          n->ReplaceUsesWithNew<Literal>(ZeroOfType(n->GetType())).status());
-      return true;
-    } else if (bits_ops::ULessThanOrEqual(
-                   n->op() == Op::kSMod ? bits_ops::Abs(dividend) : dividend,
-                   kMaxDividendForCompressedLUT)) {
+    if (bits_ops::ULessThanOrEqual(
+            n->op() == Op::kSMod ? bits_ops::Abs(dividend) : dividend,
+            kMaxDividendForCompressedLUT)) {
       VLOG(2) << "FOUND: UMod/SMod of small constant " << dividend
               << "; replacing with remainder computation";
       const bool is_signed = n->op() == Op::kSMod;
