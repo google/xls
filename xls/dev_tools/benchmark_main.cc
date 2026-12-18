@@ -728,12 +728,6 @@ absl::StatusOr<Block*> FindTopBlock(
         block.has_value()) {
       return *block;
     }
-    for (const std::unique_ptr<Block>& block : package.blocks()) {
-      if (block->GetSignature().has_value() &&
-          block->GetSignature()->module_name() == module_name) {
-        return block.get();
-      }
-    }
   }
   XLS_RET_CHECK(!package.blocks().empty())
       << "Expected at least one block after codegen.";
