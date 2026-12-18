@@ -394,7 +394,8 @@ absl::Status EvaluateProcs(
 
   for (const auto& [channel_name, values] : inputs_for_channels) {
     XLS_ASSIGN_OR_RETURN(ChannelQueue * in_queue,
-                         queue_manager.GetBoundaryQueueByName(channel_name));
+                         queue_manager.GetBoundaryQueueByName(
+                             channel_name, ChannelDirection::kReceive));
     for (const Value& value : values) {
       XLS_RETURN_IF_ERROR(in_queue->Write(value));
     }
@@ -426,15 +427,15 @@ absl::Status EvaluateProcs(
         std::ostringstream ostr;
         for (const auto& [channel_name, values] :
              expected_outputs_for_channels) {
-          XLS_ASSIGN_OR_RETURN(
-              ChannelQueue * out_queue,
-              queue_manager.GetBoundaryQueueByName(channel_name));
+          XLS_ASSIGN_OR_RETURN(ChannelQueue * out_queue,
+                               queue_manager.GetBoundaryQueueByName(
+                                   channel_name, ChannelDirection::kSend));
           ostr << channel_name << "[" << out_queue->GetSize() << "] " << " ";
         }
         for (const auto& [channel_name, values] : inputs_for_channels) {
-          XLS_ASSIGN_OR_RETURN(
-              ChannelQueue * in_queue,
-              queue_manager.GetBoundaryQueueByName(channel_name));
+          XLS_ASSIGN_OR_RETURN(ChannelQueue * in_queue,
+                               queue_manager.GetBoundaryQueueByName(
+                                   channel_name, ChannelDirection::kReceive));
           ostr << channel_name << "[" << in_queue->GetSize() << "] " << " ";
         }
         LOG(INFO) << "Tick " << i << ": " << ostr.str();
@@ -446,18 +447,18 @@ absl::Status EvaluateProcs(
       if (!tick_ret.ok()) {
         for (const auto& [channel_name, values] :
              expected_outputs_for_channels) {
-          XLS_ASSIGN_OR_RETURN(
-              ChannelQueue * out_queue,
-              queue_manager.GetBoundaryQueueByName(channel_name));
+          XLS_ASSIGN_OR_RETURN(ChannelQueue * out_queue,
+                               queue_manager.GetBoundaryQueueByName(
+                                   channel_name, ChannelDirection::kSend));
 
           LOG(INFO) << absl::StreamFormat(
               "out_queue[%s]: size %li, reference values %li", channel_name,
               out_queue->GetSize(), values.size());
         }
         for (const auto& [channel_name, values] : inputs_for_channels) {
-          XLS_ASSIGN_OR_RETURN(
-              ChannelQueue * in_queue,
-              queue_manager.GetBoundaryQueueByName(channel_name));
+          XLS_ASSIGN_OR_RETURN(ChannelQueue * in_queue,
+                               queue_manager.GetBoundaryQueueByName(
+                                   channel_name, ChannelDirection::kReceive));
 
           LOG(INFO) << absl::StreamFormat(
               "in_queue[%s]: size %li, reference values %li", channel_name,
@@ -515,9 +516,9 @@ absl::Status EvaluateProcs(
         bool all_outputs_produced = true;
         for (const auto& [channel_name, values] :
              expected_outputs_for_channels) {
-          XLS_ASSIGN_OR_RETURN(
-              ChannelQueue * out_queue,
-              queue_manager.GetBoundaryQueueByName(channel_name));
+          XLS_ASSIGN_OR_RETURN(ChannelQueue * out_queue,
+                               queue_manager.GetBoundaryQueueByName(
+                                   channel_name, ChannelDirection::kSend));
           if (out_queue->GetSize() < values.size()) {
             all_outputs_produced = false;
           }
@@ -525,9 +526,9 @@ absl::Status EvaluateProcs(
         if (all_outputs_produced) {
           absl::btree_map<std::string, std::vector<Value>> unconsumed_inputs;
           for (const auto& [channel_name, _] : inputs_for_channels) {
-            XLS_ASSIGN_OR_RETURN(
-                ChannelQueue * in_queue,
-                queue_manager.GetBoundaryQueueByName(channel_name));
+            XLS_ASSIGN_OR_RETURN(ChannelQueue * in_queue,
+                                 queue_manager.GetBoundaryQueueByName(
+                                     channel_name, ChannelDirection::kReceive));
             // Ignore single value channels in this check
             if (in_queue->channel()->kind() == ChannelKind::kSingleValue) {
               continue;
@@ -553,7 +554,8 @@ absl::Status EvaluateProcs(
   std::vector<std::string> errors;
   for (const auto& [channel_name, values] : expected_outputs_for_channels) {
     XLS_ASSIGN_OR_RETURN(ChannelQueue * out_queue,
-                         queue_manager.GetBoundaryQueueByName(channel_name));
+                         queue_manager.GetBoundaryQueueByName(
+                             channel_name, ChannelDirection::kSend));
     uint64_t processed_count = 0;
     for (const Value& value : values) {
       std::optional<Value> out_val = out_queue->Read();

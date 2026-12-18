@@ -518,15 +518,7 @@ absl::StatusOr<ChannelInterface*> ChannelNode::GetChannelInterface() const {
 }
 
 Type* ChannelNode::GetPayloadType() const {
-  FunctionBase* fb = this->function_base();
-  if (fb->IsBlock()) {
-    CHECK(fb->IsScheduled());
-    ScheduledBlock* sb = absl::down_cast<ScheduledBlock*>(fb);
-    CHECK_NE(sb->source(), nullptr);
-    fb = sb->source();
-  }
-  Proc* proc = fb->AsProcOrDie();
-  return proc->GetChannelReferenceType(channel_name()).value();
+  return ChannelRefType(GetChannelRef().value());
 }
 
 absl::Status ChannelNode::ReplaceChannel(std::string_view new_channel_name) {
