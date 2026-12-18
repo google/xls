@@ -15,6 +15,7 @@
 #include "xls/scheduling/scheduling_wrapper_pass.h"
 
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <utility>
 
@@ -38,6 +39,7 @@
 #include "xls/passes/inlining_pass.h"
 #include "xls/passes/optimization_pass.h"
 #include "xls/passes/pass_base.h"
+#include "xls/scheduling/io_constraint.h"
 #include "xls/scheduling/pipeline_schedule.h"
 #include "xls/scheduling/pipeline_scheduling_pass.h"
 #include "xls/scheduling/scheduling_options.h"
@@ -53,6 +55,7 @@ using ::testing::HasSubstr;
 using ::testing::IsEmpty;
 using ::testing::Key;
 using ::testing::UnorderedElementsAre;
+using ::testing::VariantWith;
 
 using SchedulingWrapperPassTest = IrTestBase;
 
@@ -418,6 +421,60 @@ TEST_F(SchedulingWrapperPassTest,
       /*eliminate_noop_next=*/false);
   EXPECT_THAT(RunSchedulingPass(p.get(), pass_pipeline, context),
               StatusIs(absl::StatusCode::kInternal, HasSubstr("not found")));
+}
+
+TEST_F(SchedulingWrapperPassTest, ForwardsSchedulingOptionsToWrappedPass) {
+  class CaptureSchedulingOptionsPass : public OptimizationPass {
+   public:
+    explicit CaptureSchedulingOptionsPass(
+        std::optional<SchedulingOptions>* captured)
+        : OptimizationPass("capture_sched", "Capture Scheduling Options"),
+          captured_(captured) {}
+
+   protected:
+    absl::StatusOr<bool> RunInternal(
+        Package* ir, const OptimizationPassOptions& options,
+        PassResults* results, OptimizationContext& context) const override {
+      if (auto ext = options.GetExtension<SchedulingOptionsExtension>();
+          ext.has_value()) {
+        *captured_ = ext->options();
+      }
+      return false;
+    }
+
+   private:
+    std::optional<SchedulingOptions>* const captured_;
+  };
+
+  auto p = CreatePackage();
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, AddFunction(p.get(), "f"));
+  auto context = SchedulingContext::CreateForSingleFunction(f);
+  OptimizationContext opt_context;
+  std::optional<SchedulingOptions> captured;
+  SchedulingWrapperPass pass(
+      std::make_unique<CaptureSchedulingOptionsPass>(&captured), opt_context,
+      kMaxOptLevel, /*eliminate_noop_next=*/false);
+
+  PassResults results;
+  TestDelayEstimator delay_estimator;
+  SchedulingPassOptions options{
+      .scheduling_options =
+          SchedulingOptions()
+              .clock_period_ps(1250)
+              .pipeline_stages(4)
+              .add_constraint(IOConstraint("in_ch", IODirection::kReceive,
+                                           "out_ch", IODirection::kSend, 0, 2)),
+      .delay_estimator = &delay_estimator,
+  };
+  EXPECT_THAT(pass.Run(p.get(), options, &results, context),
+              IsOkAndHolds(false));
+  ASSERT_TRUE(captured.has_value());
+  EXPECT_EQ(captured->clock_period_ps(), 1250);
+  EXPECT_EQ(captured->pipeline_stages(), 4);
+  EXPECT_THAT(captured->constraints(),
+              Contains(VariantWith<IOConstraint>(
+                  IOConstraint("in_ch", IODirection::kReceive, "out_ch",
+                               IODirection::kSend, 0, 2))));
 }
 
 }  // namespace

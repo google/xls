@@ -276,10 +276,18 @@ def _optimize_ir(ctx, src, original_input_files, extra_flags = [], extra_outs = 
         my_opt_ir_args = dict(ctx.attr.opt_ir_args)
     else:
         my_opt_ir_args = dict(opt_ir_args)
-    if "delay_model" not in my_opt_ir_args:
-        my_opt_ir_args["delay_model"] = DEFAULT_BENCHMARK_SYNTH_DELAY_MODEL
 
-    is_args_valid(my_opt_ir_args, _IR_OPT_FLAGS)
+    scheduling_options_proto = getattr(ctx.file, "scheduling_options_proto", None)
+    if scheduling_options_proto == None:
+        codegen_args = getattr(ctx.attr, "codegen_args", None)
+        if opt_ir_args == None and codegen_args:
+            for flag, value in codegen_args.items():
+                if flag in SCHEDULING_FIELDS and flag not in OPT_IR_FIELDS:
+                    my_opt_ir_args.setdefault(flag, value)
+        if "delay_model" not in my_opt_ir_args:
+            my_opt_ir_args["delay_model"] = DEFAULT_BENCHMARK_SYNTH_DELAY_MODEL
+
+    is_args_valid(my_opt_ir_args, _IR_OPT_FLAGS + _SCHEDULING_FLAGS)
 
     top_val = top if top != None else ctx.attr.top
     if top_val:
@@ -334,6 +342,10 @@ def _optimize_ir(ctx, src, original_input_files, extra_flags = [], extra_outs = 
         for ram_rewrite in ctx.attr.ram_rewrites:
             ram_rewrites.extend([file.path for file in ram_rewrite.files.to_list()])
         args.add_joined("--ram_rewrites_pb", ram_rewrites, join_with = ",")
+
+    if scheduling_options_proto:
+        args.add("--scheduling_options_proto", scheduling_options_proto.path)
+        extra_ins.append(scheduling_options_proto)
 
     if basename != None:
         opt_ir_filename = basename + _OPT_IR_FILE_EXTENSION
@@ -927,10 +939,10 @@ xls_ir_opt_ir_attrs = dicts.add(
             default = Label("//xls/common/config:extra_opt_args"),
         ),
         "opt_ir_args": attr.string_dict(
-            doc = "Arguments of the IR optimizer tool. For details on the" +
-                  "arguments, refer to the opt_main application at" +
-                  "//xls/tools/opt_main.cc. The 'top' " +
-                  "argument is not assigned using this attribute.",
+            doc = "Arguments of the IR optimizer tool, including optional " +
+                  "scheduling flags. For details on the arguments, refer to " +
+                  "the opt_main application at //xls/tools/opt_main.cc. " +
+                  "The 'top' argument is not assigned using this attribute.",
         ),
         "opt_ir_file": attr.output(
             doc = "Filename of the generated optimized IR. If not specified, " +
@@ -941,6 +953,12 @@ xls_ir_opt_ir_attrs = dicts.add(
         "debug_srcs": attr.label_list(
             doc = "List of additional source files for debugging info.",
             allow_files = True,
+        ),
+        "scheduling_options_proto": attr.label(
+            allow_single_file = True,
+            default = None,
+            doc = "Filename of a protobuf with scheduling options arguments " +
+                  "for the IR optimizer tool.",
         ),
         "opt_log_file": attr.output(
             doc = "The filename to log stderr to. If not specified, the name of the target " +

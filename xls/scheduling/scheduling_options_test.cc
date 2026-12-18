@@ -16,6 +16,7 @@
 
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <string>
 #include <string_view>
 
@@ -301,6 +302,21 @@ TEST_F(SchedulingOptionsTest, FdoRefinementStochasticRatioValidation) {
               IsOkAndHolds(HasFdoRefinementStochasticRatio(FloatEq(0.5f))));
   EXPECT_THAT(set_up(1.0f),
               IsOkAndHolds(HasFdoRefinementStochasticRatio(FloatEq(1.0f))));
+}
+
+TEST_F(SchedulingOptionsTest, SchedulingOptionsExtensionRoundTrip) {
+  SchedulingOptions sched_options;
+  sched_options.clock_period_ps(1250).pipeline_stages(4);
+
+  OptimizationPassOptions opt_options;
+  EXPECT_FALSE(
+      opt_options.GetExtension<SchedulingOptionsExtension>().has_value());
+  XLS_ASSERT_OK(opt_options.AddExtension(
+      std::make_unique<SchedulingOptionsExtension>(sched_options)));
+  auto ext = opt_options.GetExtension<SchedulingOptionsExtension>();
+  ASSERT_TRUE(ext.has_value());
+  EXPECT_EQ(ext->options().clock_period_ps(), 1250);
+  EXPECT_EQ(ext->options().pipeline_stages(), 4);
 }
 
 }  // namespace

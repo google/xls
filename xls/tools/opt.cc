@@ -20,6 +20,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "absl/log/log.h"
@@ -41,9 +42,11 @@
 #include "xls/passes/optimization_pass_pipeline.pb.h"
 #include "xls/passes/optimization_pass_registry.h"
 #include "xls/passes/pass_base.h"
+#include "xls/scheduling/scheduling_options.h"
 #include "xls/tools/opt_flags.pb.h"
 #include "xls/tools/opt_flags_handler_registry.h"
 #include "xls/tools/pass_pipeline_config.h"
+#include "xls/tools/scheduling_options_flags.pb.h"
 
 namespace xls::tools {
 namespace {
@@ -117,9 +120,10 @@ absl::StatusOr<OptFlagsProto> OptFlagsFromOptOptions(
   return proto;
 }
 
-absl::Status OptimizeIrForTop(Package* package, const OptFlagsProto& options,
-                              OptMetadata* metadata,
-                              const OptModifiers& modifiers) {
+absl::Status OptimizeIrForTop(
+    Package* package, const OptFlagsProto& options,
+    absl::optional_ref<const SchedulingOptionsFlagsProto> scheduling_options,
+    OptMetadata* metadata, const OptModifiers& modifiers) {
   if (!options.top().empty()) {
     VLOG(3) << "OptimizeIrForEntry; top: '" << options.top()
             << "'; opt_level: " << options.opt_level();
@@ -219,6 +223,26 @@ absl::Status OptimizeIrForTop(Package* package, const OptFlagsProto& options,
   pass_options.decouple_state_access = options.decouple_state_access();
   pass_options.enable_resource_sharing = options.enable_resource_sharing();
   pass_options.force_resource_sharing = options.force_resource_sharing();
+  if (scheduling_options.has_value()) {
+    if (scheduling_options->has_clock_period_ps() &&
+        scheduling_options->clock_period_ps() < 0) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "Invalid negative clock_period_ps in scheduling_options: %d",
+          scheduling_options->clock_period_ps()));
+    }
+    if (scheduling_options->has_pipeline_stages() &&
+        scheduling_options->pipeline_stages() < 0) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "Invalid negative pipeline_stages in scheduling_options: %d",
+          scheduling_options->pipeline_stages()));
+    }
+    XLS_ASSIGN_OR_RETURN(
+        SchedulingOptions parsed_scheduling_options,
+        SetUpSchedulingOptions(*scheduling_options, /*p=*/nullptr));
+    XLS_RETURN_IF_ERROR(
+        pass_options.AddExtension(std::make_unique<SchedulingOptionsExtension>(
+            std::move(parsed_scheduling_options))));
+  }
   XLS_RETURN_IF_ERROR(OptFlagsHandlerRegistry::Process(options, pass_options));
   PassResults results;
   OptimizationContext context;
@@ -230,17 +254,17 @@ absl::Status OptimizeIrForTop(Package* package, const OptFlagsProto& options,
   return absl::OkStatus();
 }
 
-absl::StatusOr<std::string> OptimizeIrForTop(std::string_view ir,
-                                             const OptFlagsProto& options,
-                                             OptMetadata* metadata,
-                                             const OptModifiers& modifiers) {
+absl::StatusOr<std::string> OptimizeIrForTop(
+    std::string_view ir, const OptFlagsProto& options,
+    absl::optional_ref<const SchedulingOptionsFlagsProto> scheduling_options,
+    OptMetadata* metadata, const OptModifiers& modifiers) {
   XLS_ASSIGN_OR_RETURN(
       std::unique_ptr<Package> package,
       Parser::ParsePackage(ir, options.has_ir_path()
                                    ? std::make_optional(options.ir_path())
                                    : std::nullopt));
-  XLS_RETURN_IF_ERROR(
-      OptimizeIrForTop(package.get(), options, metadata, modifiers));
+  XLS_RETURN_IF_ERROR(OptimizeIrForTop(
+      package.get(), options, scheduling_options, metadata, modifiers));
   return package->DumpIr();
 }
 

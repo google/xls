@@ -136,7 +136,8 @@ TEST(OptFlagsHandlerRegistryTest, EndToEndViaOptFlagsAndOptions) {
   std::optional<std::string> captured_value;
   CaptureOptionsDecorator decorator(&captured_value);
   XLS_ASSERT_OK(tools::OptimizeIrForTop(
-      &package, proto, /*metadata=*/nullptr,
+      &package, proto, /*scheduling_options=*/std::nullopt,
+      /*metadata=*/nullptr,
       tools::OptModifiers{.registry_decorator = &decorator}));
   EXPECT_EQ(captured_value, "end_to_end_value");
 }

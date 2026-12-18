@@ -197,11 +197,16 @@ absl::StatusOr<OptFlagsProto> GetOptFlags(
         absl::GetFlag(FLAGS_opt_options_proto), &proto));
   }
   XLS_RETURN_IF_ERROR(OptFlagsHandlerRegistry::ParseFlags(proto));
-  if (absl::GetFlag(FLAGS_opt_options_used_textproto_file)) {
-    XLS_RETURN_IF_ERROR(SetTextProtoFile(
-        *absl::GetFlag(FLAGS_opt_options_used_textproto_file), proto));
-  }
   return proto;
+}
+
+absl::Status MaybeWriteOptOptionsUsedTextprotoFile(const OptFlagsProto& proto) {
+  std::optional<std::string> path =
+      absl::GetFlag(FLAGS_opt_options_used_textproto_file);
+  if (!path.has_value()) {
+    return absl::OkStatus();
+  }
+  return SetTextProtoFile(*path, proto);
 }
 
 }  // namespace xls

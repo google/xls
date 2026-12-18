@@ -709,6 +709,7 @@ cc_library(
     hdrs = ["scheduling_wrapper_pass.h"],
     deps = [
         ":pipeline_schedule",
+        ":scheduling_options",
         ":scheduling_pass",
         "//xls/common/status:ret_check",
         "//xls/common/status:status_macros",
@@ -728,6 +729,7 @@ cc_test(
     name = "scheduling_wrapper_pass_test",
     srcs = ["scheduling_wrapper_pass_test.cc"],
     deps = [
+        ":io_constraint",
         ":pipeline_schedule",
         ":pipeline_scheduling_pass",
         ":scheduling_options",

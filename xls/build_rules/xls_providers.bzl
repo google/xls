@@ -181,8 +181,11 @@ CODEGEN_FIELDS = {
     "source_annotation_strategy": "The strategy to use for generating source annotations. Use 'comment'" +
                                   "to generate comments, 'attribute' to generate src attributes, " +
                                   "'directive' to generate SystemVerilog `line directives, or 'none'",
-    "find_bounds_strategy": "Scheduler algorithm to use for finding minimum bounds. Defaults to " +
-                            "'asap'.",
+    "simulation_macro_name": "Name of the Verilog macro used to guard simulation-only " +
+                             "constructs. If prefixed with `!` the polarity of the guard " +
+                             "is inverted.",
+    "assertion_macro_names": "Names of the Verilog macros used to guard assertions. If prefixed " +
+                             "with `!` the polarity of the guard is inverted.",
     "preserve_ports": "If true, use a consistent naming scheme for boundary ports. If false, may " +
                       "vary port names and/or reuse ports at the boundary, and users are " +
                       "expected to use the block signature to find ports.",
@@ -293,17 +296,14 @@ SCHEDULING_FIELDS = {
     "merge_on_mutual_exclusion": "Use mutual exclusion to merge I/O operations aggressively. " +
                                  "If false, relies on channel legalization for correctness.",
     "multi_proc": "If true, schedule all procs and codegen them all.",
-    "simulation_macro_name": "Name of the Verilog macro used to guard simulation-only " +
-                             "constructs. If prefixed with `!` the polarity of the guard " +
-                             "is inverted.",
-    "assertion_macro_names": "Names of the Verilog macros used to guard assertions. If prefixed " +
-                             "with `!` the polarity of the guard is inverted.",
     "scheduling_strategy": "The scheduler algorithm to use. Either 'SDC', 'asap' or " +
                            "'random'. The SDC scheduler is the default and is constraint based " +
                            "to minimize registers. The others are all testing/development " +
                            "focused schedulers. 'asap' is a fast scheduler which places each " +
                            "node as early as possible. 'random' is a scheduler which randomly " +
                            "schedules nodes and is only for internal testing.",
+    "find_bounds_strategy": "Scheduler algorithm to use for finding minimum bounds. Defaults to " +
+                            "'asap'.",
 }
 
 _VERILOG_FIELDS = {

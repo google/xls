@@ -163,12 +163,13 @@ int64_t DurationToMs(absl::Duration duration) {
 
 // Run the configured optimization pipeline on the given package and prints
 // stats about the passes and execution time.
-absl::Status RunOptimizationAndPrintStats(Package* package,
-                                          const OptFlagsProto& opt_flags) {
+absl::Status RunOptimizationAndPrintStats(
+    Package* package, const OptFlagsProto& opt_flags,
+    const SchedulingOptionsFlagsProto& scheduling_options) {
   absl::Time start = absl::Now();
   tools::OptMetadata opt_metadata;
-  XLS_RETURN_IF_ERROR(
-      tools::OptimizeIrForTop(package, opt_flags, &opt_metadata));
+  XLS_RETURN_IF_ERROR(tools::OptimizeIrForTop(
+      package, opt_flags, scheduling_options, &opt_metadata));
   absl::Duration total_time = absl::Now() - start;
   std::cout << absl::StreamFormat("Optimization time: %dms\n",
                                   DurationToMs(total_time));
@@ -792,6 +793,7 @@ absl::Status RealMain(std::string_view path) {
                !FLAGS_scheduling_options_proto.IsSpecifiedOnCommandLine()))) {
     scheduling_options_flags_proto.set_opt_level(opt_flags_proto.opt_level());
   }
+  XLS_RETURN_IF_ERROR(MaybeWriteOptOptionsUsedTextprotoFile(opt_flags_proto));
 
   if (!package->GetTop().has_value()) {
     return absl::InternalError(absl::StrFormat(
@@ -802,8 +804,8 @@ absl::Status RealMain(std::string_view path) {
         RunInterpreterAndJit(package->GetTop().value(), "unoptimized"));
   }
 
-  XLS_RETURN_IF_ERROR(
-      RunOptimizationAndPrintStats(package.get(), opt_flags_proto));
+  XLS_RETURN_IF_ERROR(RunOptimizationAndPrintStats(
+      package.get(), opt_flags_proto, scheduling_options_flags_proto));
 
   FunctionBase* f = package->GetTop().value();
   BddQueryEngine query_engine(BddQueryEngine::kDefaultComplexityLimit);

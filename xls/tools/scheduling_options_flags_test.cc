@@ -15,13 +15,19 @@
 #include "xls/tools/scheduling_options_flags.h"
 
 #include <string>
+#include <vector>
 
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "absl/flags/commandlineflag.h"
 #include "absl/flags/declare.h"
 #include "absl/flags/flag.h"
+#include "absl/flags/parse.h"
 #include "absl/flags/reflection.h"
+#include "absl/status/status.h"
+#include "absl/status/status_matchers.h"
+#include "absl/strings/str_cat.h"
+#include "xls/common/file/temp_file.h"
 #include "xls/common/proto_test_utils.h"
 #include "xls/common/status/matchers.h"
 #include "xls/scheduling/scheduling_options.h"
@@ -32,8 +38,20 @@ ABSL_DECLARE_FLAG(std::string, delay_model);
 namespace xls {
 namespace {
 
+using ::absl_testing::StatusIs;
+using ::testing::HasSubstr;
 using ::xls::proto_testing::EqualsProto;
 using ::xls::proto_testing::Partially;
+
+void ParseFlagsForTest(std::vector<std::string> args) {
+  std::vector<char*> argv;
+  std::string prog = "scheduling_options_flags_test";
+  argv.push_back(prog.data());
+  for (std::string& arg : args) {
+    argv.push_back(arg.data());
+  }
+  absl::ParseCommandLine(static_cast<int>(argv.size()), argv.data());
+}
 
 TEST(SchedulingOptionsFlagsTest,
      ArcThroughputFlagsParsedFromCommandLineWithSpaces) {
@@ -150,6 +168,57 @@ TEST(SchedulingOptionsFlagsTest, FindBoundsStrategyDefaultsToAsap) {
       SchedulingOptions override_options,
       SetUpSchedulingOptions(override_proto, /*p=*/nullptr));
   EXPECT_EQ(override_options.find_bounds_strategy(), SchedulingStrategy::SDC);
+}
+
+TEST(SchedulingOptionsFlagsTest,
+     RejectsSharedFlagsWithSchedulingOptionsProtoByDefault) {
+  absl::FlagSaver saver;
+  XLS_ASSERT_OK_AND_ASSIGN(
+      TempFile sched_proto_file,
+      TempFile::CreateWithContent("clock_period_ps: 500\n"));
+
+  ParseFlagsForTest({"--delay_model=unit", "--opt_level=3",
+                     absl::StrCat("--scheduling_options_proto=",
+                                  sched_proto_file.path().string())});
+
+  EXPECT_THAT(GetSchedulingOptionsFlagsProto(),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Cannot combine 'scheduling_options_proto'")));
+}
+
+TEST(SchedulingOptionsFlagsTest,
+     AllowsSharedFlagsWithSchedulingOptionsProtoWhenEnabled) {
+  absl::FlagSaver saver;
+  XLS_ASSERT_OK_AND_ASSIGN(TempFile sched_proto_file,
+                           TempFile::CreateWithContent(
+                               "clock_period_ps: 500\npipeline_stages: 3\n"));
+
+  ParseFlagsForTest({"--delay_model=unit", "--opt_level=3",
+                     absl::StrCat("--scheduling_options_proto=",
+                                  sched_proto_file.path().string())});
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      SchedulingOptionsFlagsProto proto,
+      GetSchedulingOptionsFlagsProto({.allow_shared_flags_with_proto = true}));
+  EXPECT_EQ(proto.clock_period_ps(), 500);
+  EXPECT_EQ(proto.pipeline_stages(), 3);
+}
+
+TEST(SchedulingOptionsFlagsTest,
+     RejectsSchedulingOnlyFlagsWithProtoEvenWhenSharedFlagsAllowed) {
+  absl::FlagSaver saver;
+  XLS_ASSERT_OK_AND_ASSIGN(
+      TempFile sched_proto_file,
+      TempFile::CreateWithContent("clock_period_ps: 500\n"));
+
+  ParseFlagsForTest(
+      {"--pipeline_stages=2", absl::StrCat("--scheduling_options_proto=",
+                                           sched_proto_file.path().string())});
+
+  EXPECT_THAT(
+      GetSchedulingOptionsFlagsProto({.allow_shared_flags_with_proto = true}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Cannot combine 'scheduling_options_proto'")));
 }
 
 }  // namespace

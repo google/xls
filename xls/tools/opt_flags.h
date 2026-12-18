@@ -18,6 +18,7 @@
 #include <optional>
 #include <string_view>
 
+#include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "xls/tools/opt_flags.pb.h"
 
@@ -25,6 +26,9 @@ namespace xls {
 
 absl::StatusOr<OptFlagsProto> GetOptFlags(
     std::optional<std::string_view> ir_path);
+
+// Writes `proto` to `--opt_options_used_textproto_file` if that flag is set.
+absl::Status MaybeWriteOptOptionsUsedTextprotoFile(const OptFlagsProto& proto);
 
 }  // namespace xls
 

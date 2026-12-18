@@ -576,6 +576,68 @@ top proc main<cmd_ch: bits[1] in, out_ch: bits[32] out>(accum: bits[32], noop_se
         result.stdout + result.stderr,
     )
 
+  def test_scheduling_flags(self):
+    ir_file = self.create_tempfile(content=ADD_ZERO_IR)
+    optimized_ir = subprocess.check_output([
+        OPT_MAIN_PATH,
+        '--clock_period_ps=500',
+        '--pipeline_stages=3',
+        '--io_constraints=in:recv:out:send:0:2',
+        ir_file.full_path,
+    ]).decode('utf-8')
+    self.assertIn('ret x', optimized_ir)
+
+  def test_scheduling_options_proto_with_opt_shared_flags(self):
+    ir_file = self.create_tempfile(content=ADD_ZERO_IR)
+    sched_proto = self.create_tempfile(
+        content='clock_period_ps: 500\npipeline_stages: 3\n'
+    )
+    optimized_ir = subprocess.check_output([
+        OPT_MAIN_PATH,
+        '--delay_model=unit',
+        '--opt_level=3',
+        f'--scheduling_options_proto={sched_proto.full_path}',
+        ir_file.full_path,
+    ]).decode('utf-8')
+    self.assertIn('ret x', optimized_ir)
+
+  def test_scheduling_options_proto_rejects_scheduling_flags(self):
+    ir_file = self.create_tempfile(content=ADD_ZERO_IR)
+    sched_proto = self.create_tempfile(content='clock_period_ps: 500\n')
+    result = subprocess.run(
+        [
+            OPT_MAIN_PATH,
+            '--pipeline_stages=2',
+            f'--scheduling_options_proto={sched_proto.full_path}',
+            ir_file.full_path,
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        check=False,
+    )
+    self.assertNotEqual(result.returncode, 0)
+    self.assertIn(
+        "Cannot combine 'scheduling_options_proto'",
+        result.stdout + result.stderr,
+    )
+
+  def test_opt_options_used_textproto_includes_scheduling_proto_fields(self):
+    ir_file = self.create_tempfile(content=ADD_ZERO_IR)
+    sched_proto = self.create_tempfile(
+        content='delay_model: "unit"\nopt_level: 2\nclock_period_ps: 500\n'
+    )
+    used_proto = self.create_tempfile()
+    subprocess.check_output([
+        OPT_MAIN_PATH,
+        f'--scheduling_options_proto={sched_proto.full_path}',
+        f'--opt_options_used_textproto_file={used_proto.full_path}',
+        ir_file.full_path,
+    ])
+    recorded = used_proto.read_text()
+    self.assertIn('delay_model: "unit"', recorded)
+    self.assertIn('opt_level: 2', recorded)
+
 
 if __name__ == '__main__':
   absltest.main()

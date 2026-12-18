@@ -744,6 +744,24 @@ class SchedulingOptions {
   bool merge_on_mutual_exclusion_;
 };
 
+// OptimizationPassOptionExtension that makes configured SchedulingOptions
+// available to optimization passes via
+// `options.GetExtension<SchedulingOptionsExtension>()`.
+class SchedulingOptionsExtension final
+    : public OptimizationPassOptionExtension {
+ public:
+  static constexpr std::string_view kExtensionName = "scheduling_options";
+
+  explicit SchedulingOptionsExtension(SchedulingOptions options)
+      : options_(std::move(options)) {}
+
+  std::string_view extension_name() const override { return kExtensionName; }
+  const SchedulingOptions& options() const { return options_; }
+
+ private:
+  SchedulingOptions options_;
+};
+
 // A map from node to cycle as a bare-bones representation of a schedule.
 using ScheduleCycleMap = absl::flat_hash_map<Node*, int64_t>;
 class ScheduleCycleAnnotator final : public IrAnnotator {

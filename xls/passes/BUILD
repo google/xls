@@ -914,7 +914,6 @@ cc_library(
         "//xls/ir:ram_rewrite_cc_proto",
         "//xls/ir:value",
         "@abseil-cpp//absl/algorithm:container",
-        "@abseil-cpp//absl/base:nullability",
         "@abseil-cpp//absl/container:flat_hash_map",
         "@abseil-cpp//absl/container:flat_hash_set",
         "@abseil-cpp//absl/hash",

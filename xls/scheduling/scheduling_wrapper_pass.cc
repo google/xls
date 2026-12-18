@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <iterator>
+#include <memory>
 #include <vector>
 
 #include "absl/container/btree_set.h"
@@ -32,6 +33,7 @@
 #include "xls/passes/optimization_pass.h"
 #include "xls/passes/pass_base.h"
 #include "xls/scheduling/pipeline_schedule.h"
+#include "xls/scheduling/scheduling_options.h"
 #include "xls/scheduling/scheduling_pass.h"
 
 namespace xls {
@@ -64,14 +66,16 @@ absl::StatusOr<bool> SchedulingWrapperPass::RunInternal(
     }
   }
 
-  XLS_ASSIGN_OR_RETURN(
-      bool changed,
-      wrapped_pass_->Run(package,
-                         OptimizationPassOptions(options)
-                             .WithOptLevel(opt_level_)
-                             .WithEliminateNoopNext(eliminate_noop_next_)
-                             .WithDelayEstimator(options.delay_estimator),
-                         results, opt_context_));
+  OptimizationPassOptions opt_options =
+      OptimizationPassOptions(options)
+          .WithOptLevel(opt_level_)
+          .WithEliminateNoopNext(eliminate_noop_next_)
+          .WithDelayEstimator(options.delay_estimator);
+  XLS_RETURN_IF_ERROR(
+      opt_options.AddExtension(std::make_unique<SchedulingOptionsExtension>(
+          options.scheduling_options)));
+  XLS_ASSIGN_OR_RETURN(bool changed, wrapped_pass_->Run(package, opt_options,
+                                                        results, opt_context_));
   if (!changed) {
     return false;
   }

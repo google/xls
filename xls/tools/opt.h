@@ -36,6 +36,7 @@
 #include "xls/passes/pass_metrics.pb.h"
 #include "xls/passes/pass_pipeline.pb.h"
 #include "xls/tools/opt_flags.pb.h"
+#include "xls/tools/scheduling_options_flags.pb.h"
 
 namespace xls {
 class OptimizationPassRegistry;
@@ -108,9 +109,11 @@ struct OptModifiers {
 // Helper used in the opt_main tool, optimizes the given IR for a particular
 // top-level entity (e.g., function, proc, etc) at the given opt level and
 // modifies the package in place.
-absl::Status OptimizeIrForTop(Package* package, const OptFlagsProto& options,
-                              OptMetadata* metadata = nullptr,
-                              const OptModifiers& modifiers = {});
+absl::Status OptimizeIrForTop(
+    Package* package, const OptFlagsProto& options,
+    absl::optional_ref<const SchedulingOptionsFlagsProto> scheduling_options =
+        std::nullopt,
+    OptMetadata* metadata = nullptr, const OptModifiers& modifiers = {});
 
 // Helper used in the opt_main tool, optimizes the given IR for a particular
 // top-level entity (e.g., function, proc, etc) at the given opt level and
@@ -123,7 +126,8 @@ inline absl::Status OptimizeIrForTop(Package* package,
                                      const OptOptions& options,
                                      OptMetadata* metadata = nullptr) {
   XLS_ASSIGN_OR_RETURN(OptFlagsProto flags, OptFlagsFromOptOptions(options));
-  return OptimizeIrForTop(package, flags, metadata,
+  return OptimizeIrForTop(package, flags, /*scheduling_options=*/std::nullopt,
+                          metadata,
                           {.registry_decorator = options.registry_decorator});
 }
 
@@ -132,6 +136,8 @@ inline absl::Status OptimizeIrForTop(Package* package,
 // returns the resulting optimized IR.
 absl::StatusOr<std::string> OptimizeIrForTop(
     std::string_view ir, const OptFlagsProto& options,
+    absl::optional_ref<const SchedulingOptionsFlagsProto> scheduling_options =
+        std::nullopt,
     OptMetadata* metadata = nullptr, const OptModifiers& modifiers = {});
 
 // Helper used in the opt_main tool, optimizes the given IR for a particular
@@ -145,7 +151,8 @@ inline absl::StatusOr<std::string> OptimizeIrForTop(
     std::string_view ir, const OptOptions& options,
     OptMetadata* metadata = nullptr) {
   XLS_ASSIGN_OR_RETURN(OptFlagsProto flags, OptFlagsFromOptOptions(options));
-  return OptimizeIrForTop(ir, flags, metadata,
+  return OptimizeIrForTop(ir, flags, /*scheduling_options=*/std::nullopt,
+                          metadata,
                           {.registry_decorator = options.registry_decorator});
 }
 

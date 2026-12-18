@@ -57,6 +57,8 @@
 #include "xls/tools/opt_flags.h"
 #include "xls/tools/opt_flags.pb.h"
 #include "xls/tools/pass_pipeline_config.h"
+#include "xls/tools/scheduling_options_flags.h"
+#include "xls/tools/scheduling_options_flags.pb.h"
 
 static constexpr std::string_view kUsage = R"(
 Takes in an IR file and produces an IR file that has been run through the
@@ -219,6 +221,17 @@ absl::Status RealMain(std::string_view input_path) {
   };
 
   XLS_ASSIGN_OR_RETURN(OptFlagsProto opt_flags, GetOptFlags(input_path));
+  XLS_ASSIGN_OR_RETURN(
+      SchedulingOptionsFlagsProto scheduling_options,
+      GetSchedulingOptionsFlagsProto({.allow_shared_flags_with_proto = true}));
+  if (!opt_flags.has_delay_model() &&
+      !scheduling_options.delay_model().empty()) {
+    opt_flags.set_delay_model(scheduling_options.delay_model());
+  }
+  if (!opt_flags.has_opt_level() && scheduling_options.has_opt_level()) {
+    opt_flags.set_opt_level(scheduling_options.opt_level());
+  }
+  XLS_RETURN_IF_ERROR(MaybeWriteOptOptionsUsedTextprotoFile(opt_flags));
 
   XLS_ASSIGN_OR_RETURN(std::string ir, GetFileContents(input_path));
 
@@ -235,7 +248,8 @@ absl::Status RealMain(std::string_view input_path) {
 
   OptMetadata metadata;
   XLS_ASSIGN_OR_RETURN(std::string optimized_ir,
-                       OptimizeIrForTop(ir, opt_flags, &metadata, modifiers));
+                       OptimizeIrForTop(ir, opt_flags, scheduling_options,
+                                        &metadata, modifiers));
   VLOG(2) << "Ran " << metadata.metrics.total_passes() << " passes";
   if (opt_flags.has_pass_metrics_path()) {
     std::string tf;

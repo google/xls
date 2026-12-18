@@ -52,6 +52,10 @@ load(
 )
 load("//xls/build_rules/tests:dslx_path_test.bzl", "dslx_path_test_suite")
 load(
+    "//xls/build_rules/tests:opt_scheduling_options_test.bzl",
+    "opt_scheduling_options_action_test",
+)
+load(
     "//xls/build_rules/tests:test_build_defs.bzl",
     "codegen_args_proto",
     "scheduling_args_proto",
@@ -184,6 +188,18 @@ sh_test(
     srcs = ["has_clk.sh"],
     args = ["$(rootpath :add_one_pipeline_rtl_proto.sv)"],
     data = [":add_one_pipeline_rtl_proto.sv"],
+)
+
+opt_scheduling_options_action_test(
+    name = "add_one_pipeline_rtl_opt_scheduling_flags_test",
+    expected_flags = ["--pipeline_stages=2"],
+    target_under_test = ":add_one_pipeline_rtl",
+)
+
+opt_scheduling_options_action_test(
+    name = "add_one_pipeline_rtl_proto_opt_scheduling_options_test",
+    expected_scheduling_options_proto = ":add_one_pipeline_rtl_scheduling.txtproto",
+    target_under_test = ":add_one_pipeline_rtl_proto",
 )
 
 xls_dslx_verilog(
@@ -386,6 +402,48 @@ xls_ir_opt_ir(
     name = "chaining_example_opt_ir",
     src = ":chaining_example_ir",
     opt_ir_file = "chaining_example_opt_ir.opt.ir",
+)
+
+xls_ir_opt_ir(
+    name = "chaining_example_opt_ir_scheduling_proto",
+    src = ":chaining_example_ir",
+    opt_ir_file = "chaining_example_opt_ir_scheduling_proto.opt.ir",
+    scheduling_options_proto = ":add_one_pipeline_rtl_scheduling.txtproto",
+)
+
+opt_scheduling_options_action_test(
+    name = "chaining_example_opt_ir_scheduling_proto_action_test",
+    expected_scheduling_options_proto = ":add_one_pipeline_rtl_scheduling.txtproto",
+    target_under_test = ":chaining_example_opt_ir_scheduling_proto",
+)
+
+build_test(
+    name = "chaining_example_opt_ir_scheduling_proto_build_test",
+    targets = [":chaining_example_opt_ir_scheduling_proto"],
+)
+
+xls_ir_opt_ir(
+    name = "chaining_example_opt_ir_scheduling_flags",
+    src = ":chaining_example_ir",
+    opt_ir_args = {
+        "clock_period_ps": "500",
+        "pipeline_stages": "3",
+    },
+    opt_ir_file = "chaining_example_opt_ir_scheduling_flags.opt.ir",
+)
+
+opt_scheduling_options_action_test(
+    name = "chaining_example_opt_ir_scheduling_flags_action_test",
+    expected_flags = [
+        "--clock_period_ps=500",
+        "--pipeline_stages=3",
+    ],
+    target_under_test = ":chaining_example_opt_ir_scheduling_flags",
+)
+
+build_test(
+    name = "chaining_example_opt_ir_scheduling_flags_build_test",
+    targets = [":chaining_example_opt_ir_scheduling_flags"],
 )
 
 xls_ir_verilog(

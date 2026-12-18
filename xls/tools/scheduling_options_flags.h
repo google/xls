@@ -30,7 +30,15 @@ ABSL_DECLARE_FLAG(std::optional<std::string>,
 
 namespace xls {
 
-absl::StatusOr<SchedulingOptionsFlagsProto> GetSchedulingOptionsFlagsProto();
+struct GetSchedulingOptionsFlagsOptions {
+  // When true, flags shared with other flag parsers (such as --opt_level and
+  // --delay_model in opt_main) do not conflict with --scheduling_options_proto;
+  // scheduling-only command-line flags still conflict.
+  bool allow_shared_flags_with_proto = false;
+};
+
+absl::StatusOr<SchedulingOptionsFlagsProto> GetSchedulingOptionsFlagsProto(
+    GetSchedulingOptionsFlagsOptions options = {});
 
 }  // namespace xls
 

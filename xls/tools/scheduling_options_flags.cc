@@ -370,7 +370,12 @@ std::string AbslUnparseFlag(const SolverKind& solver_kind) {
   }
 }
 
-static absl::StatusOr<bool> SetOptionsFromFlags(
+struct SetOptionsFromFlagsResult {
+  bool any_scheduling_only_flags_set = false;
+  bool any_shared_flags_set = false;
+};
+
+static absl::StatusOr<SetOptionsFromFlagsResult> SetOptionsFromFlags(
     SchedulingOptionsFlagsProto& proto) {
 #define POPULATE_FLAG(__x)                                   \
   {                                                          \
@@ -387,7 +392,9 @@ static absl::StatusOr<bool> SetOptionsFromFlags(
     } while (0);                                                              \
   }
   bool any_flags_set = false;
-  POPULATE_FLAG(opt_level);
+  bool any_shared_flags_set = false;
+  any_shared_flags_set |= FLAGS_opt_level.IsSpecifiedOnCommandLine();
+  proto.set_opt_level(absl::GetFlag(FLAGS_opt_level));
   {
     any_flags_set |= FLAGS_scheduling_strategy.IsSpecifiedOnCommandLine();
     ProtoSchedulingStrategy scheduling_strategy =
@@ -406,7 +413,7 @@ static absl::StatusOr<bool> SetOptionsFromFlags(
   }
   POPULATE_FLAG(clock_period_ps);
   POPULATE_FLAG(pipeline_stages);
-  any_flags_set |= IsDelayModelSpecifiedOnCommandLine();
+  any_shared_flags_set |= IsDelayModelSpecifiedOnCommandLine();
   proto.set_delay_model(GetDelayModelNameFromFlags());
   POPULATE_FLAG(clock_margin_percent);
   POPULATE_FLAG(period_relaxation_percent);
@@ -516,20 +523,27 @@ static absl::StatusOr<bool> SetOptionsFromFlags(
                                 proto.mutable_solve_parameters()));
   }
 
-  return any_flags_set;
+  return SetOptionsFromFlagsResult{
+      .any_scheduling_only_flags_set = any_flags_set,
+      .any_shared_flags_set = any_shared_flags_set,
+  };
 }
 
-absl::StatusOr<SchedulingOptionsFlagsProto> GetSchedulingOptionsFlagsProto() {
+absl::StatusOr<SchedulingOptionsFlagsProto> GetSchedulingOptionsFlagsProto(
+    GetSchedulingOptionsFlagsOptions options) {
   SchedulingOptionsFlagsProto proto;
-  XLS_ASSIGN_OR_RETURN(bool any_individual_flags_set,
+  XLS_ASSIGN_OR_RETURN(SetOptionsFromFlagsResult flags_result,
                        SetOptionsFromFlags(proto));
-  if (any_individual_flags_set) {
-    if (FLAGS_scheduling_options_proto.IsSpecifiedOnCommandLine()) {
+  if (FLAGS_scheduling_options_proto.IsSpecifiedOnCommandLine()) {
+    const bool has_conflicting_flags =
+        flags_result.any_scheduling_only_flags_set ||
+        (!options.allow_shared_flags_with_proto &&
+         flags_result.any_shared_flags_set);
+    if (has_conflicting_flags) {
       return absl::InvalidArgumentError(
           "Cannot combine 'scheduling_options_proto' and command line "
           "scheduling arguments");
     }
-  } else if (FLAGS_scheduling_options_proto.IsSpecifiedOnCommandLine()) {
     XLS_RETURN_IF_ERROR(xls::ParseTextProtoFile(
         absl::GetFlag(FLAGS_scheduling_options_proto), &proto));
   }
