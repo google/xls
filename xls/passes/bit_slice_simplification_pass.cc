@@ -156,6 +156,20 @@ absl::StatusOr<std::optional<Node*>> GetUnscaledIndex(
   return unscaled_index;
 }
 
+// Replaces a zero-width slice with the only possible bits[0] value.
+absl::StatusOr<bool> SimplifyZeroWidthSlice(Node* slice) {
+  // Replaced slices remain in the graph until DCE. Don't create another
+  // literal if the pass runs again before then.
+  if (slice->IsDead()) {
+    return false;
+  }
+  VLOG(3) << absl::StreamFormat(
+      "Replacing zero-width bitslice with literal: %s", slice->GetName());
+  XLS_RETURN_IF_ERROR(
+      slice->ReplaceUsesWithNew<Literal>(Value(UBits(0, 0))).status());
+  return true;
+}
+
 // Attempts to replace the given bit slice with a simpler or more canonical
 // form. Returns true if the bit slice was replaced. Any newly created
 // bit-slices are added to the worklist.
@@ -174,13 +188,8 @@ absl::StatusOr<bool> SimplifyBitSlice(BitSlice* bit_slice, int64_t opt_level,
     return new_bit_slice;
   };
 
-  // A zero-width slice is always the unique zero-bit literal.
   if (bit_slice->width() == 0) {
-    VLOG(3) << absl::StreamFormat(
-        "Replacing zero-width bitslice with literal: %s", bit_slice->GetName());
-    XLS_RETURN_IF_ERROR(
-        bit_slice->ReplaceUsesWithNew<Literal>(Value(UBits(0, 0))).status());
-    return true;
+    return SimplifyZeroWidthSlice(bit_slice);
   }
 
   // A full width slice is a nop.
@@ -931,6 +940,10 @@ absl::StatusOr<bool> SimplifyScaledDynamicBitSlice(DynamicBitSlice* bit_slice,
 
 absl::StatusOr<bool> SimplifyDynamicBitSlice(DynamicBitSlice* bit_slice,
                                              QueryEngine* query_engine) {
+  if (bit_slice->width() == 0) {
+    return SimplifyZeroWidthSlice(bit_slice);
+  }
+
   XLS_ASSIGN_OR_RETURN(
       bool oob_bit_slice_changed,
       SimplifyOutOfBoundsDynamicBitSlice(bit_slice, query_engine));

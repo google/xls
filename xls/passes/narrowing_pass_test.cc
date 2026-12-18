@@ -108,6 +108,26 @@ TEST_P(NarrowingPassTest, RequestsUntrackedNode) {
       IsOkAndHolds(analysis() != NarrowingPass::AnalysisType::kTernary));
 }
 
+TEST_P(NarrowingPassTest, ZeroWidthAddAndSub) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(0));
+  BValue y = fb.Param("y", p->GetBitsType(0));
+  BValue a = fb.Param("a", p->GetBitsType(8));
+  BValue b = fb.Param("b", p->GetBitsType(8));
+  fb.Tuple({fb.Add(x, y), fb.Subtract(x, y), fb.Add(a, b)});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  ScopedVerifyEquivalence sve(f);
+  // The bits[0] values are vacuously known, but replacing the tuple's add and
+  // sub operands with literals changes the graph exactly once.
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(),
+              m::Tuple(m::Literal(UBits(0, 0)), m::Literal(UBits(0, 0)),
+                       m::Add(m::Param("a"), m::Param("b"))));
+  EXPECT_THAT(Run(p.get()), IsOkAndHolds(false));
+}
+
 TEST_P(NarrowingPassTest, NarrowSub) {
   auto p = CreatePackage();
   FunctionBuilder fb(TestName(), p.get());
