@@ -312,6 +312,28 @@ purpose, and correspond to the components in this XLS stack diagram:
         Visualization tools to inspect the XLS compiler/system interactively.
         See [IR visualization](https://google.github.io/xls/ir_visualization/).
 
+## Related Projects
+
+Projects that extend or use XLS. This list is not exhaustive; please open a PR
+or issue to add more.
+
+In this repository:
+
+-   [`xls/contrib`](https://github.com/google/xls/tree/main/xls/contrib):
+    utilities and components maintained by the community, such as
+    [XLS[cc]](https://github.com/google/xls/tree/main/xls/contrib/xlscc) (a C++
+    HLS tool built on XLS) and the [MLIR XLS dialect](https://github.com/google/xls/tree/main/xls/contrib/mlir).
+-   [`third_party`](https://github.com/google/xls/tree/main/third_party):
+    third-party DSLX and C++ code used with XLS, for example
+    [soft-float routines](https://github.com/google/xls/tree/main/third_party/xls_berkeley_softfloat),
+    [`hsv2rgb`](https://github.com/google/xls/tree/main/third_party/xls_colors)
+    and [MachSuite](https://github.com/google/xls/tree/main/third_party/xls_machsuite).
+
+External:
+
+-   [xlsynth/xlsynth-crate](https://github.com/xlsynth/xlsynth-crate): Rust
+    bindings to XLS functionality.
+
 ## Community
 
 Discussions about XLS - development, debugging, usage, etc.:
