@@ -842,26 +842,107 @@ IntervalSet PerformBinOp(Calculate calc, const IntervalSet& lhs,
 }
 
 template <typename Calculate>
-  requires(std::is_invocable_r_v<OverflowResult, Calculate, const Bits&>)
-IntervalSet PerformUnaryOp(Calculate calc, const IntervalSet& arg,
-                           ArgumentBehavior behavior, int64_t result_bit_size) {
-  return PerformVariadicOp(
-      [&](absl::Span<Bits const> bits) -> OverflowResult {
-        CHECK_EQ(bits.size(), 1);
-        return calc(bits[0]);
-      },
-      {behavior}, {arg}, result_bit_size);
-}
-
-template <typename Calculate>
   requires(std::is_invocable_r_v<Bits, Calculate, const Bits&>)
 IntervalSet PerformUnaryOp(Calculate calc, const IntervalSet& arg,
                            ArgumentBehavior behavior, int64_t result_bit_size) {
-  return PerformUnaryOp(
-      [&calc](const Bits& b) -> OverflowResult {
-        return OverflowResult{.result = calc(b)};
-      },
-      arg, behavior, result_bit_size);
+  CHECK(behavior.sign_sensitive_tonicity.empty());
+  if (arg.IsEmpty()) {
+    return IntervalSet(result_bit_size);
+  }
+  if (!behavior.size_preserving) {
+    // Non-size-preserving unary ops may benefit from pointwise evaluation on
+    // small sets via PerformVariadicOp.
+    return PerformVariadicOp(
+        [&calc](absl::Span<Bits const> bits) -> OverflowResult {
+          CHECK_EQ(bits.size(), 1);
+          return {.result = calc(bits[0])};
+        },
+        {behavior}, {arg}, result_bit_size);
+  }
+  CHECK(arg.IsNormalized());
+  if (std::optional<Bits> val = arg.GetPreciseValue(); val.has_value()) {
+    return IntervalSet::Precise(calc(*val));
+  }
+  if (!behavior.sign_sensitive && result_bit_size == arg.BitCount() &&
+      arg.IsMaximal()) {
+    // Any non-sign-sensitive size-preserving map W -> W is a bijection on
+    // [0, 2^W - 1].
+    return IntervalSet::Maximal(result_bit_size);
+  }
+
+  std::vector<Interval> intervals;
+  intervals.reserve(arg.NumberOfIntervals() +
+                    (behavior.sign_sensitive ? 1 : 0));
+  bool already_normalized = true;
+  auto emit_interval = [&](const Interval& interval) {
+    Bits lower = behavior.tonicity == Tonicity::Monotone
+                     ? calc(interval.LowerBound())
+                     : calc(interval.UpperBound());
+    Bits upper = behavior.tonicity == Tonicity::Monotone
+                     ? calc(interval.UpperBound())
+                     : calc(interval.LowerBound());
+    if (already_normalized) {
+      if (bits_ops::UGreaterThan(lower, upper)) {
+        already_normalized = false;
+      } else if (!intervals.empty()) {
+        const Bits& prev_upper = intervals.back().UpperBound();
+        // Intervals must be strictly ordered and non-abutting:
+        // prev_upper + 1 < lower.
+        if (lower.IsZero() ||
+            !bits_ops::ULessThan(prev_upper, bits_ops::Decrement(lower))) {
+          already_normalized = false;
+        }
+      }
+    }
+    intervals.emplace_back(std::move(lower), std::move(upper));
+  };
+
+  auto visit_interval = [&](const Interval& interval) {
+    if (!behavior.sign_sensitive ||
+        interval.LowerBound().msb() == interval.UpperBound().msb()) {
+      emit_interval(interval);
+      return;
+    }
+
+    // Split the interval into positive and negative parts on the spot.
+    Interval positive(interval.LowerBound(), Bits::MaxSigned(arg.BitCount()));
+    Interval negative(Bits::MinSigned(arg.BitCount()), interval.UpperBound());
+    if (behavior.tonicity == Tonicity::Antitone) {
+      emit_interval(negative);
+      emit_interval(positive);
+    } else {
+      emit_interval(positive);
+      emit_interval(negative);
+    }
+  };
+
+  if (behavior.tonicity == Tonicity::Antitone) {
+    for (const Interval& interval : iter::reversed(arg.Intervals())) {
+      visit_interval(interval);
+    }
+  } else {
+    for (const Interval& interval : arg.Intervals()) {
+      visit_interval(interval);
+    }
+  }
+
+  IntervalSet result = [&]() {
+    if (already_normalized) {
+      return IntervalSet::UnsafeFromNormalized(result_bit_size,
+                                               std::move(intervals));
+    }
+    IntervalSet unnormalized(result_bit_size);
+    for (Interval& interval : intervals) {
+      unnormalized.AddInterval(std::move(interval));
+    }
+    unnormalized.Normalize();
+    return unnormalized;
+  }();
+  if (result.NumberOfIntervals() > kMaxIntervalSegments &&
+      result.NumberOfIntervals() > arg.NumberOfIntervals()) {
+    return MinimizeIntervals(std::move(result), /*size=*/kMaxIntervalSegments);
+  }
+  return result;
 }
 
 }  // namespace
@@ -1335,8 +1416,9 @@ IntervalSet SignExtend(const IntervalSet& a, int64_t width) {
   return PerformUnaryOp(
       [&](const Bits& b) -> Bits { return bits_ops::SignExtend(b, width); }, a,
       // NB Monotone in unsigned domain as all values either stay the same
-      // (positive) or increase (2s complement negatives).
-      kMonotoneNonSizePreserving.SignSensitive(), width);
+      // (positive) or increase (2s complement negatives), and size-preserving
+      // within each signed half.
+      kMonotoneSizePreserving.SignSensitive(), width);
 }
 IntervalSet ZeroExtend(const IntervalSet& a, int64_t width) {
   return PerformUnaryOp(
