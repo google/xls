@@ -47,6 +47,7 @@ jobs:
           cd xls-${VERSION}-${RUNNER_OS@L}-${RUNNER_ARCH@L}/
           [[ -f LICENSE ]]
           [[ -f THIRD_PARTY_NOTICES.txt ]]
+          [[ -f libxls.so ]]
 
       - name: Test tools version
         run: |
@@ -81,6 +82,70 @@ jobs:
           cd xls-${VERSION}-${RUNNER_OS@L}-${RUNNER_ARCH@L}/
           ./interpreter_main ${GITHUB_WORKSPACE}/xls/examples/sha256.x
           ./ir_converter_main ${GITHUB_WORKSPACE}/xls/examples/sha256.x
+
+      - name: Test C API library
+        run: |
+          cd xls-${VERSION}-${RUNNER_OS@L}-${RUNNER_ARCH@L}/
+          python3 - <<'EOF'
+          import ctypes
+
+          lib = ctypes.CDLL("./libxls.so")
+          lib.xls_init_xls.argtypes = [
+              ctypes.c_char_p,
+              ctypes.c_int,
+              ctypes.POINTER(ctypes.c_char_p),
+          ]
+          lib.xls_init_xls.restype = None
+          lib.xls_c_str_free.argtypes = [ctypes.c_void_p]
+          lib.xls_c_str_free.restype = None
+          lib.xls_package_free.argtypes = [ctypes.c_void_p]
+          lib.xls_package_free.restype = None
+          lib.xls_parse_ir_package.argtypes = [
+              ctypes.c_char_p,
+              ctypes.c_char_p,
+              ctypes.POINTER(ctypes.c_void_p),
+              ctypes.POINTER(ctypes.c_void_p),
+          ]
+          lib.xls_parse_ir_package.restype = ctypes.c_bool
+          lib.xls_optimize_ir.argtypes = [
+              ctypes.c_char_p,
+              ctypes.c_char_p,
+              ctypes.POINTER(ctypes.c_void_p),
+              ctypes.POINTER(ctypes.c_void_p),
+          ]
+          lib.xls_optimize_ir.restype = ctypes.c_bool
+
+          argv = (ctypes.c_char_p * 2)(b"test_c_api", None)
+          lib.xls_init_xls(b"test_c_api", 1, argv)
+
+          ir = (
+              b"package p\n"
+              b"fn f(x: bits[8] id=1) -> bits[8] {\n"
+              b"  ret y: bits[8] = identity(x, id=2)\n"
+              b"}\n"
+          )
+          err = ctypes.c_void_p()
+          pkg = ctypes.c_void_p()
+          if not lib.xls_parse_ir_package(
+              ir, b"p.ir", ctypes.byref(err), ctypes.byref(pkg)
+          ):
+            msg = ctypes.string_at(err).decode() if err.value else "unknown"
+            if err.value:
+              lib.xls_c_str_free(err)
+            raise SystemExit(f"parse failed: {msg}")
+          lib.xls_package_free(pkg)
+
+          opt_ir = ctypes.c_void_p()
+          if not lib.xls_optimize_ir(
+              ir, b"f", ctypes.byref(err), ctypes.byref(opt_ir)
+          ):
+            msg = ctypes.string_at(err).decode() if err.value else "unknown"
+            if err.value:
+              lib.xls_c_str_free(err)
+            raise SystemExit(f"opt failed: {msg}")
+          assert b"fn f(" in ctypes.string_at(opt_ir)
+          lib.xls_c_str_free(opt_ir)
+          EOF
 
       - name: Release
         uses: softprops/action-gh-release@v1

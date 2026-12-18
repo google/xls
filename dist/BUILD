@@ -73,6 +73,7 @@ pkg_tar(
         "//xls/dslx:prove_quickcheck_main",
         "//xls/dslx/ir_convert:ir_converter_main",
         "//xls/dslx/lsp:dslx_ls",
+        "//xls/public:libxls.so",
         "//xls/tools:codegen_main",
         "//xls/tools:delay_info_main",
         "//xls/tools:opt_main",

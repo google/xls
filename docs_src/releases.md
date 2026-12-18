@@ -1,9 +1,10 @@
 # Releases
 
-The following tools are packaged in the
+The following tools and libraries are packaged in the
 [nightly releases](https://github.com/google/xls/releases):
 
 <!-- LINT.IfChange -->
+
 -   [`parse_and_typecheck_dslx_main`](tools.md#parse-and-typecheck-dslx-main):
     Parses and typechecks DSLX (`.x`) source files and emits errors.
 -   [`dslx_fmt`](tools.md#dslx-fmt): Auto-formats DSLX source files.
@@ -27,6 +28,10 @@ The following tools are packaged in the
     Buffer message instance and its accompanying schema into a DSLX module.
 -   [`dslx_ls`](tools.md#dslx-ls): Provides Language Server Protocol (LSP)
     support for DSLX.
+-   `libxls.so`: Shared library exposing the XLS C API (IR parsing,
+    optimization, scheduling/codegen, JIT, DSLX, and VAST). The C API is not
+    ABI-stable; match declarations against the same release commit.
+
 <!-- LINT.ThenChange(../dist/BUILD) -->
 
 See the [tools listing](tools.md) page for additional tools buildable from
