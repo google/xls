@@ -12,10 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <random>
@@ -25,7 +28,6 @@
 #include <vector>
 
 #include "absl/algorithm/container.h"
-#include "absl/base/casts.h"
 #include "absl/flags/flag.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
@@ -39,11 +41,11 @@
 #include "absl/types/optional_ref.h"
 #include "absl/types/span.h"
 #include "llvm/include/llvm/ADT/APInt.h"
+#include "llvm/include/llvm/ADT/ArrayRef.h"
+#include "llvm/include/llvm/ADT/IntrusiveRefCntPtr.h"
+#include "llvm/include/llvm/ADT/SmallVector.h"
 #include "llvm/include/llvm/ADT/StringRef.h"
 #include "llvm/include/llvm/CodeGen/CommandFlags.h"
-#include "llvm/include/llvm/ExecutionEngine/ExecutionEngine.h"
-#include "llvm/include/llvm/ExecutionEngine/GenericValue.h"
-#include "llvm/include/llvm/ExecutionEngine/Interpreter.h"  // IWYU pragma: keep
 #include "llvm/include/llvm/IR/Attributes.h"
 #include "llvm/include/llvm/IR/BasicBlock.h"
 #include "llvm/include/llvm/IR/Constant.h"
@@ -58,11 +60,13 @@
 #include "llvm/include/llvm/IR/Module.h"
 #include "llvm/include/llvm/IR/Type.h"
 #include "llvm/include/llvm/IR/Value.h"
+#include "llvm/include/llvm/IR/Verifier.h"
 #include "llvm/include/llvm/IRReader/IRReader.h"
-#include "llvm/include/llvm/Support/CodeGen.h"
 #include "llvm/include/llvm/Support/SourceMgr.h"
 #include "llvm/include/llvm/Support/raw_ostream.h"
 #include "llvm/include/llvm/Target/TargetMachine.h"
+#include "llvm/include/llvm/UBAwareInterpreter/Context.h"
+#include "llvm/include/llvm/UBAwareInterpreter/Value.h"
 #include "google/protobuf/text_format.h"
 #include "riegeli/base/maker.h"
 #include "riegeli/bytes/fd_writer.h"
@@ -103,6 +107,7 @@
 #include "xls/jit/jit_buffer.h"
 #include "xls/jit/jit_evaluator_options.h"
 #include "xls/jit/observer.h"
+#include "xls/jit/type_buffer_metadata.h"
 #include "xls/passes/optimization_pass.h"
 #include "xls/passes/optimization_pass_pipeline.h"
 #include "xls/passes/pass_base.h"
@@ -299,6 +304,32 @@ class EvalIrJitObserver final : public JitObserver {
   std::string saved_opt_ir_;
 };
 
+class RecordingEventHandler : public llvm::ubi::EventHandler {
+ public:
+  void onImmediateUB(llvm::StringRef msg) override {
+    if (error_.empty()) {
+      error_ = absl::StrCat("Immediate UB: ", msg.str());
+    }
+  }
+  void onError(llvm::StringRef msg) override {
+    if (error_.empty()) {
+      error_ = absl::StrCat("Error: ", msg.str());
+    }
+  }
+  void onUnrecognizedInstruction(llvm::Instruction& inst) override {
+    if (error_.empty()) {
+      std::string s;
+      llvm::raw_string_ostream os(s);
+      os << "Unrecognized instruction: " << inst;
+      error_ = std::move(s);
+    }
+  }
+  const std::string& error() const { return error_; }
+
+ private:
+  std::string error_;
+};
+
 absl::StatusOr<InterpreterResult<Value>> RunLlvmInterpreter(
     Function* xls_function, std::string_view llvm_ir, FunctionJit* jit,
     absl::Span<const Value> args) {
@@ -319,30 +350,33 @@ absl::StatusOr<InterpreterResult<Value>> RunLlvmInterpreter(
         "Failed to initialize llvm interpreter. Error was:\n%s", buffer));
   }
 
-  std::string error;
-  llvm::EngineBuilder builder(std::move(mod));
-  // Whole point is to use an interpreter.
-  builder.setEngineKind(llvm::EngineKind::Interpreter);
-  builder.setVerifyModules(true);
-  // Don't mess with the module code we give llvm, we've already compiled it.
-  builder.setOptLevel(llvm::CodeGenOptLevel::None);
-  builder.setErrorStr(&error);
+  std::string verify_err;
+  llvm::raw_string_ostream verify_os(verify_err);
+  if (llvm::verifyModule(*mod, &verify_os)) {
+    verify_os.flush();
+    return absl::InternalError(absl::StrFormat(
+        "Failed to verify llvm module. Error was:\n%s", verify_err));
+  }
 
-  std::unique_ptr<llvm::ExecutionEngine> exec(builder.create());
-
-  XLS_RET_CHECK(exec != nullptr)
-      << "Failed to create llvm execution engine. Error was\n"
-      << error;
-
-  // Really don't compile anything!
-  exec->DisableLazyCompilation();
-
-  llvm::Function* function =
-      exec->FindFunctionNamed(jit->GetJittedFunctionName());
+  llvm::Function* function = mod->getFunction(jit->GetJittedFunctionName());
   XLS_RET_CHECK(function != nullptr)
       << "Unable to find function named \"" << jit->GetJittedFunctionName()
       << "\" in module code\n"
       << llvm_ir;
+
+  if (args.size() != xls_function->params().size()) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Arg list to '%s' has the wrong size: %d vs expected %d.",
+        xls_function->name(), args.size(), xls_function->params().size()));
+  }
+  for (size_t i = 0; i < args.size(); ++i) {
+    if (!ValueConformsToType(args[i], xls_function->params()[i]->GetType())) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "Got argument %s for parameter %d which is not of type %s",
+          args[i].ToString(), i,
+          xls_function->params()[i]->GetType()->ToString()));
+    }
+  }
 
   InterpreterEvents events;
   // Turn values into llvm values.
@@ -351,7 +385,6 @@ absl::StatusOr<InterpreterResult<Value>> RunLlvmInterpreter(
   arg_types.reserve(args.size());
   absl::c_transform(xls_function->params(), std::back_inserter(arg_types),
                     [](const Param* p) { return p->GetType(); });
-  JitTempBuffer temp_buffer(jit->jitted_function_base().CreateTempBuffer());
   std::unique_ptr<JitArgumentSet> input_set(
       jit->jitted_function_base().CreateInputBuffer());
   std::unique_ptr<JitArgumentSet> output_set(
@@ -359,38 +392,110 @@ absl::StatusOr<InterpreterResult<Value>> RunLlvmInterpreter(
   XLS_RETURN_IF_ERROR(jit->runtime()->PackArgs(
       args, arg_types, input_set->get_element_pointers()))
       << "Unable to pack arguments.";
-  std::vector<llvm::GenericValue> llvm_arg_values(7);
-  // input_ptrs
-  llvm_arg_values[0].PointerVal =
-      absl::bit_cast<void*>(input_set->get_base_pointer());
-  // output_ptrs
-  llvm_arg_values[1].PointerVal =
-      absl::bit_cast<void*>(output_set->get_base_pointer());
-  // tmp_buffer
-  llvm_arg_values[2].PointerVal = temp_buffer.get_base_pointer();
-  // events
-  llvm_arg_values[3].PointerVal = &events;
-  // user_data
-  llvm_arg_values[4].PointerVal = nullptr;
-  // runtime
-  llvm_arg_values[5].PointerVal = jit->runtime();
-  // continuation. This is a function so always 0.
-  llvm_arg_values[6].IntVal =
-      llvm::APInt(/*numBits=*/64, /*val=*/0, /*isSigned=*/true);
 
-  // Run Static constructors (probably not really needed since our code doesn't
-  // have any but might as well be future proof).
-  exec->runStaticConstructorsDestructors(/*isDtors=*/false);
-  // Run the interpreter
-  // TODO(allight): It would be nice to have some better back tracing support
-  // here since the interpreter has a pretty easy to read stack structure but
-  // its private. Getting it while running this under gdb isn't that bad at
-  // least.
-  llvm::GenericValue result = exec->runFunction(function, llvm_arg_values);
-  XLS_RET_CHECK_EQ(result.IntVal.getZExtValue(), 0)
+  llvm::ubi::Context ubi_ctx(*mod, /*ParserContext=*/nullptr);
+  ubi_ctx.setMemoryLimit(std::numeric_limits<uint64_t>::max());
+  XLS_RET_CHECK(ubi_ctx.initGlobalValues())
+      << "Failed to initialize llubi global values.";
+
+  const llvm::DataLayout& dl = ubi_ctx.getDataLayout();
+  uint32_t ptr_size = dl.getPointerSize();
+  llvm::Type* ptr_ty = llvm::PointerType::getUnqual(ctx);
+
+  absl::Span<const TypeBufferMetadata> input_metadata =
+      jit->jitted_function_base().GetInputBufferMetadata();
+  XLS_RET_CHECK_EQ(input_metadata.size(), args.size());
+  auto input_ptrs_mo = ubi_ctx.allocate(
+      input_metadata.size() * ptr_size, ptr_size, "input_ptrs", /*AS=*/0,
+      llvm::ubi::MemInitKind::Zeroed, llvm::ubi::MemAllocKind::Global);
+  XLS_RET_CHECK(input_ptrs_mo != nullptr)
+      << "Failed to allocate llubi memory for input_ptrs.";
+  for (size_t i = 0; i < input_metadata.size(); ++i) {
+    uint64_t size = static_cast<uint64_t>(input_metadata[i].size);
+    uint64_t align =
+        std::max<uint64_t>(input_metadata[i].preferred_alignment, 1);
+    auto arg_mo = ubi_ctx.allocate(size, align, "input_arg", /*AS=*/0,
+                                   llvm::ubi::MemInitKind::Zeroed,
+                                   llvm::ubi::MemAllocKind::Global);
+    XLS_RET_CHECK(arg_mo != nullptr)
+        << "Failed to allocate llubi memory for input argument " << i;
+    if (size > 0) {
+      ubi_ctx.storeRawBytes(*arg_mo, 0, input_set->get_element_pointers()[i],
+                            size);
+    }
+    ubi_ctx.store(*input_ptrs_mo, i * ptr_size,
+                  ubi_ctx.deriveFromMemoryObject(arg_mo), ptr_ty);
+  }
+
+  absl::Span<const TypeBufferMetadata> output_metadata =
+      jit->jitted_function_base().GetOutputBufferMetadata();
+  auto output_ptrs_mo = ubi_ctx.allocate(
+      output_metadata.size() * ptr_size, ptr_size, "output_ptrs", /*AS=*/0,
+      llvm::ubi::MemInitKind::Zeroed, llvm::ubi::MemAllocKind::Global);
+  XLS_RET_CHECK(output_ptrs_mo != nullptr)
+      << "Failed to allocate llubi memory for output_ptrs.";
+  std::vector<llvm::IntrusiveRefCntPtr<llvm::ubi::MemoryObject>> output_mos;
+  output_mos.reserve(output_metadata.size());
+  for (size_t i = 0; i < output_metadata.size(); ++i) {
+    uint64_t size = static_cast<uint64_t>(output_metadata[i].size);
+    uint64_t align =
+        std::max<uint64_t>(output_metadata[i].preferred_alignment, 1);
+    auto out_mo = ubi_ctx.allocate(size, align, "output_arg", /*AS=*/0,
+                                   llvm::ubi::MemInitKind::Zeroed,
+                                   llvm::ubi::MemAllocKind::Global);
+    XLS_RET_CHECK(out_mo != nullptr)
+        << "Failed to allocate llubi memory for output argument " << i;
+    ubi_ctx.store(*output_ptrs_mo, i * ptr_size,
+                  ubi_ctx.deriveFromMemoryObject(out_mo), ptr_ty);
+    output_mos.push_back(std::move(out_mo));
+  }
+
+  uint64_t tmp_size =
+      static_cast<uint64_t>(jit->jitted_function_base().temp_buffer_size());
+  uint64_t tmp_align = std::max<uint64_t>(
+      jit->jitted_function_base().temp_buffer_alignment(), 1);
+  auto tmp_mo = ubi_ctx.allocate(tmp_size, tmp_align, "tmp_buffer", /*AS=*/0,
+                                 llvm::ubi::MemInitKind::Zeroed,
+                                 llvm::ubi::MemAllocKind::Global);
+  XLS_RET_CHECK(tmp_mo != nullptr)
+      << "Failed to allocate llubi memory for tmp_buffer.";
+
+  llvm::SmallVector<llvm::ubi::AnyValue, 7> llvm_arg_values;
+  // input_ptrs
+  llvm_arg_values.push_back(ubi_ctx.deriveFromMemoryObject(input_ptrs_mo));
+  // output_ptrs
+  llvm_arg_values.push_back(ubi_ctx.deriveFromMemoryObject(output_ptrs_mo));
+  // tmp_buffer
+  llvm_arg_values.push_back(ubi_ctx.deriveFromMemoryObject(tmp_mo));
+  // events
+  llvm_arg_values.push_back(llvm::ubi::Pointer::null(/*AS=*/0, dl));
+  // user_data
+  llvm_arg_values.push_back(llvm::ubi::Pointer::null(/*AS=*/0, dl));
+  // runtime
+  llvm_arg_values.push_back(llvm::ubi::Pointer::null(/*AS=*/0, dl));
+  // continuation. This is a function so always 0.
+  llvm_arg_values.push_back(
+      llvm::APInt(/*numBits=*/64, /*val=*/0, /*isSigned=*/true));
+
+  RecordingEventHandler handler;
+  llvm::ubi::AnyValue result;
+  llvm::ubi::ProgramExitInfo exit_info =
+      ubi_ctx.runFunction(*function, llvm_arg_values, result, handler);
+  if (exit_info.Kind != llvm::ubi::ProgramExitInfo::ProgramExitKind::Returned) {
+    return absl::InternalError(
+        handler.error().empty()
+            ? "llubi execution failed"
+            : absl::StrCat("llubi execution failed: ", handler.error()));
+  }
+  XLS_RET_CHECK(!result.isPoison()) << "Function returned poison?";
+  XLS_RET_CHECK_EQ(result.asInteger().getZExtValue(), 0)
       << "Function returned non-zero?";
-  if (exec->hasError()) {
-    return absl::InternalError(exec->getErrorMessage());
+
+  XLS_RET_CHECK(!output_mos.empty());
+  llvm::ArrayRef<llvm::ubi::Byte> out_bytes = output_mos[0]->getBytes();
+  uint8_t* dst = output_set->get_element_pointers()[0];
+  for (size_t i = 0; i < out_bytes.size(); ++i) {
+    dst[i] = out_bytes[i].Value & out_bytes[i].ConcreteMask;
   }
 
   Value result_value =
