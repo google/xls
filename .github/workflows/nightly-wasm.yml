@@ -1,0 +1,30 @@
+# https://docs.github.com/en/actions/reference/workflow-syntax-for-github-actions
+# See also: https://github.com/marketplace/actions/bazel-action
+
+name: Nightly Wasm
+on:
+  schedule:
+    # Nightly at midnight PDT -- uses UTC, so 7am.
+    - cron:  '0 7 * * *'
+  # This lets us trigger manually from the UI.
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Bazel Build Tools (wasm32, opt)
+    runs-on:
+      labels: ubuntu-22.04-64core
+    timeout-minutes: 600
+    steps:
+      - uses: actions/checkout@v2
+
+      # We don't use action/cache nightly workflows to ensure full reproducibility of the build.
+
+      - name: Install dependencies via apt
+        run: sudo apt-get install python3-dev python-is-python3 libtinfo6 build-essential liblapack-dev libblas-dev gfortran
+
+      - name: Bazel Build Tools (wasm32, opt)
+        run: |
+          bazel build --config=ci --config=wasm -c opt -- //xls/dslx:dslx_fmt //xls/dslx:parse_and_typecheck_dslx_main //xls/dslx/ir_convert:ir_converter_main //xls/tools:opt_main //xls/tools:codegen_main //xls/tools:delay_info_main //xls/visualization/ir_viz:ir_to_json_main
