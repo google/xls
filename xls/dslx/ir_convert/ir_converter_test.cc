@@ -49,11 +49,15 @@
 #include "xls/dslx/run_routines/run_routines.h"
 #include "xls/dslx/type_system/typecheck_test_utils.h"
 #include "xls/dslx/virtualizable_file_system.h"
+#include "xls/interpreter/function_interpreter.h"
+#include "xls/ir/bits.h"
 #include "xls/ir/channel.h"
+#include "xls/ir/events.h"
 #include "xls/ir/function.h"
 #include "xls/ir/ir_matcher.h"
 #include "xls/ir/package.h"
 #include "xls/ir/proc.h"
+#include "xls/ir/value.h"
 
 namespace xls::dslx {
 namespace {
@@ -835,6 +839,53 @@ fn f(x: u32, y: u32) -> u8 {
                            ConvertModuleForTest(program));
   ExpectIr(converted);
 }
+
+// Channel scope selects which visitor collects callees, even for functions.
+class WidthSliceIrConverterTest : public ::testing::TestWithParam<bool> {};
+
+TEST_P(WidthSliceIrConverterTest, ImportedWidthSliceStartWithLocalConst) {
+  // Folding K can leave the second slice as the only call to offset in IR.
+  constexpr std::string_view kSample = R"(
+fn offset(n: u32) -> u32 { n + 1 }
+
+pub fn mix(x: u16) -> u4 {
+    const K = offset(1);
+    x[K+:u4] ^ x[offset(5)+:u4]
+}
+)";
+  constexpr std::string_view kEntry = R"(
+import sample;
+pub fn run(x: u16) -> u4 { sample::mix(x) }
+)";
+  ImportData import_data = CreateImportDataForTest();
+  XLS_ASSERT_OK(ParseAndTypecheck(kSample, "sample.x", "sample", &import_data));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      TypecheckedModule tm,
+      ParseAndTypecheck(kEntry, "entry.x", "entry", &import_data));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      PackageConversionData converted,
+      ConvertModuleToPackage(
+          tm.module, &import_data,
+          ConvertOptions{.lower_to_proc_scoped_channels = GetParam()}));
+  XLS_ASSERT_OK_AND_ASSIGN(xls::Function * run,
+                           converted.package->GetFunction("__entry__run"));
+
+  // Exercise every pair of four-bit values in bits 2 through 9.
+  for (int pair = 0; pair < 256; ++pair) {
+    const int x = pair << 2;
+    XLS_ASSERT_OK_AND_ASSIGN(
+        Value result,
+        DropInterpreterEvents(InterpretFunction(run, {Value(UBits(x, 16))})));
+    EXPECT_EQ(result, Value(UBits(((x >> 2) ^ (x >> 6)) & 0xf, 4))) << x;
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(ChannelScope, WidthSliceIrConverterTest,
+                         ::testing::Bool(),
+                         [](const ::testing::TestParamInfo<bool>& info) {
+                           return info.param ? "ProcScopedChannels"
+                                             : "GlobalChannels";
+                         });
 
 TEST_F(IrConverterTest, SingleElementBitsArrayParam) {
   constexpr std::string_view program =

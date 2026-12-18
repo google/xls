@@ -199,12 +199,15 @@ class InvocationVisitor : public ExprVisitor {
 
   absl::Status HandleIndex(const Index* expr) override {
     XLS_RETURN_IF_ERROR(expr->lhs()->AcceptExpr(this));
-    // WidthSlice and Slice alternatives only contain constant values and so
-    // don't need to be traversed.
-    if (std::holds_alternative<Expr*>(expr->rhs())) {
-      XLS_RETURN_IF_ERROR(std::get<Expr*>(expr->rhs())->AcceptExpr(this));
-    }
-    return absl::OkStatus();
+    // FunctionConverter lowers a width slice's start as an expression, but
+    // gets ordinary slice bounds and slice widths from type information.
+    return absl::visit(
+        Visitor{
+            [&](Expr* index) { return index->AcceptExpr(this); },
+            [](Slice*) { return absl::OkStatus(); },
+            [&](WidthSlice* slice) { return slice->start()->AcceptExpr(this); },
+        },
+        expr->rhs());
   }
 
   absl::Status HandleInvocation(const Invocation* node) override {

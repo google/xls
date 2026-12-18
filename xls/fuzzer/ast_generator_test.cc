@@ -38,6 +38,7 @@
 #include "xls/dslx/command_line_utils.h"
 #include "xls/dslx/create_import_data.h"
 #include "xls/dslx/frontend/ast.h"
+#include "xls/dslx/frontend/ast_utils.h"
 #include "xls/dslx/frontend/pos.h"
 #include "xls/dslx/parse_and_typecheck.h"
 #include "xls/dslx/virtualizable_file_system.h"
@@ -147,6 +148,29 @@ TEST(AstGeneratorMultiTest, GeneratesValidFunctions) {
     // Parses/typechecks as well, which is primarily what we're testing here.
     XLS_ASSERT_OK(ParseAndTypecheck<Function>(text, module_name));
   }
+}
+
+TEST(AstGeneratorMultiTest, GeneratesInvocationInWidthSliceStart) {
+  FileTable file_table;
+  std::mt19937_64 rng{0};
+  for (int64_t i = 0; i < 2048; ++i) {
+    AstGenerator g(AstGeneratorOptions(), rng, file_table);
+    XLS_ASSERT_OK_AND_ASSIGN(AnnotatedModule module,
+                             g.Generate("main", "test"));
+    for (const AstNode* node : FlattenToSet(module.module.get())) {
+      const auto* slice = dynamic_cast<const WidthSlice*>(node);
+      if (slice == nullptr) {
+        continue;
+      }
+      auto* call = dynamic_cast<Invocation*>(slice->start());
+      if (call != nullptr && !IsBuiltinFn(call->callee())) {
+        XLS_ASSERT_OK(
+            ParseAndTypecheck<Function>(module.module->ToString(), "test"));
+        return;
+      }
+    }
+  }
+  FAIL() << "No width slice started with a call to a generated function";
 }
 
 // Returns true if `root` contains an array literal with an ellipsis whose

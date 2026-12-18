@@ -775,6 +775,7 @@ cc_test(
         "//xls/dslx:parse_and_typecheck",
         "//xls/dslx:virtualizable_file_system",
         "//xls/dslx/frontend:ast",
+        "//xls/dslx/frontend:ast_utils",
         "//xls/dslx/frontend:pos",
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/log:check",

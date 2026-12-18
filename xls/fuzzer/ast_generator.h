@@ -400,8 +400,9 @@ class AstGenerator {
 
   absl::StatusOr<Expr*> GenerateUmin(TypedExpr arg, int64_t other);
 
-  // Generates a bit slice AST node.
-  absl::StatusOr<TypedExpr> GenerateBitSlice(Context* ctx);
+  // Generates a bit slice, using `dynamic_start` for a width slice if given.
+  absl::StatusOr<TypedExpr> GenerateBitSlice(
+      Context* ctx, std::optional<TypedExpr> dynamic_start = std::nullopt);
 
   // Generates one of the bitwise reductions as an Invocation node.
   absl::StatusOr<TypedExpr> GenerateBitwiseReduction(Context* ctx);
