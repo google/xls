@@ -49,29 +49,6 @@ cc_test(
 )
 
 cc_library(
-    name = "graph_contraction",
-    hdrs = ["graph_contraction.h"],
-    deps = [
-        ":union_find_map",
-        "@abseil-cpp//absl/container:flat_hash_map",
-        "@abseil-cpp//absl/container:flat_hash_set",
-        "@abseil-cpp//absl/log:check",
-    ],
-)
-
-cc_test(
-    name = "graph_contraction_test",
-    srcs = ["graph_contraction_test.cc"],
-    deps = [
-        ":graph_contraction",
-        "//xls/common:xls_gunit_main",
-        "@abseil-cpp//absl/container:flat_hash_map",
-        "@abseil-cpp//absl/container:flat_hash_set",
-        "@googletest//:gtest",
-    ],
-)
-
-cc_library(
     name = "graph_coloring",
     hdrs = ["graph_coloring.h"],
     deps = [
