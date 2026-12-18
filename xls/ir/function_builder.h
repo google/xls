@@ -1055,7 +1055,9 @@ class ProcBuilder : public BuilderBase {
       std::string_view name, Type* type,
       ChannelKind kind = ChannelKind::kStreaming,
       absl::Span<const Value> initial_values = {},
-      std::optional<ChannelConfig> channel_config = std::nullopt);
+      std::optional<ChannelConfig> channel_config = std::nullopt,
+      std::optional<ChannelStrictness> strictness = std::nullopt,
+      std::optional<FlowControl> flow_control = std::nullopt);
 
   // Add an interface channel to the proc. Only can be called for new style
   // procs.

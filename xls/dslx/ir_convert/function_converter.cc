@@ -4347,7 +4347,8 @@ absl::Status FunctionConverter::DefineProcDefChannelOrArray(
         channel_or_array,
         channel_scope_->DefineBoundaryChannelOrArray(
             param_or_member, current_type_info_,
-            /* channel_config= */ std::nullopt, strictness, flow_control,
+            ChannelOptions{.strictness = strictness,
+                           .flow_control = flow_control},
             port_name.has_value()
                 ? std::optional<std::string_view>(port_name->name)
                 : std::nullopt,
