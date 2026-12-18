@@ -27,6 +27,7 @@
 
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
+#include "absl/functional/function_ref.h"
 #include "absl/log/log.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
@@ -68,6 +69,16 @@ bool IsTestFn(const Function* fn);
 // Returns true if `node` is a string emission format macro (`emit_fmt!` or
 // `emit_cells!`).
 bool IsEmitMacro(const FormatMacro& node);
+
+// Returns whether an expression in the subtree of `node` may have side
+// effects. `callee_may_have_side_effects` classifies the call itself. Even
+// when the callee is pure, its receiver and arguments are checked. If
+// `count_channel_decls` is false, only the children of a channel declaration
+// are checked.
+bool MayHaveSideEffects(
+    const AstNode* node,
+    absl::FunctionRef<bool(const Invocation*)> callee_may_have_side_effects,
+    bool count_channel_decls = true);
 
 // Returns true if `callee` refers to a builtin function. If `callee` isn't a
 // NameRef, then this always returns false.

@@ -153,6 +153,24 @@ struct TheStruct {
   EXPECT_FALSE(get_type_metadata("n").has_value());
 }
 
+TEST(MayHaveSideEffectsTest, ChecksArgumentsOfPureCalls) {
+  constexpr std::string_view program = R"(
+fn identity(x: u32) -> u32 { x }
+
+fn f() -> u32 {
+  identity({ trace_fmt!("called"); u32:1 })
+}
+)";
+  FileTable file_table;
+  XLS_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<Module> module,
+      ParseModule(program, "test_module.x", "test_module", file_table));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f,
+                           module->GetMemberOrError<Function>("f"));
+  EXPECT_TRUE(
+      MayHaveSideEffects(f->body(), [](const Invocation*) { return false; }));
+}
+
 TEST(CollectUnderTest, MatchWithNameDefs) {
   const std::string kProgram = R"(
 fn f() -> u32 {
