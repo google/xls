@@ -62,8 +62,10 @@
 #include "xls/ir/package.h"
 #include "xls/ir/proc_elaboration.h"
 #include "xls/ir/value.h"
+#ifndef __EMSCRIPTEN__
 #include "xls/jit/function_jit.h"
 #include "xls/jit/jit_proc_runtime.h"
+#endif  // __EMSCRIPTEN__
 #include "xls/passes/dfe_pass.h"
 #include "xls/passes/optimization_pass.h"
 #include "xls/passes/pass_base.h"
@@ -280,6 +282,9 @@ absl::StatusOr<std::unique_ptr<AbstractParsedTestRunner>>
 IrJitTestRunner::CreateTestRunner(ImportData* import_data, TypeInfo* type_info,
                                   Module* module,
                                   ConvertOptions options) const {
+#ifdef __EMSCRIPTEN__
+  return absl::UnimplementedError("The IR JIT is not supported on wasm32.");
+#else
   return MakeRunner(
       import_data, type_info, module,
       [](xls::Function* f, absl::Span<Value const> args,
@@ -298,6 +303,7 @@ IrJitTestRunner::CreateTestRunner(ImportData* import_data, TypeInfo* type_info,
         }
       },
       options);
+#endif  // __EMSCRIPTEN__
 }
 
 absl::StatusOr<std::unique_ptr<AbstractParsedTestRunner>>

@@ -20,6 +20,7 @@
 #include <utility>
 #include <vector>
 
+#include "absl/base/optimization.h"
 #include "absl/log/log.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
@@ -37,10 +38,13 @@
 #include "xls/ir/function.h"
 #include "xls/ir/package.h"
 #include "xls/ir/value.h"
+#ifndef __EMSCRIPTEN__
 #include "xls/jit/function_jit.h"
+#endif  // __EMSCRIPTEN__
 
 namespace xls::dslx {
 
+#ifndef __EMSCRIPTEN__
 absl::StatusOr<FunctionJit*> RunComparator::GetOrCompileJitFunction(
     std::string_view ir_name, xls::Function* ir_function) {
   auto it = jit_cache_.find(ir_name);
@@ -53,6 +57,7 @@ absl::StatusOr<FunctionJit*> RunComparator::GetOrCompileJitFunction(
   jit_cache_[ir_name] = std::move(jit);
   return result;
 }
+#endif  // __EMSCRIPTEN__
 
 absl::Status RunComparator::RunComparison(Package* ir_package,
                                           bool requires_implicit_token,
@@ -97,11 +102,15 @@ absl::Status RunComparator::RunComparison(Package* ir_package,
   Value ir_result;
   switch (mode_) {
     case CompareMode::kJit: {  // Compare to IR JIT.
+#ifdef __EMSCRIPTEN__
+      return absl::UnimplementedError("The IR JIT is not supported on wasm32.");
+#else
       // TODO(https://github.com/google/xls/issues/506): Also compare events
       // once the DSLX interpreter supports them (and the JIT supports traces).
       XLS_ASSIGN_OR_RETURN(FunctionJit * jit,
                            GetOrCompileJitFunction(ir_name, ir_function));
       XLS_ASSIGN_OR_RETURN(ir_result, DropInterpreterEvents(jit->Run(ir_args)));
+#endif  // __EMSCRIPTEN__
       mode_str = "JIT";
       break;
     }
@@ -141,9 +150,20 @@ absl::Status RunComparator::RunComparison(Package* ir_package,
 absl::StatusOr<InterpreterResult<xls::Value>> RunComparator::RunIrFunction(
     std::string_view ir_name, xls::Function* ir_function,
     absl::Span<const xls::Value> ir_args) {
-  XLS_ASSIGN_OR_RETURN(FunctionJit * jit,
-                       GetOrCompileJitFunction(ir_name, ir_function));
-  return jit->Run(ir_args);
+  switch (mode_) {
+    case CompareMode::kJit: {
+#ifdef __EMSCRIPTEN__
+      return absl::UnimplementedError("The IR JIT is not supported on wasm32.");
+#else
+      XLS_ASSIGN_OR_RETURN(FunctionJit * jit,
+                           GetOrCompileJitFunction(ir_name, ir_function));
+      return jit->Run(ir_args);
+#endif  // __EMSCRIPTEN__
+    }
+    case CompareMode::kInterpreter:
+      return InterpretFunction(ir_function, ir_args);
+  }
+  ABSL_UNREACHABLE();
 }
 
 }  // namespace xls::dslx

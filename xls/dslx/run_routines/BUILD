@@ -79,7 +79,6 @@ cc_library(
         "//xls/passes:optimization_pass_pipeline",
         "//xls/passes:pass_base",
         "//xls/solvers:solver",
-        "//xls/solvers:z3_ir_translator",
         "@abseil-cpp//absl/algorithm:container",
         "@abseil-cpp//absl/container:flat_hash_map",
         "@abseil-cpp//absl/log",
@@ -93,7 +92,10 @@ cc_library(
         "@abseil-cpp//absl/types:optional_ref",
         "@abseil-cpp//absl/types:span",
         "@re2",
-    ],
+    ] + select({
+        "@platforms//cpu:wasm32": [],
+        "//conditions:default": ["//xls/solvers:z3_ir_translator"],
+    }),
 )
 
 cc_test(
@@ -171,7 +173,7 @@ cc_library(
         "//xls/ir",
         "//xls/ir:events",
         "//xls/ir:value",
-        "//xls/jit:function_jit",
+        "@abseil-cpp//absl/base:core_headers",
         "@abseil-cpp//absl/container:flat_hash_map",
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/status",
@@ -179,7 +181,10 @@ cc_library(
         "@abseil-cpp//absl/strings:str_format",
         "@abseil-cpp//absl/types:span",
         "@googletest//:gtest_prod",
-    ],
+    ] + select({
+        "@platforms//cpu:wasm32": [],
+        "//conditions:default": ["//xls/jit:function_jit"],
+    }),
 )
 
 cc_library(
@@ -213,8 +218,6 @@ cc_library(
         "//xls/ir:format_preference",
         "//xls/ir:proc_elaboration",
         "//xls/ir:value",
-        "//xls/jit:function_jit",
-        "//xls/jit:jit_proc_runtime",
         "//xls/passes:dfe_pass",
         "//xls/passes:optimization_pass",
         "//xls/passes:pass_base",
@@ -227,5 +230,11 @@ cc_library(
         "@abseil-cpp//absl/strings:str_format",
         "@abseil-cpp//absl/types:optional_ref",
         "@abseil-cpp//absl/types:span",
-    ],
+    ] + select({
+        "@platforms//cpu:wasm32": [],
+        "//conditions:default": [
+            "//xls/jit:function_jit",
+            "//xls/jit:jit_proc_runtime",
+        ],
+    }),
 )

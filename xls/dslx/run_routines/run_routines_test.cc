@@ -483,6 +483,47 @@ fn trivial(x: u5) -> bool { false }
   EXPECT_THAT(result, IsTestResult(TestResult::kSomeFailed, 1, 0, 1));
 }
 
+TEST_P(RunRoutinesTest, QuickcheckWithInterpreterComparatorDoesNotJit) {
+  constexpr const char* kProgram = R"(
+fn id(x: bool) -> bool { x }
+
+#[quickcheck(test_count=16)]
+fn trivial(x: u5) -> bool { id(true) }
+)";
+  constexpr const char* kModuleName = "test";
+  constexpr const char* kFilename = "test.x";
+  RunComparator interpreter_comparator(CompareMode::kInterpreter);
+  ParseAndTestOptions options;
+  options.quickcheck_runner = &interpreter_comparator;
+  options.seed = int64_t{2};
+  XLS_ASSERT_OK_AND_ASSIGN(
+      TestResultData result,
+      ParseAndTest(kProgram, kModuleName, kFilename, options));
+
+  EXPECT_THAT(result, IsTestResult(TestResult::kAllPassed, 1, 0, 0));
+  EXPECT_TRUE(interpreter_comparator.jit_cache_.empty());
+}
+
+TEST_P(RunRoutinesTest, FailingQuickCheckWithInterpreterComparator) {
+  constexpr const char* kProgram = R"(
+#[quickcheck(test_count=2)]
+fn trivial(x: u5) -> bool { false }
+)";
+  XLS_ASSERT_OK_AND_ASSIGN(auto temp_file,
+                           TempFile::CreateWithContent(kProgram, "_test.x"));
+  constexpr const char* kModuleName = "test";
+  RunComparator interpreter_comparator(CompareMode::kInterpreter);
+  ParseAndTestOptions options;
+  options.quickcheck_runner = &interpreter_comparator;
+  options.seed = int64_t{42};
+  XLS_ASSERT_OK_AND_ASSIGN(
+      TestResultData result,
+      ParseAndTest(kProgram, kModuleName, std::string(temp_file.path()),
+                   options));
+  EXPECT_THAT(result, IsTestResult(TestResult::kSomeFailed, 1, 0, 1));
+  EXPECT_TRUE(interpreter_comparator.jit_cache_.empty());
+}
+
 TEST_P(RunRoutinesTest, TwoNonParametricProcs) {
   ParseAndTestOptions options;
   // TODO: https://github.com/google/xls/issues/2078 - Delete this test case

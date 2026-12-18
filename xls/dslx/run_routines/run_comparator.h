@@ -32,7 +32,9 @@
 #include "xls/ir/events.h"
 #include "xls/ir/package.h"
 #include "xls/ir/value.h"
+#ifndef __EMSCRIPTEN__
 #include "xls/jit/function_jit.h"
+#endif  // __EMSCRIPTEN__
 
 namespace xls::dslx {
 
@@ -63,6 +65,7 @@ class RunComparator : public AbstractRunComparator {
       std::string_view ir_name, xls::Function* ir_function,
       absl::Span<const xls::Value> ir_args) override;
 
+#ifndef __EMSCRIPTEN__
   // Returns the cached or newly-compiled jit function for ir_name.  ir_name has
   // already been mangled (see MangleDslxName) so it should be unique in the
   // program and is used as the cache key.
@@ -71,6 +74,7 @@ class RunComparator : public AbstractRunComparator {
   // so this function is *not* thread-safe.
   absl::StatusOr<FunctionJit*> GetOrCompileJitFunction(
       std::string_view ir_name, xls::Function* ir_function);
+#endif  // __EMSCRIPTEN__
 
  private:
   FRIEND_TEST(RunRoutinesTest, TestInvokedFunctionDoesJit);
@@ -78,8 +82,12 @@ class RunComparator : public AbstractRunComparator {
   FRIEND_TEST(RunRoutinesTest, QuickcheckExhaustive);
   FRIEND_TEST(RunRoutinesTest, NoSeedStillQuickChecks);
   FRIEND_TEST(RunRoutinesTest, QuickcheckExhaustiveEnumWithFail);
+  FRIEND_TEST(RunRoutinesTest, QuickcheckWithInterpreterComparatorDoesNotJit);
+  FRIEND_TEST(RunRoutinesTest, FailingQuickCheckWithInterpreterComparator);
 
+#ifndef __EMSCRIPTEN__
   absl::flat_hash_map<std::string, std::unique_ptr<FunctionJit>> jit_cache_;
+#endif  // __EMSCRIPTEN__
   CompareMode mode_;
 };
 

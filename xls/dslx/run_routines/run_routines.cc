@@ -93,7 +93,9 @@
 #include "xls/passes/optimization_pass_pipeline.h"
 #include "xls/passes/pass_base.h"
 #include "xls/solvers/solver.h"
+#ifndef __EMSCRIPTEN__
 #include "xls/solvers/z3_ir_translator.h"
+#endif  // __EMSCRIPTEN__
 
 namespace xls::dslx {
 namespace {
@@ -871,6 +873,11 @@ absl::StatusOr<ParseAndProveResult> ParseAndProve(
 
     VLOG(1) << "Found IR function: " << (*ir_function)->name();
 
+#ifdef __EMSCRIPTEN__
+    // Z3 is not available on wasm32.
+    absl::StatusOr<solvers::ProverResult> proven = absl::UnimplementedError(
+        "Proving quickchecks requires Z3, which is not available on wasm32.");
+#else
     absl::StatusOr<std::unique_ptr<solvers::z3::IrTranslator>> translator =
         solvers::z3::IrTranslator::CreateAndTranslate(*ir_function);
     if (handle_if_error(translator.status())) {
@@ -884,6 +891,7 @@ absl::StatusOr<ParseAndProveResult> ParseAndProve(
         solvers::z3::TryProveWithTranslator(
             translator->get(), (*ir_function)->return_value(),
             solvers::Predicate::NotEqualToZero(), absl::InfiniteDuration());
+#endif  // __EMSCRIPTEN__
 
     if (handle_if_error(proven.status())) {
       continue;
