@@ -328,6 +328,25 @@ fn entry() -> u32 { MY_VALUE }
   EXPECT_TRUE(order[0].IsTop());
 }
 
+TEST(ExtractConversionOrderTest,
+     GetOrderForEntryWithCallOnlyInWidthSliceStart) {
+  constexpr std::string_view kProgram = R"(
+fn offset(x: u16) -> u16 { x & 7 }
+fn extract(x: u16) -> u4 { x[offset(x)+:u4] }
+)";
+  auto import_data = CreateImportDataForTest();
+  XLS_ASSERT_OK_AND_ASSIGN(
+      TypecheckedModule tm,
+      ParseAndTypecheck(kProgram, "test.x", "test", &import_data));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * entry,
+                           tm.module->GetMemberOrError<Function>("extract"));
+  XLS_ASSERT_OK_AND_ASSIGN(std::vector<ConversionRecord> order,
+                           GetOrderForEntry(entry, tm.type_info));
+  ASSERT_EQ(order.size(), 2);
+  EXPECT_EQ(order[0].f()->identifier(), "offset");
+  EXPECT_EQ(order[1].f(), entry);
+}
+
 TEST(ExtractConversionOrderTest, GetOrderForEntryFunctionSingleFunction) {
   constexpr std::string_view kProgram = R"(
 fn main() -> u32 { u32:42 }

@@ -2229,7 +2229,8 @@ static std::pair<int64_t, int64_t> ResolveBitSliceIndices(
   return {*start, *limit - *start};
 }
 
-absl::StatusOr<TypedExpr> AstGenerator::GenerateBitSlice(Context* ctx) {
+absl::StatusOr<TypedExpr> AstGenerator::GenerateBitSlice(
+    Context* ctx, std::optional<TypedExpr> dynamic_start) {
   XLS_ASSIGN_OR_RETURN(TypedExpr arg, ChooseEnvValueBits(&ctx->env));
   int64_t bit_count = GetTypeBitCount(arg.type);
 
@@ -2250,7 +2251,10 @@ absl::StatusOr<TypedExpr> AstGenerator::GenerateBitSlice(Context* ctx) {
   constexpr std::array<SliceType, 3> kAllSliceTypes = {
       SliceType::kBitSlice, SliceType::kWidthSlice, SliceType::kDynamicSlice};
 
-  SliceType which = RandomChoice(absl::MakeConstSpan(kAllSliceTypes), bit_gen_);
+  SliceType which =
+      dynamic_start.has_value()
+          ? SliceType::kDynamicSlice
+          : RandomChoice(absl::MakeConstSpan(kAllSliceTypes), bit_gen_);
 
   std::optional<int64_t> start;
   std::optional<int64_t> limit;
@@ -2297,7 +2301,10 @@ absl::StatusOr<TypedExpr> AstGenerator::GenerateBitSlice(Context* ctx) {
       break;
     }
     case SliceType::kDynamicSlice: {
-      XLS_ASSIGN_OR_RETURN(TypedExpr start, ChooseEnvValueUBits(&ctx->env));
+      if (!dynamic_start.has_value()) {
+        XLS_ASSIGN_OR_RETURN(dynamic_start, ChooseEnvValueUBits(&ctx->env));
+      }
+      const TypedExpr& start = *dynamic_start;
       bool use_xn = RandomBool(0.05);
       rhs = module_->Make<WidthSlice>(fake_span_, start.expr,
                                       MakeTypeAnnotation(false, width, use_xn));
@@ -2648,6 +2655,14 @@ absl::StatusOr<TypedExpr> AstGenerator::GenerateExpr(int64_t call_depth,
         break;
       case kInvoke:
         generated = GenerateInvoke(call_depth, ctx);
+        // Use some calls directly as width slice starts before GenerateBody
+        // binds them to names. Keep the call if there is no value to slice.
+        if (generated.ok() && IsUBits(generated->type) && RandomBool(0.5)) {
+          absl::StatusOr<TypedExpr> slice = GenerateBitSlice(ctx, *generated);
+          if (!IsRecoverableError(slice.status())) {
+            generated = std::move(slice);
+          }
+        }
         break;
       case kUnop:
         generated = GenerateUnop(ctx);
