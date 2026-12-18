@@ -31,6 +31,29 @@ package(
     licenses = ["notice"],  # Apache 2.0
 )
 
+# Optional runtime/diagnostics alwayslink deps for tool binaries (omitted under
+# wasm32).
+cc_library(
+    name = "empty_dep",
+    visibility = ["//visibility:private"],
+)
+
+cc_library(
+    name = "binary_stacktrace_deps",
+    visibility = ["//visibility:private"],
+)
+
+cc_library(
+    name = "binary_heap_profiler_deps",
+    visibility = ["//visibility:private"],
+)
+
+alias(
+    name = "binary_transport_deps",
+    actual = ":empty_dep",
+    visibility = ["//visibility:private"],
+)
+
 proto_library(
     name = "node_coverage_stats_proto",
     srcs = ["node_coverage_stats.proto"],
@@ -685,7 +708,13 @@ cc_binary(
         "@abseil-cpp//absl/strings:str_format",
         "@abseil-cpp//absl/types:optional_ref",
         "@protobuf",
-    ],
+    ] + select({
+        "@platforms//cpu:wasm32": [],
+        "//conditions:default": [
+            ":binary_heap_profiler_deps",
+            ":binary_stacktrace_deps",
+        ],
+    }),
 )
 
 py_test(
@@ -1161,7 +1190,12 @@ cc_binary(
         "@abseil-cpp//absl/log:check",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/strings:str_format",
-    ],
+    ] + select({
+        "@platforms//cpu:wasm32": [],
+        "//conditions:default": [
+            ":binary_stacktrace_deps",
+        ],
+    }),
 )
 
 cc_binary(
@@ -1525,7 +1559,6 @@ cc_library(
         "//xls/estimators/delay_model:analyze_critical_path",
         "//xls/estimators/delay_model:delay_estimator",
         "//xls/estimators/delay_model:delay_info_cc_proto",
-        "//xls/fdo:grpc_synthesizer",
         "//xls/fdo:synthesized_delay_diff_utils",
         "//xls/fdo:synthesizer",
         "//xls/ir",
@@ -1539,13 +1572,19 @@ cc_library(
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/strings:str_format",
-    ],
+    ] + select({
+        "@platforms//cpu:wasm32": [],
+        "//conditions:default": [
+            "//xls/fdo:grpc_synthesizer",
+        ],
+    }),
 )
 
 cc_binary(
     name = "delay_info_main",
     srcs = ["delay_info_main.cc"],
     deps = [
+        ":binary_transport_deps",
         ":delay_info_flags",
         ":delay_info_printer",
         "//xls/common:exit_status",
@@ -1553,11 +1592,15 @@ cc_binary(
         "//xls/common/status:status_macros",
         "//xls/dev_tools:tool_timeout",
         "//xls/estimators/delay_model/models",
-        "//xls/fdo:grpc_synthesizer",
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/strings:str_format",
-    ],
+    ] + select({
+        "@platforms//cpu:wasm32": [],
+        "//conditions:default": [
+            "//xls/fdo:grpc_synthesizer",
+        ],
+    }),
 )
 
 cc_binary(

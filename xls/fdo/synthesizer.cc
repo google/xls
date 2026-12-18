@@ -154,10 +154,17 @@ absl::StatusOr<SynthesizerFactory*> SynthesizerManager::GetSynthesizerFactory(
     std::string_view name) {
   if (!synthesizers_.contains(name)) {
     if (synthesizer_names_.empty()) {
+#ifdef __EMSCRIPTEN__
+      return absl::UnimplementedError(
+          absl::StrFormat("No synthesizer found named \"%s\". External "
+                          "synthesizers are not available on wasm32.",
+                          name));
+#else
       return absl::NotFoundError(
           absl::StrFormat("No synthesizer found named \"%s\". No "
                           "synthesizer are registered. Was InitXls called?",
                           name));
+#endif
     }
     return absl::NotFoundError(absl::StrFormat(
         "No synthesizer found named \"%s\". Available synthesizers: %s", name,

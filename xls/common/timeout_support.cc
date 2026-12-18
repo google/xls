@@ -14,18 +14,25 @@
 
 #include "xls/common/timeout_support.h"
 
-#include <cstdlib>
 #include <memory>
-#include <thread>  // NOLINT
 
 #include "absl/log/log.h"
+#include "absl/time/time.h"
+
+#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
+#include <cstdlib>
+#include <thread>  // NOLINT
+
 #include "absl/synchronization/barrier.h"
 #include "absl/synchronization/notification.h"
-#include "absl/time/time.h"
+#endif
 
 namespace xls {
 
 namespace {
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+class NoOpCleaner : public TimeoutCleaner {};
+#else
 class Cleaner : public TimeoutCleaner {
  public:
   explicit Cleaner(absl::Duration duration)
@@ -52,10 +59,18 @@ class Cleaner : public TimeoutCleaner {
   absl::Notification notify_;
   std::thread thr_;
 };
+#endif
 }  // namespace
 
 std::unique_ptr<TimeoutCleaner> SetupTimeoutThread(absl::Duration duration) {
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+  LOG(WARNING) << "Ignoring timeout of " << duration
+               << ": timeout threads are not supported on single-threaded "
+                  "WebAssembly.";
+  return std::make_unique<NoOpCleaner>();
+#else
   return std::make_unique<Cleaner>(duration);
+#endif
 }
 
 }  // namespace xls

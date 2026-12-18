@@ -42,14 +42,20 @@ cc_library(
 )
 
 cc_library(
-    name = "timeout_support",
+    name = "timeout_support_oss",
     srcs = ["timeout_support.cc"],
     hdrs = ["timeout_support.h"],
+    visibility = ["//visibility:private"],
     deps = [
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/synchronization",
         "@abseil-cpp//absl/time",
     ],
+)
+
+alias(
+    name = "timeout_support",
+    actual = ":timeout_support_oss",
 )
 
 cc_library(
@@ -199,14 +205,14 @@ cc_library(
 )
 
 cc_library(
-    name = "init_xls",
+    name = "init_xls_oss",
     srcs = ["init_xls.cc"],
     hdrs = [
         "build_embed.h",
         "init_xls.h",
     ],
     linkstamp = "build_embed.cc",
-    visibility = ["//xls:xls_utility_users"],
+    visibility = ["//visibility:private"],
     deps = [
         "@abseil-cpp//absl/flags:config",
         "@abseil-cpp//absl/flags:parse",
@@ -215,6 +221,12 @@ cc_library(
         "@abseil-cpp//absl/log:flags",
         "@abseil-cpp//absl/log:initialize",
     ],
+)
+
+alias(
+    name = "init_xls",
+    actual = ":init_xls_oss",
+    visibility = ["//xls:xls_utility_users"],
 )
 
 cc_library(
@@ -250,9 +262,15 @@ cc_test(
 )
 
 cc_library(
-    name = "module_initializer",
+    name = "module_initializer_oss",
     srcs = ["module_initializer.inc"],
     hdrs = ["module_initializer.h"],
+    visibility = ["//visibility:private"],
+)
+
+alias(
+    name = "module_initializer",
+    actual = ":module_initializer_oss",
 )
 
 cc_test(
@@ -533,9 +551,15 @@ cc_test(
 )
 
 cc_library(
-    name = "thread",
+    name = "thread_oss",
     srcs = ["thread.inc"],
     hdrs = ["thread.h"],
+    visibility = ["//visibility:private"],
+)
+
+alias(
+    name = "thread",
+    actual = ":thread_oss",
 )
 
 cc_library(
