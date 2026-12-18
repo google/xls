@@ -713,5 +713,24 @@ TEST_F(BddQueryEngineTest, ZeroBitGetTernaryWithContradictoryAssumption) {
   EXPECT_EQ(ternary->Get({}), TernaryVector{});
 }
 
+TEST_F(BddQueryEngineTest, SpecializeGivenZeroBitTernary) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue empty = fb.Param("empty", p->GetBitsType(0));
+  BValue x = fb.Param("x", p->GetBitsType(1));
+  fb.Tuple({empty, x});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  BddQueryEngine query_engine;
+  XLS_ASSERT_OK(query_engine.Populate(f).status());
+
+  std::unique_ptr<QueryEngine> specialized = query_engine.SpecializeGiven(
+      {{empty.node(),
+        ValueKnowledge{.ternary = TernaryTree::CreateSingleElementTree(
+                           empty.node()->GetType(), TernaryVector{})}}});
+  EXPECT_EQ(specialized->KnownValueAsBits(empty.node()), UBits(0, 0));
+  EXPECT_EQ(specialized->KnownValueAsBits(x.node()), std::nullopt);
+}
+
 }  // namespace
 }  // namespace xls

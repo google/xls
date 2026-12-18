@@ -1773,5 +1773,21 @@ TEST(IntervalOpsTest, ZeroBitSLtReturnsFalse) {
             IntervalSet::Precise(UBits(0, 1)));
 }
 
+TEST(IntervalOpsTest, CoversTernarySingleDifferingLsb) {
+  // Bounds differ only at the LSB, so CoversTernary's trailing subspan `t` is
+  // empty. Leaving the MSB unknown prevents the `IsFullyKnown` early return so
+  // both `could_be_ge` (x == 0, proper) and `could_be_le` (x == 1, proper) run
+  // with `t.empty()`.
+  Interval interval(UBits(0b10, 2), UBits(0b11, 2));
+  EXPECT_TRUE(CoversTernary(
+      interval, {TernaryValue::kKnownZero, TernaryValue::kUnknown}));
+  EXPECT_TRUE(CoversTernary(interval,
+                            {TernaryValue::kKnownOne, TernaryValue::kUnknown}));
+  EXPECT_TRUE(CoversTernary(interval,
+                            {TernaryValue::kUnknown, TernaryValue::kKnownOne}));
+  EXPECT_FALSE(CoversTernary(
+      interval, {TernaryValue::kUnknown, TernaryValue::kKnownZero}));
+}
+
 }  // namespace
 }  // namespace xls::interval_ops

@@ -1318,5 +1318,31 @@ TEST(AbstractEvaluatorFuzzTest, DecodeMatchesReferenceRegression) {
   DecodeMatchesReferenceITE(UBits(1, 100), kMaxDecodeWidth);
 }
 
+TYPED_TEST(AbstractEvaluatorTest, EmptyInputs) {
+  typename TestFixture::Evaluator eval;
+  const std::vector<BoxedBool> empty;
+
+  EXPECT_TRUE(eval.Concat({}).empty());
+  EXPECT_EQ(eval.ULessThan(empty, empty), eval.Zero());
+
+  auto one_hot = eval.OneHotMsbToLsb(empty);
+  ASSERT_EQ(one_hot.size(), 1);
+  EXPECT_EQ(one_hot[0], eval.One());
+
+  auto divmod = eval.UDivMod(empty, empty);
+  EXPECT_TRUE(divmod.quotient.empty());
+  EXPECT_TRUE(divmod.remainder.empty());
+
+  // Single-case PrioritySelect with selector_can_be_zero=false strips the sole
+  // selector element before the reverse loop.
+  std::vector<BoxedBool> sel = {eval.One()};
+  std::vector<BoxedBool> case0 = ToBoxedVector(UBits(0b1010, 4));
+  std::vector<BoxedBool> def = ToBoxedVector(UBits(0b0101, 4));
+  std::vector<absl::Span<const BoxedBool>> cases = {case0};
+  EXPECT_EQ(FromBoxedVector(eval.PrioritySelect(
+                sel, cases, /*selector_can_be_zero=*/false, def)),
+            UBits(0b1010, 4));
+}
+
 }  // namespace
 }  // namespace xls

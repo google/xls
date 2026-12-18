@@ -42,6 +42,14 @@ namespace {
 using ::absl_testing::IsOkAndHolds;
 using ::testing::ElementsAre;
 
+TEST(Ternary, ToString) {
+  EXPECT_EQ(ToString(TernarySpan{}), "0b");
+  EXPECT_EQ(
+      ToString(TernaryVector{TernaryValue::kKnownZero, TernaryValue::kKnownOne,
+                             TernaryValue::kUnknown}),
+      "0bX10");
+}
+
 TEST(Ternary, FromKnownBits) {
   // Basic test of functionality
   EXPECT_EQ(*StringToTernaryVector("0b1101X1X001"),

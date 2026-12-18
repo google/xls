@@ -708,6 +708,18 @@ TEST(ValueTest, CanPopulateTokenFromEmptyBitmap) {
   EXPECT_EQ(v, v2);
 }
 
+TEST(ValueTest, CanPopulateEmptyTupleAndArrayFromEmptyBitmap) {
+  InlineBitmap empty_bitmap(/*bit_count=*/0);
+
+  Value empty_tuple = Value::Tuple({});
+  XLS_ASSERT_OK(empty_tuple.PopulateFrom(BitmapView(empty_bitmap)));
+  EXPECT_EQ(empty_tuple, Value::Tuple({}));
+
+  Value empty_array = Value::ArrayOwned({});
+  XLS_ASSERT_OK(empty_array.PopulateFrom(BitmapView(empty_bitmap)));
+  EXPECT_EQ(empty_array, Value::ArrayOwned({}));
+}
+
 void ProtoValueRoundTripWorks(const ValueProto& v) {
   auto value = Value::FromProto(v, /*max_bit_size=*/1 << 16);
   if (!value.ok()) {

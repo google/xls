@@ -15,6 +15,7 @@
 #ifndef XLS_COMMON_MATH_UTIL_H_
 #define XLS_COMMON_MATH_UTIL_H_
 
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <functional>
@@ -149,18 +150,7 @@ std::tuple<T, int> FactorizePowerOfTwo(T x) {
 }
 
 // Returns the number of leading zeros in the given value.
-inline uint64_t Clz(uint64_t value) {
-#if __has_builtin(__builtin_clzl)
-  return value == 0 ? 64 : __builtin_clzl(value);
-#else
-  for (int i = 0; i < 64; ++i) {
-    if ((value >> (64 - i - 1)) & 1) {
-      return static_cast<uint64_t>(i);
-    }
-  }
-  return 64;
-#endif
-}
+inline uint64_t Clz(uint64_t value) { return std::countl_zero(value); }
 
 inline uint64_t FloorOfLog2(uint64_t value) {
   return (value == 0) ? 0 : 63 - Clz(value);

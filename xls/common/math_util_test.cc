@@ -479,6 +479,7 @@ FUZZ_TEST(MathUtil, SaturatingSubFuzz);
 FUZZ_TEST(MathUtil, SaturatingMulFuzz);
 
 TEST(MathUtil, Clz) {
+  EXPECT_EQ(Clz(0), 64);
   uint64_t x = ~0ll;
   for (int i = 0; i < 64; ++i) {
     EXPECT_EQ(Clz(x), i);

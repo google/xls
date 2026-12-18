@@ -88,6 +88,9 @@ TEST_F(FlatteningTest, FlattenValues) {
   EXPECT_THAT(UnflattenBitsToValue(empty_bits, p.GetTupleType({})),
               IsOkAndHolds(Value::Tuple({})));
 
+  // Empty array should flatten to a zero-bit Bits object.
+  EXPECT_EQ(empty_bits, FlattenValueToBits(Value::ArrayOwned({})));
+
   Bits abc = UBits(0xabcdef, 24);
   Value tuple_abc = Value::Tuple(
       {Value(UBits(0xab, 8)), Value(UBits(0xc, 4)), Value(UBits(0xdef, 12))});
