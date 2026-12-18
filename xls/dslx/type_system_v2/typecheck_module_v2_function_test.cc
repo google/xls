@@ -1384,6 +1384,24 @@ fn f(x: u2, flag: bool) -> u2 {
               TypecheckSucceeds(::testing::_));
 }
 
+TEST(TypecheckV2FunctionTest, TabulateRowMdFnValidSucceeds) {
+  EXPECT_THAT(R"(
+#[tabulate(row_md_fn=row_md_for_add, headers="A | B | Sum")]
+fn add(a: u3, b: u3) -> u3 {
+    a + b
+}
+
+fn row_md_for_add(args: AddArgs, result: u3) {
+    if result == u3:0 {
+        emit_fmt!("{} | {} | zero", args.a, args.b);
+    } else {
+        emit_cells!(args.a, args.b, result);
+    }
+}
+)",
+              TypecheckSucceeds(::testing::_));
+}
+
 TEST(TypecheckV2FunctionTest, TabulateRowMdFnUnknownFunctionFails) {
   EXPECT_THAT(
       R"(
@@ -1406,6 +1424,90 @@ fn add(a: u3, b: u3) -> u3 {
       TypecheckFails(
           HasSubstr("tabulate row_md_fn `add` cannot be the tabulated "
                     "function itself")));
+}
+
+TEST(TypecheckV2FunctionTest, TabulateRowMdFnParametricFails) {
+  EXPECT_THAT(
+      R"(
+#[tabulate(row_md_fn=fmt_add)]
+fn add(a: u3, b: u3) -> u3 {
+    a + b
+}
+
+fn fmt_add<N: u32>(args: AddArgs, result: uN[N]) {
+    emit_cells!(args.a, args.b, result);
+}
+)",
+      TypecheckFails(
+          HasSubstr("tabulate row_md_fn `fmt_add` cannot be parametric")));
+}
+
+TEST(TypecheckV2FunctionTest, TabulateRowMdFnWrongParamCountFails) {
+  EXPECT_THAT(
+      R"(
+#[tabulate(row_md_fn=fmt_add)]
+fn add(a: u3, b: u3) -> u3 {
+    a + b
+}
+
+fn fmt_add(args: AddArgs) {
+    emit_cells!(args.a, args.b);
+}
+)",
+      TypecheckFails(HasSubstr("must take 2 parameters")));
+}
+
+TEST(TypecheckV2FunctionTest, TabulateRowMdFnWrongFirstParamTypeFails) {
+  EXPECT_THAT(
+      R"(
+struct Other { a: u3, b: u3 }
+
+#[tabulate(row_md_fn=fmt_add)]
+fn add(a: u3, b: u3) -> u3 {
+    a + b
+}
+
+fn fmt_add(args: Other, result: u3) {
+    emit_cells!(args.a, args.b, result);
+}
+)",
+      TypecheckFails(HasSubstr(
+          "First parameter of tabulate row_md_fn `fmt_add` must have type "
+          "`AddArgs`")));
+}
+
+TEST(TypecheckV2FunctionTest, TabulateRowMdFnWrongSecondParamTypeFails) {
+  EXPECT_THAT(
+      R"(
+#[tabulate(row_md_fn=fmt_add)]
+fn add(a: u3, b: u3) -> u3 {
+    a + b
+}
+
+fn fmt_add(args: AddArgs, result: u4) {
+    emit_cells!(args.a, args.b, result);
+}
+)",
+      TypecheckFails(HasSubstr(
+          "Second parameter of tabulate row_md_fn `fmt_add` must match return "
+          "type")));
+}
+
+TEST(TypecheckV2FunctionTest, TabulateRowMdFnNonUnitReturnTypeFails) {
+  EXPECT_THAT(
+      R"(
+#[tabulate(row_md_fn=fmt_add)]
+fn add(a: u3, b: u3) -> u3 {
+    a + b
+}
+
+fn fmt_add(args: AddArgs, result: u3) -> u3 {
+    emit_cells!(args.a, args.b, result);
+    result
+}
+)",
+      TypecheckFails(HasSubstr(
+          "tabulate row_md_fn `fmt_add` must have unit return type")));
 }
 
 TEST(TypecheckV2FunctionTest, TabulateEmptyHeadersFails) {

@@ -3712,11 +3712,15 @@ class StructDef : public StructDefBase {
   void set_is_domain_struct(bool v) { is_domain_struct_ = v; }
   bool is_domain_struct() const { return is_domain_struct_; }
 
+  void set_is_synthetic(bool v) { is_synthetic_ = v; }
+  bool is_synthetic() const { return is_synthetic_; }
+
  private:
   // The external verilog type name
   std::optional<std::string> extern_type_name_;
 
   bool is_domain_struct_ = false;
+  bool is_synthetic_ = false;
 };
 
 // Represents a proc declared with struct-like syntax, with the functions in an

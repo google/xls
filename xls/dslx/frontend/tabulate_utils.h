@@ -32,6 +32,10 @@ std::optional<std::string_view> GetTabulateRowMdFn(const Function& fn);
 // attribute, if present.
 std::optional<std::string_view> GetTabulateHeaders(const Function& fn);
 
+// Returns the compiler-generated args struct name for a `#[tabulate]` function
+// with `row_md_fn`, e.g. `add` -> `AddArgs`, `gen_routing` -> `GenRoutingArgs`.
+std::string TabulateArgsStructName(std::string_view fn_name);
+
 // Parses a pipe-delimited `headers="..."` string (or emitted row string) into
 // trimmed cells. Strips optional outer `|` delimiters only when both leading
 // and trailing non-whitespace characters are `|`.
