@@ -793,6 +793,157 @@ TEST_F(ArrayUntuplePassTest,
   EXPECT_THAT(user1.node(), m::Tuple(m::Literal(Value::Tuple({}))));
 }
 
+TEST_F(ArrayUntuplePassTest, ProcStateArrayPingPongCopyOnlyStateElement) {
+  auto p = CreatePackage();
+  Type* elem_ty = p->GetTupleType({p->GetBitsType(1), p->GetBitsType(4)});
+  XLS_ASSERT_OK_AND_ASSIGN(
+      auto chan_in,
+      p->CreateStreamingChannel("chan_in", ChannelOps::kReceiveOnly, elem_ty));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      auto chan_out,
+      p->CreateStreamingChannel("chan_out", ChannelOps::kSendOnly, elem_ty));
+  ProcBuilder pb(TestName(), p.get());
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Value init_val,
+      ValueBuilder::Array(
+          {ValueBuilder::Tuple({Value(UBits(0, 1)), Value(UBits(0, 4))}),
+           ValueBuilder::Tuple({Value(UBits(0, 1)), Value(UBits(0, 4))})})
+          .Build());
+
+  BStateElement a_elem =
+      pb.StateElement("a", init_val, /*non_synthesizable=*/false);
+  BStateElement b_elem =
+      pb.StateElement("b", init_val, /*non_synthesizable=*/false);
+  BStateElement phase_elem =
+      pb.StateElement("phase", Value(UBits(0, 1)), /*non_synthesizable=*/false);
+
+  BValue phase = pb.StateRead(phase_elem);
+  BValue not_phase = pb.Not(phase);
+  pb.Next(phase_elem, not_phase);
+
+  BValue read_a = pb.StateRead(a_elem);
+  BValue read_b = pb.StateRead(b_elem);
+  // Schedule the sole user of `read_b` before `b`'s own `next_value` so that
+  // rewriting `next(a, read_b)` empties `read_b->users()` first.
+  pb.Next(a_elem, read_b, /*pred=*/phase);
+
+  BValue tok0 = pb.Literal(Value::Token());
+  BValue recv = pb.ReceiveIf(chan_in, tok0, not_phase);
+  BValue tok1 = pb.TupleIndex(recv, 0);
+  BValue in_val = pb.TupleIndex(recv, 1);
+  BValue idx0 = pb.Literal(UBits(0, 1));
+  BValue updated_a = pb.ArrayUpdate(read_a, in_val, {idx0});
+  pb.Next(b_elem, updated_a, /*pred=*/not_phase);
+
+  pb.Send(chan_out, tok1, pb.ArrayIndex(read_a, {idx0}));
+
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * pr, pb.Build());
+  solvers::ScopedVerifyProcEquivalence svpe(pr, /*activation_count=*/4,
+                                            /*include_state=*/false);
+  ScopedRecordIr sri(p.get());
+  ASSERT_THAT(RunPass(p.get()), IsOkAndHolds(true));
+
+  XLS_ASSERT_OK_AND_ASSIGN(StateElement * b0,
+                           pr->GetStateElementByName("b_tuple_element_0"));
+  XLS_ASSERT_OK_AND_ASSIGN(StateElement * b1,
+                           pr->GetStateElementByName("b_tuple_element_1"));
+  EXPECT_THAT(pr->next_values(b0), UnorderedElementsAre(m::Next(b0, _, _)));
+  EXPECT_THAT(pr->next_values(b1), UnorderedElementsAre(m::Next(b1, _, _)));
+  EXPECT_THAT(RunPass(p.get()), IsOkAndHolds(false));
+}
+
+TEST_F(ArrayUntuplePassTest, ProcStateArrayCopyOnlyIntoZeroReadStateElement) {
+  auto p = CreatePackage();
+  ProcBuilder pb(TestName(), p.get());
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Value init_val,
+      ValueBuilder::Array(
+          {ValueBuilder::Tuple({Value(UBits(0, 1)), Value(UBits(0, 4))}),
+           ValueBuilder::Tuple({Value(UBits(0, 1)), Value(UBits(0, 4))})})
+          .Build());
+
+  BStateElement a_elem =
+      pb.StateElement("write_only_a", init_val, /*non_synthesizable=*/false);
+  BStateElement b_elem =
+      pb.StateElement("b", init_val, /*non_synthesizable=*/false);
+
+  BValue read_b = pb.StateRead(b_elem);
+  // `write_only_a` has no `state_read`s, so removing this `next_value` drops
+  // `read_b`'s sole user before `b`'s `next_value` is visited.
+  pb.Next(a_elem, read_b);
+
+  BValue elem = pb.Tuple({pb.Literal(UBits(1, 1)), pb.Literal(UBits(7, 4))});
+  BValue arr = pb.Array({elem, elem}, elem.node()->GetType());
+  pb.Next(b_elem, arr);
+
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * pr, pb.Build());
+  ScopedRecordIr sri(p.get());
+  ASSERT_THAT(RunPass(p.get()), IsOkAndHolds(true));
+
+  EXPECT_THAT(pr->StateElements(),
+              IsSupersetOf({
+                  m::StateElement("write_only_a_tuple_element_0", "bits[1][2]"),
+                  m::StateElement("write_only_a_tuple_element_1", "bits[4][2]"),
+                  m::StateElement("b_tuple_element_0", "bits[1][2]"),
+                  m::StateElement("b_tuple_element_1", "bits[4][2]"),
+              }));
+  EXPECT_FALSE(pr->GetStateElementByName("write_only_a").ok());
+  XLS_ASSERT_OK_AND_ASSIGN(StateElement * b0,
+                           pr->GetStateElementByName("b_tuple_element_0"));
+  XLS_ASSERT_OK_AND_ASSIGN(StateElement * b1,
+                           pr->GetStateElementByName("b_tuple_element_1"));
+  EXPECT_THAT(pr->next_values(b0), UnorderedElementsAre(m::Next(b0, _)));
+  EXPECT_THAT(pr->next_values(b1), UnorderedElementsAre(m::Next(b1, _)));
+  EXPECT_THAT(RunPass(p.get()), IsOkAndHolds(false));
+}
+
+TEST_F(ArrayUntuplePassTest, ProcStateArrayWithDeadFirstReadAndLiveSecondRead) {
+  auto p = CreatePackage();
+  Type* elem_ty = p->GetTupleType({p->GetBitsType(1), p->GetBitsType(4)});
+  XLS_ASSERT_OK_AND_ASSIGN(
+      auto chan_in,
+      p->CreateStreamingChannel("chan_in", ChannelOps::kReceiveOnly, elem_ty));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      auto chan_out,
+      p->CreateStreamingChannel("chan_out", ChannelOps::kSendOnly, elem_ty));
+  ProcBuilder pb(TestName(), p.get());
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Value init_val,
+      ValueBuilder::Array(
+          {ValueBuilder::Tuple({Value(UBits(0, 1)), Value(UBits(0, 4))}),
+           ValueBuilder::Tuple({Value(UBits(0, 1)), Value(UBits(0, 4))})})
+          .Build());
+
+  BStateElement b_elem =
+      pb.StateElement("b", init_val, /*non_synthesizable=*/false);
+  pb.StateRead(b_elem);
+  BValue live_read = pb.StateRead(b_elem);
+
+  BValue recv = pb.Receive(chan_in, pb.Literal(Value::Token()));
+  BValue tok = pb.TupleIndex(recv, 0);
+  BValue in_val = pb.TupleIndex(recv, 1);
+  BValue idx0 = pb.Literal(UBits(0, 1));
+  pb.Next(b_elem, pb.ArrayUpdate(live_read, in_val, {idx0}));
+  pb.Send(chan_out, tok, pb.ArrayIndex(live_read, {idx0}));
+
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * pr, pb.Build());
+  solvers::ScopedVerifyProcEquivalence svpe(pr, /*activation_count=*/3,
+                                            /*include_state=*/false);
+  ScopedRecordIr sri(p.get());
+  ASSERT_THAT(RunPass(p.get()), IsOkAndHolds(true));
+
+  XLS_ASSERT_OK_AND_ASSIGN(StateElement * b0,
+                           pr->GetStateElementByName("b_tuple_element_0"));
+  XLS_ASSERT_OK_AND_ASSIGN(StateElement * b1,
+                           pr->GetStateElementByName("b_tuple_element_1"));
+  EXPECT_THAT(pr->next_values(b0), UnorderedElementsAre(m::Next(b0, _)));
+  EXPECT_THAT(pr->next_values(b1), UnorderedElementsAre(m::Next(b1, _)));
+  EXPECT_THAT(RunPass(p.get()), IsOkAndHolds(false));
+}
+
 void IrFuzzArrayUntuple(FuzzPackageWithArgs fuzz_package_with_args) {
   ArrayUntuplePass pass;
   OptimizationPassChangesOutputs(std::move(fuzz_package_with_args), pass);
