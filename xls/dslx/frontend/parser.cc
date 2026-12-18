@@ -63,6 +63,7 @@
 #include "xls/dslx/frontend/scanner.h"
 #include "xls/dslx/frontend/scanner_keywords.inc"
 #include "xls/dslx/frontend/token.h"
+#include "xls/dslx/status_payload_utils.h"
 #include "xls/ir/channel.h"
 #include "xls/ir/code_template.h"
 #include "xls/ir/foreign_function.h"
@@ -2184,6 +2185,77 @@ absl::StatusOr<PatternTree> Parser::ParseNameDefPattern(Bindings& bindings) {
   PatternTree pattern = module_->Make<TuplePattern>(
       Span(start.span().start(), GetPos()), std::move(branches));
 
+  XLS_RETURN_IF_ERROR(CheckPatternBindings(pattern));
+  return pattern;
+}
+
+absl::StatusOr<StructPattern*> Parser::ParseStructLetPattern(
+    Bindings& bindings) {
+  XLS_ASSIGN_OR_RETURN(TypeAnnotation * type, ParseTypeAnnotation(bindings));
+  XLS_RETURN_IF_ERROR(DropTokenOrError(TokenKind::kOBrace));
+  std::vector<StructPattern::Field> fields;
+  absl::flat_hash_map<std::string, Span> seen;
+  std::optional<Span> rest_span;
+  while (true) {
+    XLS_ASSIGN_OR_RETURN(bool done, TryDropToken(TokenKind::kCBrace));
+    if (done) {
+      break;
+    }
+    XLS_ASSIGN_OR_RETURN(std::optional<Token> rest,
+                         TryPopToken(TokenKind::kDoubleDot));
+    if (rest.has_value()) {
+      XLS_ASSIGN_OR_RETURN(bool last, TryDropToken(TokenKind::kCBrace));
+      if (!last) {
+        return ParseErrorStatus(
+            rest->span(), "`..` must be the last item in a struct pattern.");
+      }
+      rest_span = rest->span();
+      break;
+    }
+    XLS_ASSIGN_OR_RETURN(Token field, PopTokenOrError(TokenKind::kIdentifier));
+    std::string name = *field.GetValue();
+    auto [it, inserted] = seen.try_emplace(name, field.span());
+    if (!inserted) {
+      // Both spans go in the payload. ParseErrorStatus would also put the
+      // primary span in the message, duplicating it in the rendered error.
+      absl::Status status = absl::InvalidArgumentError(absl::StrFormat(
+          "ParseError: Duplicate field `%s` in struct pattern; first specified "
+          "at %s.",
+          name, it->second.start().ToStringNoFile()));
+      AddSpanToStatusPayload(status, field.span(), file_table());
+      AddSpanToStatusPayload(status, it->second, file_table());
+      return status;
+    }
+    XLS_ASSIGN_OR_RETURN(bool renamed, TryDropToken(TokenKind::kColon));
+    Token binding = field;
+    if (renamed) {
+      XLS_ASSIGN_OR_RETURN(binding,
+                           PopSelfOrIdentifier("Expected binding name"));
+    }
+    PatternTree pattern;
+    if (binding.IsIdentifier("_")) {
+      pattern = module_->Make<WildcardPattern>(binding.span());
+    } else {
+      XLS_ASSIGN_OR_RETURN(NameDef * def, TokenToNameDef(binding));
+      bindings.Add(def->identifier(), def);
+      pattern = def;
+    }
+    fields.push_back(
+        {name, pattern,
+         renamed ? std::make_optional(field.span()) : std::nullopt});
+    XLS_ASSIGN_OR_RETURN(bool comma, TryDropToken(TokenKind::kComma));
+    if (!comma) {
+      XLS_RETURN_IF_ERROR(DropTokenOrError(TokenKind::kCBrace));
+      break;
+    }
+  }
+  auto* pattern = module_->Make<StructPattern>(
+      Span(type->span().start(), GetPos()), std::move(fields), type, rest_span);
+  XLS_RETURN_IF_ERROR(CheckPatternBindings(pattern));
+  return pattern;
+}
+
+absl::Status Parser::CheckPatternBindings(const PatternTree& pattern) const {
   // Check that the name definitions are unique -- can't bind the same name
   // multiple times in one destructuring assignment.
   std::vector<NameDef*> name_defs = GetPatternNameDefs(pattern);
@@ -2198,7 +2270,7 @@ absl::StatusOr<PatternTree> Parser::ParseNameDefPattern(Bindings& bindings) {
               seen[name_def->identifier()]->span().ToString(file_table())));
     }
   }
-  return pattern;
+  return absl::OkStatus();
 }
 
 absl::StatusOr<Array*> Parser::ParseArray(Bindings& bindings) {
@@ -4578,8 +4650,13 @@ absl::StatusOr<Let*> Parser::ParseLet(Bindings& bindings) {
   NameDef* name_def = nullptr;
   std::optional<PatternTree> pattern;
   XLS_ASSIGN_OR_RETURN(bool peek_is_oparen, PeekTokenIs(TokenKind::kOParen));
-  if (peek_is_oparen) {  // Destructuring binding.
+  XLS_ASSIGN_OR_RETURN(const Token* next, PeekToken(1));
+  if (peek_is_oparen) {
     XLS_ASSIGN_OR_RETURN(pattern, ParseNameDefPattern(new_bindings));
+  } else if (!const_ &&
+             next->IsKindIn({TokenKind::kOBrace, TokenKind::kDoubleColon,
+                             TokenKind::kOAngle})) {
+    XLS_ASSIGN_OR_RETURN(pattern, ParseStructLetPattern(new_bindings));
   } else {
     XLS_ASSIGN_OR_RETURN(name_def, ParseNameDef(new_bindings));
     if (name_def->identifier() == "_") {
@@ -5365,7 +5442,8 @@ Parser::ParseStructSumVariantPayloadPattern(Bindings& bindings,
     } else {
       XLS_ASSIGN_OR_RETURN(member_pattern, make_identifier_pattern(member_tok));
     }
-    fields.push_back(std::make_pair(*member_tok.GetValue(), member_pattern));
+    fields.push_back(
+        {*member_tok.GetValue(), member_pattern, member_tok.span()});
 
     XLS_ASSIGN_OR_RETURN(bool dropped_comma, TryDropToken(TokenKind::kComma));
     must_end = !dropped_comma;

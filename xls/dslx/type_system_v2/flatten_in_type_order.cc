@@ -105,6 +105,12 @@ class Flattener : public AstNodeVisitorWithDefault {
     if (node->type_annotation() != nullptr) {
       XLS_RETURN_IF_ERROR(node->type_annotation()->Accept(this));
     }
+    // Check the pattern's parametrics before they constrain the RHS.
+    if (const auto* pattern = std::get_if<StructPattern*>(&node->pattern())) {
+      std::optional<TypeAnnotation*> struct_ref = (*pattern)->struct_ref();
+      XLS_RET_CHECK(struct_ref.has_value());
+      XLS_RETURN_IF_ERROR((*struct_ref)->Accept(this));
+    }
     XLS_RETURN_IF_ERROR(node->rhs()->Accept(this));
     nodes_.push_back(node);
     for (const NameDef* name_def : GetPatternNameDefs(node->pattern())) {
