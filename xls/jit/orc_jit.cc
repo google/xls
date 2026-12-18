@@ -16,6 +16,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -113,7 +114,7 @@ class UnsupportedExecutorProcessControl
 }  // namespace
 
 OrcJit::OrcJit(int64_t opt_level, bool include_msan,
-               bool include_observer_callbacks)
+               bool include_observer_callbacks, int64_t codegen_opt_level)
     : LlvmCompiler(opt_level, include_msan, include_observer_callbacks,
                    /*include_llvm_coverage=*/false),
       context_(std::make_unique<llvm::LLVMContext>()),
@@ -127,7 +128,8 @@ OrcJit::OrcJit(int64_t opt_level, bool include_msan,
                       return std::make_unique<llvm::SectionMemoryManager>(
                           /*UnownedMM=*/nullptr, /*ReserveAlloc=*/true);
                     }),
-      dylib_(execution_session_.createBareJITDylib("main")) {}
+      dylib_(execution_session_.createBareJITDylib("main")),
+      codegen_opt_level_(codegen_opt_level) {}
 
 OrcJit::~OrcJit() {
   if (auto err = execution_session_.endSession()) {
@@ -188,7 +190,13 @@ llvm::Expected<llvm::orc::ThreadSafeModule> OrcJit::Optimizer(
 }
 
 absl::StatusOr<std::unique_ptr<OrcJit>> OrcJit::Create(
-    int64_t opt_level, bool include_observer_callbacks, JitObserver* observer) {
+    int64_t opt_level, bool include_observer_callbacks, JitObserver* observer,
+    std::optional<int64_t> codegen_opt_level) {
+  if (codegen_opt_level.has_value() &&
+      (*codegen_opt_level < 0 || *codegen_opt_level > 3)) {
+    return absl::InvalidArgumentError(
+        "LLVM codegen optimization level must be between 0 and 3");
+  }
   LlvmCompiler::InitializeLlvm();
 #ifdef ABSL_HAVE_MEMORY_SANITIZER
   constexpr bool kHasMsan = true;
@@ -196,7 +204,8 @@ absl::StatusOr<std::unique_ptr<OrcJit>> OrcJit::Create(
   constexpr bool kHasMsan = false;
 #endif
   std::unique_ptr<OrcJit> jit = absl::WrapUnique(
-      new OrcJit(opt_level, kHasMsan, include_observer_callbacks));
+      new OrcJit(opt_level, kHasMsan, include_observer_callbacks,
+                 codegen_opt_level.value_or(opt_level)));
   jit->SetJitObserver(observer);
   XLS_RETURN_IF_ERROR(jit->Init());
   return std::move(jit);
@@ -213,6 +222,8 @@ OrcJit::CreateTargetMachine() {
   }
 
   error_or_target_builder->setRelocationModel(llvm::Reloc::Model::PIC_);
+  error_or_target_builder->setCodeGenOptLevel(
+      static_cast<llvm::CodeGenOptLevel>(codegen_opt_level_));
   auto error_or_target_machine = error_or_target_builder->createTargetMachine();
   if (!error_or_target_machine) {
     return absl::InternalError(

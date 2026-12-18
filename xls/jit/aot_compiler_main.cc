@@ -95,7 +95,7 @@ ABSL_FLAG(std::optional<std::string>, output_llvm_opt_ir, std::nullopt,
 ABSL_FLAG(std::optional<std::string>, output_asm, std::nullopt,
           "Path at which to write the output optimized llvm file.");
 ABSL_FLAG(int64_t, llvm_opt_level, xls::LlvmCompiler::kDefaultOptLevel,
-          "The optimization level to use for the LLVM optimizer.");
+          "LLVM optimization level for IR and machine code, from 0 to 3.");
 
 #ifdef ABSL_HAVE_MEMORY_SANITIZER
 static constexpr bool kHasMsan = true;

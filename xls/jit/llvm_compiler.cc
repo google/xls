@@ -96,12 +96,18 @@ std::unique_ptr<llvm::Module> LlvmCompiler::NewModule(std::string_view name) {
 }
 
 absl::Status LlvmCompiler::Init() {
+  if (opt_level() < 0 || opt_level() > 3) {
+    return absl::InvalidArgumentError(
+        "LLVM optimization level must be between 0 and 3");
+  }
   XLS_ASSIGN_OR_RETURN(target_machine_, CreateTargetMachine());
   if (VLOG_IS_ON(1)) {
     std::string triple = target_machine_->getTargetTriple().normalize();
     std::string cpu = target_machine_->getTargetCPU().str();
     std::string feature_string =
         target_machine_->getTargetFeatureString().str();
+    VLOG(1) << "LLVM optimization levels: IR " << opt_level() << ", codegen "
+            << static_cast<int>(target_machine_->getOptLevel());
     VLOG(1) << "LLVM target triple: " << triple;
     VLOG(1) << "LLVM target CPU: " << cpu;
     VLOG(1) << "LLVM target feature string: " << feature_string;
