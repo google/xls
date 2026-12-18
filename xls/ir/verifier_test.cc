@@ -836,5 +836,29 @@ proc my_new_proc<>() {}
                                  "proc-scoped channels")));
 }
 
+TEST_F(VerifierTest, AssertWithEmptyLabel) {
+  Package p("p");
+  FunctionBuilder fb("f", &p);
+  BValue tkn = fb.Param("tkn", p.GetTokenType());
+  BValue cond = fb.Param("cond", p.GetBitsType(1));
+  EXPECT_THAT(fb.function()->MakeNode<Assert>(
+                  SourceInfo(), tkn.node(), cond.node(), /*message=*/"msg",
+                  /*label=*/"", /*original_label=*/std::nullopt),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("The label of an assert node cannot be "
+                                 "empty")));
+}
+
+TEST_F(VerifierTest, CoverWithEmptyLabel) {
+  Package p("p");
+  FunctionBuilder fb("f", &p);
+  BValue cond = fb.Param("cond", p.GetBitsType(1));
+  EXPECT_THAT(fb.function()->MakeNode<Cover>(SourceInfo(), cond.node(),
+                                             /*label=*/"",
+                                             /*original_label=*/std::nullopt),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("The label of a cover node cannot be empty")));
+}
+
 }  // namespace
 }  // namespace xls
