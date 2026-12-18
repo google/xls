@@ -91,9 +91,9 @@ py_test(
     srcs = ["lec_main_test.py"],
     data = [
         ":lec_main",
-        "testdata/lec_example.ir",
-        "testdata/lec_example.lib",
-        "testdata/lec_example.v",
+        "//xls/tools/testdata:lec_example.ir",
+        "//xls/tools/testdata:lec_example.lib",
+        "//xls/tools/testdata:lec_example.v",
     ],
     deps = [
         "//xls/common:runfiles",
