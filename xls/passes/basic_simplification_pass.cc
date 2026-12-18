@@ -657,7 +657,9 @@ absl::StatusOr<bool> MatchPatterns(Node* n) {
     return true;
   }
 
-  auto is_same_opcode = [&](Node* other) { return n->op() == other->op(); };
+  auto is_flattenable_operand = [&](Node* other) {
+    return n->op() == other->op() && HasSingleUse(other);
+  };
 
   // Flatten nested associative nary ops into their root op:
   //
@@ -666,12 +668,10 @@ absl::StatusOr<bool> MatchPatterns(Node* n) {
   // This operation should only be performed if the only user of the nested ops
   // is the outer op itself.
   if (OpIsAssociative(n->op()) && n->Is<NaryOp>() &&
-      AnyOperandWhere(n, is_same_opcode)) {
+      AnyOperandWhere(n, is_flattenable_operand)) {
     std::vector<Node*> new_operands;
-    bool should_transform = false;
     for (Node* operand : n->operands()) {
-      if (operand->op() == n->op() && HasSingleUse(operand)) {
-        should_transform = true;
+      if (is_flattenable_operand(operand)) {
         for (Node* suboperand : operand->operands()) {
           new_operands.push_back(suboperand);
         }
@@ -679,12 +679,10 @@ absl::StatusOr<bool> MatchPatterns(Node* n) {
         new_operands.push_back(operand);
       }
     }
-    if (should_transform) {
-      VLOG(2) << "FOUND: flatten nested associative nary ops";
-      XLS_RETURN_IF_ERROR(
-          n->ReplaceUsesWithNew<NaryOp>(new_operands, n->op()).status());
-      return true;
-    }
+    VLOG(2) << "FOUND: flatten nested associative nary ops";
+    XLS_RETURN_IF_ERROR(
+        n->ReplaceUsesWithNew<NaryOp>(new_operands, n->op()).status());
+    return true;
   }
 
   // Fold the constant values presented to the nary op.
