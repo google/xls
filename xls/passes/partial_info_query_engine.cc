@@ -639,16 +639,13 @@ bool IsExpensiveToEvaluate(
   // How many bits of data we are willing to keep track of for compound
   // data-types.
   static constexpr int64_t kCompoundDataTypeSizeLimit = 65536;
-  // Shifts are quadratic in the width of the value being shifted, so wide
-  // shifts are very slow to evaluate in the abstract evaluator.
-  bool is_complex_evaluation = node->OpIn({
-      Op::kShrl,
-      Op::kShll,
-      Op::kShra,
-      Op::kBitSliceUpdate,
-      Op::kDynamicBitSlice,
-  });
-  if (is_complex_evaluation) {
+  // A known shift amount only requires shifting the ternary bits once.
+  // Limit wide variable shifts, which may have to combine many results.
+  const bool is_variable_shift =
+      node->OpIn({Op::kShll, Op::kShrl, Op::kShra}) &&
+      (operand_infos[1] == nullptr || !operand_infos[1]->Get({}).IsPrecise());
+  if (is_variable_shift ||
+      node->OpIn({Op::kBitSliceUpdate, Op::kDynamicBitSlice})) {
     return node->operand(0)->GetType()->GetFlatBitCount() >
            kComplexEvaluationLimit;
   }

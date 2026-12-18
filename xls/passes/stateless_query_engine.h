@@ -62,11 +62,10 @@ class StatelessQueryEngine : public QueryEngine {
   bool KnownNotEquals(const TreeBitLocation& a,
                       const TreeBitLocation& b) const override;
 
-  // Returns true if at most/at least/exactly one of the bits in 'node' is true.
+  // Returns true if at most/at least one of the bits in 'node' is true.
   // 'node' must be bits-typed.
   bool AtMostOneBitTrue(Node* node) const override;
   bool AtLeastOneBitTrue(Node* node) const override;
-  bool ExactlyOneBitTrue(Node* node) const override;
 
   bool Implies(const TreeBitLocation& a,
                const TreeBitLocation& b) const override;

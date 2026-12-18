@@ -2329,6 +2329,28 @@ TEST_F(PartialInfoQueryEngineTest, ZeroBitGetTernary) {
   EXPECT_EQ(ternary->Get({}), TernaryVector{});
 }
 
+TEST_F(PartialInfoQueryEngineTest, WideShiftByKnownAmount) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  constexpr int64_t kWidth = 257;
+  BValue bit = fb.Param("bit", p->GetBitsType(1));
+  BValue amount = fb.Param("amount", p->GetBitsType(9));
+  BValue shifted = fb.Shll(fb.ZeroExtend(bit, kWidth), amount);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  PartialInfoQueryEngine engine;
+  XLS_ASSERT_OK(engine.Populate(f));
+  EXPECT_FALSE(engine.GetTernary(shifted.node()).has_value());
+  XLS_ASSERT_OK(
+      engine.ReplaceGiven(amount.node(), BitsLTT(amount.node(), {{2, 2}})));
+
+  TernaryVector expected(kWidth, TernaryValue::kKnownZero);
+  expected[2] = TernaryValue::kUnknown;
+  std::optional<SharedTernaryTree> ternary = engine.GetTernary(shifted.node());
+  ASSERT_TRUE(ternary.has_value());
+  EXPECT_EQ(ternary->Get({}), expected);
+}
+
 class NoTernaryPartialInfoQueryEngine : public PartialInfoQueryEngine {
  public:
   std::optional<SharedLeafTypeTree<TernaryVector>> GetTernary(
@@ -2967,8 +2989,8 @@ void BM_PartialInfoSignedDivOrMod(benchmark::State& state,
   BenchmarkPartialInfo(state, fb, knowledge);
 }
 
-// NB The engine doesn't evaluate shifts of values wider than 256 bits (see
-// IsExpensiveToEvaluate) so those benchmarks are artificially cheap.
+// The engine skips shifts wider than 256 bits unless the amount is known
+// (see IsExpensiveToEvaluate), so those variable-shift benchmarks are cheap.
 void BM_PartialInfoShiftOp(benchmark::State& state, BenchKnowledge knowledge,
                            Op op) {
   Package p("bench");
