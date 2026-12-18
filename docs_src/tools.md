@@ -2,6 +2,18 @@
 
 An index of XLS command-line and developer tools.
 
+## [`area_info_main`](https://github.com/google/xls/tree/main/xls/tools/area_info_main.cc) {#area-info-main}
+
+Prints the area model's estimate of an XLS function, proc or block, broken down
+by op, by source line and, with `--per_node`, by node. A function or proc is
+analyzed as the block that `codegen_main` generates from it with the same
+codegen and scheduling flags, including registers and instantiated blocks.
+Without `--pipeline_stages` or `--clock_period_ps`, a function is generated
+combinationally and a proc in one pipeline stage. `--area_model` defaults to
+`asap7`, and `--delay_model` to the delay model with the same name as the area
+model, if there is one. `--proto_out` writes the estimates as an
+`xls.AreaInfoProto`.
+
 ## [`bdd_stats`](https://github.com/google/xls/tree/main/xls/dev_tools/bdd_stats.cc) {#bdd-stats}
 
 Constructs a binary decision diagram (BDD) using a given XLS function and prints
