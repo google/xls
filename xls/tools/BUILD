@@ -109,6 +109,21 @@ cc_binary(
     ],
 )
 
+py_test(
+    name = "lec_main_test",
+    srcs = ["lec_main_test.py"],
+    data = [
+        ":lec_main",
+        "//xls/tools/testdata:lec_example.ir",
+        "//xls/tools/testdata:lec_example.lib",
+        "//xls/tools/testdata:lec_example.v",
+    ],
+    deps = [
+        "//xls/common:runfiles",
+        "@abseil-py//absl/testing:absltest",
+    ],
+)
+
 cc_library(
     name = "proto_to_dslx",
     srcs = ["proto_to_dslx.cc"],
