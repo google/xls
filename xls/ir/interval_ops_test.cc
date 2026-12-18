@@ -429,6 +429,21 @@ FUZZ_TEST(IntervalOpsTest, AddSubIsGeneralSuperset)
     .WithDomains(IntervalDomain(16), IntervalDomain(16));
 
 TEST(IntervalOpsTest, Neg) {
+  EXPECT_EQ(Neg(IntervalSet(8)), IntervalSet(8));
+  EXPECT_EQ(Neg(IntervalSet::Maximal(0)), IntervalSet::Maximal(0));
+  EXPECT_EQ(Neg(IntervalSet::Precise(UBits(5, 8))),
+            IntervalSet::Precise(UBits(251, 8)));
+  EXPECT_EQ(Neg(IntervalSet::Maximal(8)), IntervalSet::Maximal(8));
+  {
+    // Non-wrapping disjoint intervals (does not cover zero).
+    IntervalSet v = FromRanges({{1, 3}, {9, 90}}, 64);
+    EXPECT_EQ(Neg(v), FromRanges({{-90, -9}, {-3, -1}}, 64));
+  }
+  {
+    // Singleton zero alongside positive interval wraps out of reverse order.
+    IntervalSet v = FromRanges({{0, 0}, {5, 10}}, 64);
+    EXPECT_EQ(Neg(v), FromRanges({{0, 0}, {-10, -5}}, 64));
+  }
   {
     IntervalSet v = FromRanges({{0, 3}, {9, 90}}, 64);
     EXPECT_EQ(Neg(v), FromRanges({{0, 0}, {-3, -1}, {-90, -9}}, 64));
@@ -902,6 +917,11 @@ FUZZ_TEST(IntervalOpsTest, DecodeZ3Fuzz)
                  fuzztest::OptionalOf(fuzztest::InRange<int8_t>(1, 8)));
 
 TEST(IntervalOpsTest, SignExtend) {
+  EXPECT_EQ(SignExtend(IntervalSet(8), 32), IntervalSet(32));
+  EXPECT_EQ(SignExtend(IntervalSet::Precise(UBits(0xfc, 8)), 32),
+            IntervalSet::Precise(UBits(0xfffffffc, 32)));
+  // Same-width sign-extend merges the split positive/negative halves back.
+  EXPECT_EQ(SignExtend(IntervalSet::Maximal(8), 8), IntervalSet::Maximal(8));
   {
     IntervalSet lhs = FromRanges({{2, 12}}, 8);
     EXPECT_EQ(SignExtend(lhs, 32), FromRanges({{2, 12}}, 32));
@@ -925,6 +945,19 @@ TEST(IntervalOpsTest, SignExtend) {
         FromRanges({{0, 127}, {0xffffff80 /* -128 */, 0xffffffff /* 128 */}},
                    32));
   }
+  {
+    // Splitting a 16-interval input across INT_MAX/INT_MIN would produce 17
+    // intervals; growth past kMaxIntervalSegments (16) is minimized back to 16.
+    std::vector<Interval> many;
+    for (int i = 0; i < 15; ++i) {
+      many.push_back(Interval::Precise(UBits(i * 2, 8)));
+    }
+    many.push_back(Interval::Closed(UBits(126, 8), UBits(130, 8)));
+    IntervalSet res = SignExtend(IntervalSet::Of(many), 16);
+    EXPECT_LE(res.NumberOfIntervals(), 16);
+    EXPECT_TRUE(res.Covers(UBits(127, 16)));
+    EXPECT_TRUE(res.Covers(UBits(0xff80, 16)));
+  }
 }
 
 void SignExtendZ3Fuzz(absl::Span<std::pair<int64_t, int64_t> const> lhs,
@@ -939,6 +972,10 @@ FUZZ_TEST(IntervalOpsTest, SignExtendZ3Fuzz)
     .WithDomains(IntervalDomain(8), fuzztest::InRange<int8_t>(9, 16));
 
 TEST(IntervalOpsTest, ZeroExtend) {
+  EXPECT_EQ(ZeroExtend(IntervalSet(8), 32), IntervalSet(32));
+  EXPECT_EQ(ZeroExtend(IntervalSet::Maximal(8), 8), IntervalSet::Maximal(8));
+  EXPECT_EQ(ZeroExtend(IntervalSet::Maximal(8), 32),
+            FromRanges({{0, 0xff}}, 32));
   {
     IntervalSet lhs = FromRanges({{2, 12}}, 8);
     EXPECT_EQ(ZeroExtend(lhs, 32), FromRanges({{2, 12}}, 32));
@@ -1788,6 +1825,45 @@ TEST(IntervalOpsTest, CoversTernarySingleDifferingLsb) {
   EXPECT_FALSE(CoversTernary(
       interval, {TernaryValue::kUnknown, TernaryValue::kKnownZero}));
 }
+
+TEST(IntervalOpsTest, NotExactIntervals) {
+  EXPECT_EQ(Not(IntervalSet(4)), IntervalSet(4));
+  EXPECT_EQ(Not(IntervalSet::Maximal(0)), IntervalSet::Maximal(0));
+  EXPECT_EQ(Not(IntervalSet::Precise(UBits(0, 1))),
+            IntervalSet::Precise(UBits(1, 1)));
+  EXPECT_EQ(Not(IntervalSet::Precise(UBits(1, 1))),
+            IntervalSet::Precise(UBits(0, 1)));
+  EXPECT_EQ(Not(IntervalSet::Maximal(1)), IntervalSet::Maximal(1));
+
+  // Previously degraded to maximal via ternary conversion since [0, 9] has no
+  // known bits in 4-bit width.
+  EXPECT_EQ(Not(SetOf({Interval::Closed(UBits(0, 4), UBits(9, 4))})),
+            SetOf({Interval::Closed(UBits(6, 4), UBits(15, 4))}));
+
+  // Multiple disjoint intervals invert and reverse order exactly.
+  IntervalSet multi = SetOf({Interval::Closed(UBits(1, 4), UBits(3, 4)),
+                             Interval::Closed(UBits(10, 4), UBits(12, 4))});
+  EXPECT_EQ(Not(multi), SetOf({Interval::Closed(UBits(3, 4), UBits(5, 4)),
+                               Interval::Closed(UBits(12, 4), UBits(14, 4))}));
+  EXPECT_EQ(Not(Not(multi)), multi);
+
+  // Inputs with more than kMaxIntervalSegments (16) intervals stay exact since
+  // Not never increases interval count.
+  std::vector<Interval> many;
+  for (int i = 0; i < 17; ++i) {
+    many.push_back(Interval::Precise(UBits(i * 2, 8)));
+  }
+  IntervalSet many_set = IntervalSet::Of(many);
+  EXPECT_EQ(Not(many_set).NumberOfIntervals(), 17);
+  EXPECT_EQ(Not(Not(many_set)), many_set);
+}
+
+void NotZ3Fuzz(absl::Span<std::pair<int64_t, int64_t> const> vals) {
+  UnaryOpFuzz(
+      "not", [](FunctionBuilder& fb, BValue v) { return fb.Not(v); }, Not,
+      vals);
+}
+FUZZ_TEST(IntervalOpsTest, NotZ3Fuzz).WithDomains(IntervalDomain(16));
 
 }  // namespace
 }  // namespace xls::interval_ops
