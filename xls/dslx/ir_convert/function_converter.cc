@@ -488,6 +488,7 @@ class FunctionConverterVisitor : public AstNodeVisitor {
   INVALID(ChannelTypeAnnotation)
   INVALID(ConstConditionalTypeAnnotation)
   INVALID(ConstMatchTypeAnnotation)
+  INVALID(DeclaredMemberTypeAnnotation)
   INVALID(ElementTypeAnnotation)
   INVALID(FunctionTypeAnnotation)
   INVALID(GenericTypeAnnotation)
@@ -517,7 +518,6 @@ class FunctionConverterVisitor : public AstNodeVisitor {
   INVALID(StructDef)
   INVALID(StructMemberNode)
   INVALID(SumDef)
-  INVALID(SumInstance)
   INVALID(SumVariant)
   INVALID(Trait)
   INVALID(TypeAlias)
@@ -3000,6 +3000,10 @@ absl::Status FunctionConverter::HandleBuiltinWrite(const Invocation* node) {
 
 absl::Status FunctionConverter::HandleInvocation(const Invocation* node) {
   VLOG(5) << "FunctionConverter::HandleInvocation: " << node->ToString();
+  if (current_type_info_->IsSumConstructor(node)) {
+    return absl::UnimplementedError(
+        "Semantic sum construction is not supported by IR conversion.");
+  }
   if (node->callee()->kind() == AstNodeKind::kColonRef ||
       node->callee()->kind() == AstNodeKind::kFunctionRef) {
     absl::optional_ref<const InvocationData> inv_data =
@@ -5243,6 +5247,10 @@ absl::Status FunctionConverter::HandleProcNextFunction(
 }
 
 absl::Status FunctionConverter::HandleColonRef(const ColonRef* node) {
+  if (current_type_info_->IsSumConstructor(node)) {
+    return absl::UnimplementedError(
+        "Semantic sum construction is not supported by IR conversion.");
+  }
   // Implementation note: ColonRef "invocations" are handled in Invocation (by
   // resolving the mangled callee name, which should have been IR converted in
   // dependency order).
@@ -5322,9 +5330,14 @@ absl::Status FunctionConverter::HandleSplatStructInstance(
 
 absl::Status FunctionConverter::HandleStructInstance(
     const StructInstance* node) {
+  if (std::optional<Type*> type = current_type_info_->GetItem(node);
+      type.has_value() && (*type)->IsSum()) {
+    return absl::UnimplementedError(
+        "Semantic sum construction is not supported by IR conversion.");
+  }
   std::vector<BValue> operands;
-  // See note in HandleSplatStructInstance regarding why we go through type info
-  // here instead of `node->struct_ref()`.
+  // See note in HandleSplatStructInstance regarding why we go through type
+  // info here instead of `node->struct_ref()`.
   XLS_ASSIGN_OR_RETURN(StructTypeBase * struct_type,
                        current_type_info_->GetItemAs<StructTypeBase>(node));
   const StructDefBase& def = struct_type->struct_def_base();

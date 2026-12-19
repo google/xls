@@ -94,13 +94,12 @@ absl::StatusOr<std::unique_ptr<Module>> ParseModuleFromFileAtPath(
     std::string_view path, std::string_view module_name,
     ImportData* import_data);
 
-// Helper that typechecks an already parsed module, ownership of
-// the module will be given to import_data.
+// Typechecks `module`, using `path` for diagnostics and `import_data` to
+// look up and load imports. If `transform_test_functions` is true, converts
+// test functions that spawn procs into test procs.
 //
-// "path" is used for error reporting (`Span`s)
-// "import_data" is used to get-or-insert any imported modules.
-// "transform_test_functions" is whether to transform test functions into
-// test procs.
+// On success, `import_data` owns the returned module and keeps the original
+// parsed nodes alive even if the transformation creates a new module.
 absl::StatusOr<TypecheckedModule> TypecheckModule(
     std::unique_ptr<Module> module, std::string_view path,
     ImportData* import_data, TypeInferenceErrorHandler error_handler = nullptr,
