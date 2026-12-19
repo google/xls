@@ -281,12 +281,16 @@ class ConversionRecordVisitor : public AstNodeRecursiveVisitor {
   }
 
   absl::Status HandleInvocation(const Invocation* invocation) override {
+    TypeInfo* invocation_owner_ti = GetTypeInfo(invocation);
     if (!processed_invocations_.insert(invocation).second) {
       return absl::OkStatus();
     }
-
+    if (invocation_owner_ti->IsSumConstructor(invocation)) {
+      // Constructors have no function call record, but calls inside their
+      // payloads still contribute conversion dependencies.
+      return DefaultHandler(invocation);
+    }
     VLOG(5) << "HandleInvocation " << invocation->ToString();
-    TypeInfo* invocation_owner_ti = GetTypeInfo(invocation);
     std::vector<InvocationCalleeData> calls =
         invocation_owner_ti->GetUniqueInvocationCalleeData(invocation);
     XLS_RET_CHECK(!calls.empty())
