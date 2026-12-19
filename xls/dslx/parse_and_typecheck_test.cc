@@ -23,6 +23,7 @@
 
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
+#include "absl/base/attributes.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
@@ -43,6 +44,7 @@
 namespace xls::dslx {
 namespace {
 
+using ::absl_testing::IsOkAndHolds;
 using ::absl_testing::StatusIs;
 using ::testing::HasSubstr;
 
@@ -60,6 +62,46 @@ absl::StatusOr<InterpValue> GetConstantValue(const TypecheckedModule& tm,
                                              std::string_view name) {
   XLS_ASSIGN_OR_RETURN(ConstantDef * cd, tm.module->GetConstantDef(name));
   return tm.type_info->GetConstExpr(cd->value());
+}
+
+// Discourage reuse of the first typecheck's stack slot for the collector.
+ABSL_ATTRIBUTE_NOINLINE absl::StatusOr<TypecheckedModule> TypecheckSecondCaller(
+    ImportData* import_data) {
+  return ParseAndTypecheck(
+      R"(
+        import shared;
+        pub fn second(x: u4) -> u1 { shared::pick(x) }
+      )",
+      "second.x", "second", import_data);
+}
+
+TEST(ParseAndTypecheckTest, ReusedImportDataRoutesWarningsToCurrentCaller) {
+  ImportData import_data = MakeFakeImportData({
+      {"/root/shared.x", R"(
+        pub fn pick<N: u32>(x: uN[N]) -> u1 {
+          x[u32:8+:u1]
+        }
+      )"},
+  });
+
+  constexpr std::string_view kFirstProgram = R"(
+    import shared;
+    pub fn first(x: u32) -> u1 { shared::pick(x) }
+  )";
+  XLS_ASSERT_OK_AND_ASSIGN(
+      TypecheckedModule first,
+      ParseAndTypecheck(kFirstProgram, "first.x", "first", &import_data));
+  EXPECT_TRUE(first.warnings.empty());
+  const ImportTokens shared({"shared"});
+  XLS_ASSERT_OK_AND_ASSIGN(ModuleInfo * shared_info, import_data.Get(shared));
+
+  XLS_ASSERT_OK_AND_ASSIGN(TypecheckedModule second,
+                           TypecheckSecondCaller(&import_data));
+  EXPECT_THAT(import_data.Get(shared), IsOkAndHolds(shared_info));
+  ASSERT_EQ(second.warnings.warnings().size(), 1);
+  EXPECT_EQ(second.warnings.warnings()[0].kind,
+            WarningKind::kWidthSliceOutOfRange);
+  EXPECT_TRUE(first.warnings.empty());
 }
 
 TEST(ParseAndTypecheckTest,

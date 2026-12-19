@@ -641,6 +641,7 @@ cc_test(
         "//xls/dslx/frontend:module",
         "//xls/dslx/ir_convert:convert_options",
         "//xls/dslx/type_system:type_info",
+        "@abseil-cpp//absl/base:core_headers",
         "@abseil-cpp//absl/container:flat_hash_map",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:status_matchers",

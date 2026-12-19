@@ -28,7 +28,6 @@
 #include "xls/dslx/type_system_v2/inference_table.h"
 #include "xls/dslx/type_system_v2/inference_table_converter.h"
 #include "xls/dslx/type_system_v2/type_system_tracer.h"
-#include "xls/dslx/warning_collector.h"
 
 namespace xls::dslx {
 
@@ -75,7 +74,6 @@ class Evaluator {
 std::unique_ptr<Evaluator> CreateEvaluator(InferenceTable& table,
                                            Module& module,
                                            ImportData& import_data,
-                                           WarningCollector& warning_collector,
                                            InferenceTableConverter& converter,
                                            TypeSystemTracer& tracer);
 
