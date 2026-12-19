@@ -309,6 +309,25 @@ absl::Status ArrayDimTooLargeErrorStatus(const Span& span, uint64_t value,
       file_table);
 }
 
+absl::Status DuplicateMatchPatternErrorStatus(const Span& original_span,
+                                              const Span& duplicate_span,
+                                              std::string_view pattern,
+                                              const FileTable& file_table) {
+  absl::Status status = TypeInferenceErrorStatus(
+      duplicate_span, /*type=*/nullptr,
+      absl::StrFormat("Exact-duplicate pattern match detected `%s`; "
+                      "only the first could possibly match; previously @ %s",
+                      pattern, original_span.ToString(file_table)),
+      file_table);
+  StatusPayloadProto payload;
+  *payload.add_spans() = ToProto(duplicate_span, file_table);
+  if (original_span != duplicate_span) {
+    *payload.add_spans() = ToProto(original_span, file_table);
+  }
+  SetStatusPayload(status, payload);
+  return status;
+}
+
 absl::Status MatchNotExhaustiveStatus(const Span& span, const Type* matched,
                                       InterpValue& unmatched_sample,
                                       const FileTable& file_table) {

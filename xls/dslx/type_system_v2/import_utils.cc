@@ -377,6 +377,13 @@ absl::StatusOr<std::optional<const EnumDef*>> GetEnumDef(
   return unwrapper.GetEnumDef();
 }
 
+absl::StatusOr<std::optional<const EnumDef*>> GetEnumDefForSubject(
+    const ColonRef* ref, const ImportData& import_data) {
+  TypeRefUnwrapper unwrapper(import_data);
+  XLS_RETURN_IF_ERROR(ToAstNode(ref->subject())->Accept(&unwrapper));
+  return unwrapper.GetEnumDef();
+}
+
 bool IsImport(const ColonRef* colon_ref) {
   if (colon_ref->ResolveImportSubject().has_value()) {
     return true;
