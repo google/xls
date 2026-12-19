@@ -434,8 +434,8 @@ int64_t IrFuzzHelpers::Bounded(int64_t value, int64_t left_bound,
 }
 
 // Returns a default bit width if it is not in range. Bit width cannot be
-// negative, cannot be 0, and cannot be too large otherwise the test will run
-// out of memory or take too long.
+// negative (0 is valid, representing `bits[0]`), and cannot be too large
+// otherwise the test will run out of memory or take too long.
 // Note: We use direct min/max clamping rather than calling Bounded(), as
 // modulo-wrapping (active in Bounded under BOUND_WITH_MODULO_VERSION) is
 // undesirable for bit widths. Modulo arithmetic can warp normal bit widths

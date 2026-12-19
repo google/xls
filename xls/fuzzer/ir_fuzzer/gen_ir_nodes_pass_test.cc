@@ -1281,7 +1281,7 @@ TEST(GenIrNodesPassTest, NaryOps) {
       )");
   auto expected_ir_node = m::Concat(
       m::Or(m::SignExt(m::Param("p0")), m::BitSlice(m::Param("p1"), 0, 20)),
-      m::Nor(m::Literal(UBits(0, 1))), m::Xor(m::Param("p0")),
+      m::Nor(m::Literal(UBits(0, 0))), m::Xor(m::Param("p0")),
       m::And(m::Param("p0"), m::Param("p0")),
       m::Nand(m::Param("p0"), m::Param("p0")));
   XLS_ASSERT_OK(EquateProtoToIrTest(proto_string, expected_ir_node));
@@ -3959,6 +3959,124 @@ TEST(GenIrNodesPassTest, InvokeOpByIndex) {
         }
       )";
   auto expected_ir_node = m::Invoke(m::Literal(UBits(10, 32)));
+  XLS_ASSERT_OK(EquateProtoToIrTest(proto_string, expected_ir_node));
+}
+
+TEST(GenIrNodesPassTest, ZeroBitTypes) {
+  std::string proto_string = R"(
+    combine_list_method: TUPLE_LIST_METHOD
+    fuzz_ops {
+      param {
+        type {
+          bits { bit_width: 0 }
+        }
+      }
+    }
+    fuzz_ops {
+      literal {
+        type {
+          bits { bit_width: 0 }
+        }
+      }
+    }
+    fuzz_ops {
+      param {
+        type {
+          bits { bit_width: 1 }
+        }
+      }
+    }
+    fuzz_ops {
+      encode {
+        operand_idx { list_idx: 2 }
+      }
+    }
+    fuzz_ops {
+      decode {
+        operand_idx { list_idx: 0 }
+        bit_width: 0
+      }
+    }
+    fuzz_ops {
+      bit_slice {
+        operand_idx { list_idx: 2 }
+        start: 0
+        bit_width: 0
+      }
+    }
+    fuzz_ops {
+      bit_slice {
+        operand_idx { list_idx: 0 }
+        start: 3
+        bit_width: 2
+      }
+    }
+    fuzz_ops {
+      umul {
+        lhs_idx { list_idx: 0 }
+        rhs_idx { list_idx: 1 }
+        bit_width: 0
+      }
+    }
+    fuzz_ops {
+      sign_extend {
+        operand_idx { list_idx: 0 }
+        bit_width: 4
+      }
+    }
+    fuzz_ops {
+      select {
+        selector_idx { list_idx: 0 }
+        cases_and_default_type {
+          bits { bit_width: 4 }
+        }
+      }
+    }
+    fuzz_ops {
+      one_hot_select {
+        selector_idx { list_idx: 0 }
+        case_idxs { list_idx: 8 }
+        cases_type {
+          bits { bit_width: 4 }
+        }
+      }
+    }
+    fuzz_ops {
+      priority_select {
+        selector_idx { list_idx: 0 }
+        case_idxs { list_idx: 8 }
+        default_value_idx { list_idx: 8 }
+        cases_and_default_type {
+          bits { bit_width: 4 }
+        }
+      }
+    }
+    fuzz_ops {
+      add {
+        lhs_idx { list_idx: 0 }
+        rhs_idx { list_idx: 1 }
+        operands_type {
+          bit_width: 4
+          coercion_method {
+            change_bit_width_method {
+              increase_width_method: SIGN_EXTEND_METHOD
+            }
+          }
+        }
+      }
+    }
+  )";
+  auto p0 = m::Param("p0");
+  auto zero_lit = m::Literal(UBits(0, 0));
+  auto p2 = m::Param("p2");
+  auto expected_ir_node =
+      m::Tuple(p0, zero_lit, p2, m::Encode(p2), m::Decode(p0),
+               m::BitSlice(p2, /*start=*/0, /*width=*/0),
+               m::BitSlice(p0, /*start=*/0, /*width=*/0), m::UMul(p0, zero_lit),
+               m::ZeroExt(p0), m::Select(p0, {m::Literal(UBits(0, 4))}),
+               m::OneHotSelect(m::ZeroExt(p0), {m::ZeroExt(p0)}),
+               m::PrioritySelect(p0, /*cases=*/{}, m::ZeroExt(p0)),
+               m::Add(m::ZeroExt(p0), m::ZeroExt(zero_lit)));
   XLS_ASSERT_OK(EquateProtoToIrTest(proto_string, expected_ir_node));
 }
 
