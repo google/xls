@@ -27,6 +27,7 @@ class LecMainTest(absltest.TestCase):
         runfiles.get_path('xls/tools/lec_main'),
         '--ir_path=' + runfiles.get_path('xls/tools/testdata/lec_example.ir'),
         '--netlist_path=' + runfiles.get_path('xls/tools/testdata/lec_example.v'),
+        '--netlist_module_name=main',
         '--cell_lib_path=' + runfiles.get_path(
             'xls/tools/testdata/lec_example.lib'
         ),
