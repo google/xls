@@ -15,6 +15,7 @@
 #include "xls/codegen_v_1_5/block_finalization_pass.h"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <variant>
 #include <vector>

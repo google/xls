@@ -14,6 +14,7 @@
 
 #include "xls/passes/name_promotion_pass.h"
 
+#include <memory>
 #include <utility>
 
 #include "gmock/gmock.h"

@@ -14,6 +14,7 @@
 
 #include "xls/dev_tools/dev_passes/decompose_dataflow_pass.h"
 
+#include <memory>
 #include <utility>
 
 #include "gmock/gmock.h"

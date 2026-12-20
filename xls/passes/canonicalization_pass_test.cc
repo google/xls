@@ -15,6 +15,7 @@
 #include "xls/passes/canonicalization_pass.h"
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
