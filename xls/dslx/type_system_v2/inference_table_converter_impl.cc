@@ -1083,7 +1083,7 @@ class InferenceTableConverterImpl : public InferenceTableConverter,
       XLS_ASSIGN_OR_RETURN(InterpValue init_value,
                            actual_arg_ti->GetConstExpr(invocation->args()[0]));
       XLS_RETURN_IF_ERROR(callee_root_type_info->AddSpawn(
-          *function->proc(), std::move(callee_env), IsTestFn(*caller),
+          *function->proc(), std::move(callee_env), IsInTestEntity(*caller),
           config_invocation, invocation, *config_ti, invocation_type_info,
           init_value));
     }

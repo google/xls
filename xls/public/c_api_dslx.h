@@ -229,7 +229,8 @@ bool xls_dslx_parse_and_typecheck(
     struct xls_dslx_import_data* import_data, char** error_out,
     struct xls_dslx_typechecked_module** result_out);
 
-// Converts `tm` to unoptimized IR using its owning import data.
+// Converts `tm` to unoptimized IR (with proc-scoped channels) using its owning
+// import data.
 // Free the returned IR or error string with `xls_c_str_free`.
 bool xls_dslx_typechecked_module_to_ir(
     const struct xls_dslx_typechecked_module* tm,
