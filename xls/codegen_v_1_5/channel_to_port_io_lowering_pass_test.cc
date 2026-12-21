@@ -453,6 +453,237 @@ TEST_F(ChannelToPortIoLoweringPassTest,
                          "one-shot logic")));
 }
 
+TEST_F(ChannelToPortIoLoweringPassTest,
+       SameStageMutuallyExclusiveNonBlockingReceiveAndSendSkipOneShot) {
+  auto p = std::make_unique<Package>("test");
+  ScheduledProcBuilder pb(NewStyleProc(), "test_main", p.get());
+  BReceiveChannel sel_in = pb.AddInputChannel("sel_in", p->GetBitsType(1));
+  BReceiveChannel nb_in = pb.AddInputChannel("nb_in", p->GetBitsType(32));
+  BSendChannel out = pb.AddOutputChannel("out", p->GetBitsType(32));
+
+  BValue tkn = pb.Literal(Value::Token());
+  BValue sel_recv = pb.Receive(sel_in, tkn);
+  BValue sel = pb.TupleIndex(sel_recv, 1);
+  BValue nb_recv =
+      pb.ReceiveIfNonBlocking(nb_in, pb.TupleIndex(sel_recv, 0), sel);
+  pb.SendIf(out, pb.TupleIndex(nb_recv, 0), pb.Not(sel),
+            pb.Literal(Value(UBits(10, 32))));
+  XLS_ASSERT_OK(pb.Build());
+
+  EXPECT_THAT(Run(p.get()), IsOkAndHolds(true));
+  XLS_ASSERT_OK_AND_ASSIGN(Block * block, p->GetBlock("test_main"));
+  EXPECT_THAT(
+      block->nodes(),
+      Not(Contains(m::RegisterRead(HasSubstr("not_latched_empty_reg")))));
+}
+
+TEST_F(ChannelToPortIoLoweringPassTest,
+       SameStageAsymmetricNonBlockingReceivesOnlyLatchCoFiringReceive) {
+  // Two non-blocking receives in the same stage as a stallable send:
+  // `nb_a` co-fires with `out` (both predicated on `!sel`) and is processed
+  // first alphabetically; `nb_b` is mutually exclusive with `out` (`sel`) and
+  // needs no one-shot latch.
+  auto p = std::make_unique<Package>("test");
+  ScheduledProcBuilder pb(NewStyleProc(), "test_main", p.get());
+  BReceiveChannel sel_in = pb.AddInputChannel("sel_in", p->GetBitsType(1));
+  BReceiveChannel nb_a = pb.AddInputChannel("nb_a", p->GetBitsType(32));
+  BReceiveChannel nb_b = pb.AddInputChannel("nb_b", p->GetBitsType(32));
+  BSendChannel out = pb.AddOutputChannel("out", p->GetBitsType(32));
+
+  BValue tkn = pb.Literal(Value::Token());
+  BValue sel_recv = pb.Receive(sel_in, tkn);
+  BValue sel = pb.TupleIndex(sel_recv, 1);
+  BValue not_sel = pb.Not(sel);
+  BValue recv_a = pb.ReceiveIfNonBlocking(nb_a, pb.TupleIndex(sel_recv, 0),
+                                          not_sel, SourceInfo(), "nb_a_recv");
+  BValue recv_b = pb.ReceiveIfNonBlocking(nb_b, pb.TupleIndex(recv_a, 0), sel,
+                                          SourceInfo(), "nb_b_recv");
+  pb.SendIf(out, pb.TupleIndex(recv_b, 0), not_sel, pb.TupleIndex(recv_a, 1));
+  XLS_ASSERT_OK(pb.Build());
+
+  EXPECT_THAT(Run(p.get()), IsOkAndHolds(true));
+  XLS_ASSERT_OK_AND_ASSIGN(Block * block, p->GetBlock("test_main"));
+  EXPECT_THAT(
+      block->nodes(),
+      Contains(m::RegisterRead(HasSubstr("nb_a_recv_not_latched_empty_reg"))));
+  EXPECT_THAT(block->nodes(), Not(Contains(m::RegisterRead(HasSubstr(
+                                  "nb_b_recv_not_latched_empty_reg")))));
+}
+
+TEST_F(ChannelToPortIoLoweringPassTest,
+       SameStageNonExclusiveNonBlockingReceiveAndSendAddOneShot) {
+  auto p = std::make_unique<Package>("test");
+  ScheduledProcBuilder pb(NewStyleProc(), "test_main", p.get());
+  BReceiveChannel pred_in = pb.AddInputChannel("pred_in", p->GetBitsType(2));
+  BReceiveChannel nb_in = pb.AddInputChannel("nb_in", p->GetBitsType(32));
+  BSendChannel out = pb.AddOutputChannel("out", p->GetBitsType(32));
+
+  BValue tkn = pb.Literal(Value::Token());
+  BValue pred_recv = pb.Receive(pred_in, tkn);
+  BValue preds = pb.TupleIndex(pred_recv, 1);
+  BValue nb_recv = pb.ReceiveIfNonBlocking(nb_in, pb.TupleIndex(pred_recv, 0),
+                                           pb.BitSlice(preds, 0, 1));
+  pb.SendIf(out, pb.TupleIndex(nb_recv, 0), pb.BitSlice(preds, 1, 1),
+            pb.TupleIndex(nb_recv, 1));
+  XLS_ASSERT_OK(pb.Build());
+
+  EXPECT_THAT(Run(p.get()), IsOkAndHolds(true));
+  XLS_ASSERT_OK_AND_ASSIGN(Block * block, p->GetBlock("test_main"));
+  EXPECT_THAT(block->nodes(),
+              Contains(m::RegisterRead(HasSubstr("not_latched_empty_reg"))));
+}
+
+TEST_F(ChannelToPortIoLoweringPassTest,
+       MutuallyExclusiveNonBlockingReceiveBeforeStallingStageAddsOneShot) {
+  // Stage 0's non-blocking receive is mutually exclusive with stage 0's send,
+  // but stage 1 can stall on a blocking receive, so stage 0 can still stall
+  // while the non-blocking receive is active.
+  auto p = std::make_unique<Package>("test");
+  ScheduledProcBuilder pb(NewStyleProc(), "test_main", p.get());
+  BReceiveChannel sel_in = pb.AddInputChannel("sel_in", p->GetBitsType(1));
+  BReceiveChannel nb_in = pb.AddInputChannel("nb_in", p->GetBitsType(32));
+  BReceiveChannel blk_in = pb.AddInputChannel("blk_in", p->GetBitsType(32));
+  BSendChannel out = pb.AddOutputChannel("out", p->GetBitsType(32));
+
+  BValue tkn = pb.Literal(Value::Token());
+  BValue sel_recv = pb.Receive(sel_in, tkn);
+  BValue sel = pb.TupleIndex(sel_recv, 1);
+  BValue nb_recv =
+      pb.ReceiveIfNonBlocking(nb_in, pb.TupleIndex(sel_recv, 0), sel);
+  BValue s0 = pb.SendIf(out, pb.TupleIndex(nb_recv, 0), pb.Not(sel),
+                        pb.Literal(Value(UBits(10, 32))));
+  pb.EndStage();
+  pb.Receive(blk_in, s0);
+  XLS_ASSERT_OK(pb.Build());
+
+  EXPECT_THAT(Run(p.get()), IsOkAndHolds(true));
+  XLS_ASSERT_OK_AND_ASSIGN(Block * block, p->GetBlock("test_main"));
+  EXPECT_THAT(block->nodes(),
+              Contains(m::RegisterRead(HasSubstr("not_latched_empty_reg"))));
+}
+
+TEST_F(ChannelToPortIoLoweringPassTest,
+       NonBlockingReceiveWithSendPredicatedOnReceiveValidAddsOneShot) {
+  // When `sel == 1` and `nb_in` is empty (`nb_valid == 0`), both the
+  // non-blocking receive and the send predicated on `!nb_valid` are active in
+  // the same cycle, so the receive must still latch empty.
+  auto p = std::make_unique<Package>("test");
+  ScheduledProcBuilder pb(NewStyleProc(), "test_main", p.get());
+  BReceiveChannel sel_in = pb.AddInputChannel("sel_in", p->GetBitsType(1));
+  BReceiveChannel nb_in = pb.AddInputChannel("nb_in", p->GetBitsType(32));
+  BSendChannel out = pb.AddOutputChannel("out", p->GetBitsType(32));
+
+  BValue tkn = pb.Literal(Value::Token());
+  BValue sel_recv = pb.Receive(sel_in, tkn);
+  BValue sel = pb.TupleIndex(sel_recv, 1);
+  BValue nb_recv =
+      pb.ReceiveIfNonBlocking(nb_in, pb.TupleIndex(sel_recv, 0), sel);
+  BValue nb_valid = pb.TupleIndex(nb_recv, 2);
+  pb.SendIf(out, pb.TupleIndex(nb_recv, 0), pb.Not(nb_valid),
+            pb.TupleIndex(nb_recv, 1));
+  XLS_ASSERT_OK(pb.Build());
+
+  EXPECT_THAT(Run(p.get()), IsOkAndHolds(true));
+  XLS_ASSERT_OK_AND_ASSIGN(Block * block, p->GetBlock("test_main"));
+  EXPECT_THAT(block->nodes(),
+              Contains(m::RegisterRead(HasSubstr("not_latched_empty_reg"))));
+}
+
+TEST_F(ChannelToPortIoLoweringPassTest,
+       NonBlockingReceiveWithAlwaysFalseSendSkipsOneShot) {
+  auto p = std::make_unique<Package>("test");
+  ScheduledProcBuilder pb(NewStyleProc(), "test_main", p.get());
+  BReceiveChannel sel_in = pb.AddInputChannel("sel_in", p->GetBitsType(1));
+  BReceiveChannel nb_in = pb.AddInputChannel("nb_in", p->GetBitsType(32));
+  BSendChannel out = pb.AddOutputChannel("out", p->GetBitsType(32));
+
+  BValue tkn = pb.Literal(Value::Token());
+  BValue sel_recv = pb.Receive(sel_in, tkn);
+  BValue sel = pb.TupleIndex(sel_recv, 1);
+  BValue always_false = pb.And(sel, pb.Not(sel));
+  BValue nb_recv = pb.ReceiveNonBlocking(nb_in, pb.TupleIndex(sel_recv, 0));
+  pb.SendIf(out, pb.TupleIndex(nb_recv, 0), always_false,
+            pb.TupleIndex(nb_recv, 1));
+  XLS_ASSERT_OK(pb.Build());
+
+  EXPECT_THAT(Run(p.get()), IsOkAndHolds(true));
+  XLS_ASSERT_OK_AND_ASSIGN(Block * block, p->GetBlock("test_main"));
+  EXPECT_THAT(
+      block->nodes(),
+      Not(Contains(m::RegisterRead(HasSubstr("not_latched_empty_reg")))));
+}
+
+TEST_F(ChannelToPortIoLoweringPassTest,
+       AlwaysFalseNonBlockingReceiveWithUnpredicatedSendSkipsOneShot) {
+  auto p = std::make_unique<Package>("test");
+  ScheduledProcBuilder pb(NewStyleProc(), "test_main", p.get());
+  BReceiveChannel sel_in = pb.AddInputChannel("sel_in", p->GetBitsType(1));
+  BReceiveChannel nb_in = pb.AddInputChannel("nb_in", p->GetBitsType(32));
+  BSendChannel out = pb.AddOutputChannel("out", p->GetBitsType(32));
+
+  BValue tkn = pb.Literal(Value::Token());
+  BValue sel_recv = pb.Receive(sel_in, tkn);
+  BValue sel = pb.TupleIndex(sel_recv, 1);
+  BValue always_false = pb.And(sel, pb.Not(sel));
+  BValue nb_recv =
+      pb.ReceiveIfNonBlocking(nb_in, pb.TupleIndex(sel_recv, 0), always_false);
+  pb.Send(out, pb.TupleIndex(nb_recv, 0), pb.TupleIndex(nb_recv, 1));
+  XLS_ASSERT_OK(pb.Build());
+
+  EXPECT_THAT(Run(p.get()), IsOkAndHolds(true));
+  XLS_ASSERT_OK_AND_ASSIGN(Block * block, p->GetBlock("test_main"));
+  EXPECT_THAT(
+      block->nodes(),
+      Not(Contains(m::RegisterRead(HasSubstr("not_latched_empty_reg")))));
+}
+
+TEST_F(
+    ChannelToPortIoLoweringPassTest,
+    MutuallyExclusiveNonBlockingReceiveWithPreexistingBackpressureAddsOneShot) {
+  // Even when the non-blocking receive is mutually exclusive with the stage's
+  // streaming send, a pre-existing non-trivial `active_outputs_ready` can still
+  // stall the stage independently.
+  auto p = std::make_unique<Package>("test");
+  ScheduledProcBuilder pb(NewStyleProc(), "test_main", p.get());
+  BReceiveChannel sel_in = pb.AddInputChannel("sel_in", p->GetBitsType(1));
+  BReceiveChannel nb_in = pb.AddInputChannel("nb_in", p->GetBitsType(32));
+  BSendChannel out = pb.AddOutputChannel("out", p->GetBitsType(32));
+
+  BValue tkn = pb.Literal(Value::Token());
+  BValue sel_recv = pb.Receive(sel_in, tkn);
+  BValue sel = pb.TupleIndex(sel_recv, 1);
+  BValue nb_recv =
+      pb.ReceiveIfNonBlocking(nb_in, pb.TupleIndex(sel_recv, 0), sel);
+  pb.SendIf(out, pb.TupleIndex(nb_recv, 0), pb.Not(sel),
+            pb.Literal(Value(UBits(10, 32))));
+  XLS_ASSERT_OK(pb.Build());
+
+  PassResults results;
+  BlockConversionContext context;
+  BlockConversionPassOptions options;
+  options.codegen_options.clock_name("clk");
+  options.codegen_options.reset("rst", /*asynchronous=*/false,
+                                /*active_low=*/false,
+                                /*reset_data_path=*/false);
+  XLS_ASSERT_OK(ScheduledBlockConversionPass()
+                    .Run(p.get(), options, &results, context)
+                    .status());
+
+  XLS_ASSERT_OK_AND_ASSIGN(Block * block, p->GetBlock("test_main"));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      InputPort * external_ready,
+      block->AddInputPort("external_ready", p->GetBitsType(1)));
+  XLS_ASSERT_OK(block->stages()[0].active_outputs_ready()->ReplaceUsesWith(
+      external_ready));
+
+  ASSERT_THAT(
+      ChannelToPortIoLoweringPass().Run(p.get(), options, &results, context),
+      IsOkAndHolds(true));
+  XLS_ASSERT_OK(VerifyPackage(p.get(), {.incomplete_lowering = true}));
+  EXPECT_THAT(block->nodes(),
+              Contains(m::RegisterRead(HasSubstr("not_latched_empty_reg"))));
+}
+
 TEST_F(ChannelToPortIoLoweringPassTest, LowerSingleValueInputChannel) {
   auto p = std::make_unique<Package>("test");
   ScheduledProcBuilder pb(NewStyleProc(), "test_main", p.get());

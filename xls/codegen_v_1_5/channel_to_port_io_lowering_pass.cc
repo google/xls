@@ -1146,8 +1146,8 @@ struct StageStreamingOutputs {
   // backpressure condition before `LowerIoToPorts` wired in streaming channel
   // ready signals (for example, folded in by an earlier RAM or state lowering
   // pass). Because that condition can stall the stage independently of any
-  // streaming `Send` predicate, any streaming `Send` in such a stage needs
-  // one-shot protection.
+  // streaming `Send` predicate, any streaming `Send` or non-blocking `Receive`
+  // in such a stage needs one-shot protection.
   bool has_preexisting_output_backpressure = false;
 
   // Number of distinct streaming output channels in this stage (used for
@@ -1202,27 +1202,26 @@ absl::StatusOr<StageStreamingOutputs> CollectStageStreamingOutputs(
   return info;
 }
 
-// Returns true if `send` (on `channel`) is proven never to fire in the same
-// cycle as any other output backpressure source in `stage_info`—neither
-// pre-existing stage output backpressure nor a stallable streaming `Send` on a
-// different channel.
+// Returns true if an op guarded by `predicate` (unconditional if nullopt) is
+// proven never to fire in the same cycle as any other output backpressure
+// source in `stage_info`—neither pre-existing stage output backpressure nor a
+// stallable streaming `Send` (excluding `excluded_send_channel`, if set, since
+// a `Send` waits for its own `ready` signal).
 bool FiresWithoutOtherStallableStageOutputs(
-    Send* send, ChannelRef channel, const StageStreamingOutputs& stage_info,
-    const QueryEngine& query_engine) {
-  const bool has_other_stallable_channel =
-      absl::c_any_of(stage_info.stallable_sends,
-                     [&](const StageStreamingOutputs::StallableSend& other) {
-                       return other.channel != channel;
-                     });
+    std::optional<Node*> predicate,
+    std::optional<ChannelRef> excluded_send_channel,
+    const StageStreamingOutputs& stage_info, const QueryEngine& query_engine) {
   if (!stage_info.has_preexisting_output_backpressure &&
-      !has_other_stallable_channel) {
+      absl::c_all_of(stage_info.stallable_sends,
+                     [&](const StageStreamingOutputs::StallableSend& other) {
+                       return other.channel == excluded_send_channel;
+                     })) {
     return true;
   }
 
-  // A send whose predicate is always false never activates, so it can never
-  // transfer twice regardless of other stage outputs.
-  if (send->predicate().has_value() &&
-      query_engine.IsAllZeros(*send->predicate())) {
+  // An op whose predicate is always false never activates, so it needs no
+  // one-shot protection against other stage outputs.
+  if (predicate.has_value() && query_engine.IsAllZeros(*predicate)) {
     return true;
   }
   if (stage_info.has_preexisting_output_backpressure) {
@@ -1232,28 +1231,28 @@ bool FiresWithoutOtherStallableStageOutputs(
   absl::linked_hash_set<Node*> other_predicates;
   for (const StageStreamingOutputs::StallableSend& other :
        stage_info.stallable_sends) {
-    if (other.channel == channel) {
+    if (other.channel == excluded_send_channel) {
       continue;
     }
-    // `send` is not proven always-false above, so an unpredicated `other` (or
-    // one sharing `send`'s predicate) cannot be proven inactive when `send`
+    // `predicate` is not proven always-false above, so an unpredicated `other`
+    // (or one sharing `predicate`) cannot be proven inactive when this op
     // fires.
-    if (!other.predicate.has_value() || other.predicate == send->predicate()) {
+    if (!other.predicate.has_value() || other.predicate == predicate) {
       return false;
     }
     other_predicates.insert(*other.predicate);
   }
 
-  if (!send->predicate().has_value()) {
+  if (!predicate.has_value()) {
     return absl::c_all_of(other_predicates, [&](Node* other_pred) {
       return query_engine.IsAllZeros(other_pred);
     });
   }
 
-  TreeBitLocation send_bit(*send->predicate(), 0);
+  TreeBitLocation pred_bit(*predicate, 0);
   return absl::c_all_of(other_predicates, [&](Node* other_pred) {
     return query_engine.AtMostOneTrue(
-        {send_bit, TreeBitLocation(other_pred, 0)});
+        {pred_bit, TreeBitLocation(other_pred, 0)});
   });
 }
 
@@ -1583,7 +1582,9 @@ absl::StatusOr<std::optional<int64_t>> LastStageThatCanStall(
 //   `active_outputs_ready` condition that can be active in the same cycle.)
 // - A non-blocking receive that observed an empty channel must latch that empty
 //   result so data arriving mid-stall isn't seen mid-activation or consumed
-//   when the stage commits.
+//   when the stage commits. (It can skip latching when no later stage can stall
+//   and no same-stage output backpressure source can be active in the same
+//   cycle.)
 absl::StatusOr<bool> AddOneShotLogicIfNeeded(
     ScheduledBlock* block,
     const absl::btree_map<DirectedChannelRef, std::vector<Node*>,
@@ -1632,7 +1633,7 @@ absl::StatusOr<bool> AddOneShotLogicIfNeeded(
       XLS_ASSIGN_OR_RETURN(int64_t stage_index, block->GetStageIndex(send));
       const StageStreamingOutputs& stage_info = stage_outputs[stage_index];
       const bool fires_solo = FiresWithoutOtherStallableStageOutputs(
-          send->As<Send>(), directed_channel.first, stage_info,
+          send->As<Send>()->predicate(), directed_channel.first, stage_info,
           mutual_exclusion_query_engine);
       if (!fires_solo) {
         if (options.codegen_options.generate_combinational()) {
@@ -1679,8 +1680,10 @@ absl::StatusOr<bool> AddOneShotLogicIfNeeded(
         continue;
       }
       XLS_ASSIGN_OR_RETURN(int64_t stage_index, block->GetStageIndex(receive));
-      if (stage_outputs[stage_index].CanStall() ||
-          can_later_stage_stall(stage_index)) {
+      const bool fires_solo = FiresWithoutOtherStallableStageOutputs(
+          receive->predicate(), /*excluded_send_channel=*/std::nullopt,
+          stage_outputs[stage_index], mutual_exclusion_query_engine);
+      if (!fires_solo || can_later_stage_stall(stage_index)) {
         XLS_RETURN_IF_ERROR(AddOneShotLogicForNonBlockingReceive(
             receive, stage_index, connector, block));
         changed = true;
