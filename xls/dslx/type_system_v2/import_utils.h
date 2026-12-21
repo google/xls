@@ -107,6 +107,11 @@ absl::StatusOr<absl::optional_ref<ModuleInfo>> GetImportedModuleInfo(
 absl::StatusOr<std::optional<const EnumDef*>> GetEnumDef(
     const TypeAnnotation* annotation, const ImportData& import_data);
 
+// Follows aliases and imports to the enum named by ref's qualifier. Returns
+// nullopt for other qualifiers, including unbound type parameters.
+absl::StatusOr<std::optional<const EnumDef*>> GetEnumDefForSubject(
+    const ColonRef* ref, const ImportData& import_data);
+
 // Returns whether `f` is a `next` function in an impl-style proc.
 absl::StatusOr<bool> IsProcDefNextFunction(const Function* f,
                                            const ImportData& import_data);

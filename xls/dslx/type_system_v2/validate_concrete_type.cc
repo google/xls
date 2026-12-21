@@ -466,12 +466,26 @@ class TypeValidator : public AstNodeVisitorWithDefault {
     MatchExhaustivenessChecker exhaustiveness_checker(
         node->matched()->span(), import_data_, ti_, *matched);
 
-    if (node->IsConst()) {
-      return absl::OkStatus();
-    }
-
+    // Compare declarations here because a qualifier can depend on a type
+    // argument. Spellings alone are checked while populating the table.
+    absl::flat_hash_map<const NameDef*, Span> seen_enum_members;
     for (MatchArm* arm : node->arms()) {
       for (const PatternTree& pattern : arm->patterns()) {
+        if (const auto* ref = std::get_if<ColonRef*>(&pattern)) {
+          XLS_ASSIGN_OR_RETURN(std::optional<const NameDef*> member,
+                               ResolveEnumMember(*ref));
+          if (member.has_value()) {
+            auto [it, inserted] =
+                seen_enum_members.try_emplace(*member, (*ref)->span());
+            if (!inserted) {
+              return DuplicateMatchPatternErrorStatus(
+                  it->second, (*ref)->span(), (*ref)->ToString(), file_table_);
+            }
+          }
+        }
+        if (node->IsConst()) {
+          continue;
+        }
         if (ContainsConstructorPattern(pattern)) {
           return TypeInferenceErrorStatus(
               GetPatternSpan(pattern), matched,
@@ -489,7 +503,7 @@ class TypeValidator : public AstNodeVisitorWithDefault {
       }
     }
 
-    if (!exhaustiveness_checker.IsExhaustive()) {
+    if (!node->IsConst() && !exhaustiveness_checker.IsExhaustive()) {
       std::optional<InterpValue> sample =
           exhaustiveness_checker.SampleSimplestUncoveredValue();
       XLS_RET_CHECK(sample.has_value());
@@ -557,6 +571,35 @@ class TypeValidator : public AstNodeVisitorWithDefault {
   }
 
  private:
+  // Follow the qualifier, since a struct constant can have enum type without
+  // being a member of that enum.
+  absl::StatusOr<std::optional<const NameDef*>> ResolveEnumMember(
+      const ColonRef* ref) const {
+    XLS_ASSIGN_OR_RETURN(std::optional<const EnumDef*> enum_def,
+                         GetEnumDefForSubject(ref, import_data_));
+    if (!enum_def.has_value() && parametric_context_.has_value()) {
+      XLS_ASSIGN_OR_RETURN(
+          std::optional<const TypeVariableTypeAnnotation*> type_variable,
+          GetTypeVariableTypeAnnotationForSubject(ref, import_data_));
+      if (type_variable.has_value()) {
+        const auto* name_def = std::get<const NameDef*>(
+            (*type_variable)->type_variable()->name_def());
+        XLS_ASSIGN_OR_RETURN(
+            TypeAnnotation * actual_type,
+            table_.GetGenericType(parametric_context_, name_def));
+        XLS_ASSIGN_OR_RETURN(enum_def, GetEnumDef(actual_type, import_data_));
+      }
+    }
+    if (enum_def.has_value()) {
+      for (const EnumMember& member : (*enum_def)->values()) {
+        if (member.name_def->identifier() == ref->attr()) {
+          return member.name_def;
+        }
+      }
+    }
+    return std::nullopt;
+  }
+
   absl::Status HandleStructDefBaseInternal(const StructDefBase* def) {
     if (type_->IsProc()) {
       return absl::OkStatus();

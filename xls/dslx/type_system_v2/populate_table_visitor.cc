@@ -56,7 +56,6 @@
 #include "xls/dslx/frontend/pos.h"
 #include "xls/dslx/import_data.h"
 #include "xls/dslx/import_routines.h"
-#include "xls/dslx/status_payload_utils.h"
 #include "xls/dslx/type_system/deduce_utils.h"
 #include "xls/dslx/type_system_v2/import_utils.h"
 #include "xls/dslx/type_system_v2/inference_table.h"
@@ -648,21 +647,6 @@ class PopulateInferenceTableVisitor : public PopulateTableVisitor,
                                       file_table_);
     }
 
-    auto duplicate_pattern_error = [this](const Span& original_span,
-                                          const Span& duplicate_span,
-                                          std::string_view pattern) {
-      absl::Status status = TypeInferenceErrorStatus(
-          duplicate_span, /*type=*/nullptr,
-          absl::StrFormat(
-              "Exact-duplicate pattern match detected `%s`; "
-              "only the first could possibly match; previously @ %s",
-              pattern, original_span.ToString(file_table_)),
-          file_table_);
-      AddSpanToStatusPayload(status, duplicate_span, import_data_.file_table());
-      AddSpanToStatusPayload(status, original_span, import_data_.file_table());
-      return status;
-    };
-
     std::vector<TypeAnnotation*> type_annotation_members;
     absl::flat_hash_map<std::string, const MatchArm*> seen_arms;
     absl::flat_hash_map<std::string, Span> seen_patterns;
@@ -671,8 +655,9 @@ class PopulateInferenceTableVisitor : public PopulateTableVisitor,
       std::string patterns_string = PatternsToString(arm);
       if (auto [it, inserted] = seen_arms.try_emplace(patterns_string, arm);
           !inserted) {
-        return duplicate_pattern_error(it->second->GetPatternSpan(),
-                                       arm->GetPatternSpan(), patterns_string);
+        return DuplicateMatchPatternErrorStatus(it->second->GetPatternSpan(),
+                                                arm->GetPatternSpan(),
+                                                patterns_string, file_table_);
       }
 
       if (node->IsConst()) {
@@ -696,8 +681,8 @@ class PopulateInferenceTableVisitor : public PopulateTableVisitor,
         if (auto [it, inserted] = seen_patterns.try_emplace(
                 PatternToString(pattern), GetPatternSpan(pattern));
             !inserted) {
-          return duplicate_pattern_error(it->second, GetPatternSpan(pattern),
-                                         it->first);
+          return DuplicateMatchPatternErrorStatus(
+              it->second, GetPatternSpan(pattern), it->first, file_table_);
         }
 
         XLS_RETURN_IF_ERROR(
