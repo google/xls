@@ -1408,6 +1408,16 @@ class NarrowVisitor final : public DfsVisitorWithDefault {
         "  result_bit_count = %d, lhs_bit_count = %d, rhs_bit_count = %d",
         result_bit_count, lhs_bit_count, rhs_bit_count);
 
+    // Any multiply with a zero-width operand evaluates to 0. Folding it
+    // upfront also prevents widening a 0-bit product with sign_ext below, which
+    // requires a nonempty operand.
+    if (lhs_bit_count == 0 || rhs_bit_count == 0) {
+      XLS_RETURN_IF_ERROR(
+          mul->ReplaceUsesWithNew<Literal>(Value(UBits(0, result_bit_count)))
+              .status());
+      return Change();
+    }
+
     // The result can be unconditionally narrowed to the sum of the operand
     // widths, then zero/sign extended.
     if (result_bit_count > lhs_bit_count + rhs_bit_count) {
@@ -1601,29 +1611,41 @@ class NarrowVisitor final : public DfsVisitorWithDefault {
     // addition zero/sign extended.
     if (std::optional<BinOp*> add_immediately_after =
             PartialMultiplyImmediateSum(mul);
-        result_bit_count > lhs_bit_count + rhs_bit_count &&
         add_immediately_after.has_value()) {
-      VLOG(3) << "Result is wider than sum of operands. Narrowing multiply.";
-      int64_t narrowed_width = lhs_bit_count + rhs_bit_count;
-      XLS_ASSIGN_OR_RETURN(Node * narrowed_mul,
-                           mul->function_base()->MakeNode<PartialProductOp>(
-                               mul->loc(), lhs, rhs,
-                               /*width=*/narrowed_width, mul->op()));
-      XLS_ASSIGN_OR_RETURN(Node * product0,
-                           mul->function_base()->MakeNode<TupleIndex>(
-                               mul->loc(), narrowed_mul, /*index=*/0));
-      XLS_ASSIGN_OR_RETURN(Node * product1,
-                           mul->function_base()->MakeNode<TupleIndex>(
-                               mul->loc(), narrowed_mul, /*index=*/1));
-      XLS_ASSIGN_OR_RETURN(Node * sum,
-                           mul->function_base()->MakeNode<BinOp>(
-                               mul->loc(), product0, product1, Op::kAdd));
-      XLS_ASSIGN_OR_RETURN(Node * extended_sum,
-                           MaybeExtend(sum, result_bit_count,
-                                       /*is_signed=*/mul->op() == Op::kSMulp));
-      XLS_RETURN_IF_ERROR(
-          (*add_immediately_after)->ReplaceUsesWith(extended_sum));
-      return Change(/*original=*/*add_immediately_after, /*to*/ extended_sum);
+      if ((*add_immediately_after)->IsDead()) {
+        return NoChange();
+      }
+      if (lhs_bit_count == 0 || rhs_bit_count == 0) {
+        XLS_RETURN_IF_ERROR(
+            (*add_immediately_after)
+                ->ReplaceUsesWithNew<Literal>(Value(UBits(0, result_bit_count)))
+                .status());
+        return Change();
+      }
+      if (result_bit_count > lhs_bit_count + rhs_bit_count) {
+        VLOG(3) << "Result is wider than sum of operands. Narrowing multiply.";
+        int64_t narrowed_width = lhs_bit_count + rhs_bit_count;
+        XLS_ASSIGN_OR_RETURN(Node * narrowed_mul,
+                             mul->function_base()->MakeNode<PartialProductOp>(
+                                 mul->loc(), lhs, rhs,
+                                 /*width=*/narrowed_width, mul->op()));
+        XLS_ASSIGN_OR_RETURN(Node * product0,
+                             mul->function_base()->MakeNode<TupleIndex>(
+                                 mul->loc(), narrowed_mul, /*index=*/0));
+        XLS_ASSIGN_OR_RETURN(Node * product1,
+                             mul->function_base()->MakeNode<TupleIndex>(
+                                 mul->loc(), narrowed_mul, /*index=*/1));
+        XLS_ASSIGN_OR_RETURN(Node * sum,
+                             mul->function_base()->MakeNode<BinOp>(
+                                 mul->loc(), product0, product1, Op::kAdd));
+        XLS_ASSIGN_OR_RETURN(
+            Node * extended_sum,
+            MaybeExtend(sum, result_bit_count,
+                        /*is_signed=*/mul->op() == Op::kSMulp));
+        XLS_RETURN_IF_ERROR(
+            (*add_immediately_after)->ReplaceUsesWith(extended_sum));
+        return Change(/*original=*/*add_immediately_after, /*to*/ extended_sum);
+      }
     }
 
     // The operands can be unconditionally narrowed to the result width.

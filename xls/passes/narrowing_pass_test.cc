@@ -1172,6 +1172,44 @@ TEST_P(NarrowingPassTest, PartialMultiplyWiderThanSumOfOperands) {
               AllOf(m::Type("bits[42]"), m::SignExt(m::Type("bits[16]"))))));
 }
 
+TEST_P(NarrowingPassTest, MultiplyWithZeroWidthOperand) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue empty = fb.Concat({});
+  BValue z = fb.Param("z", p->GetBitsType(0));
+  BValue y = fb.Param("y", p->GetBitsType(4));
+  BValue s0 = fb.SMul(empty, empty, /*result_width=*/1);
+  BValue s1 = fb.SMul(z, y, /*result_width=*/8);
+  BValue u0 = fb.UMul(z, z, /*result_width=*/4);
+  fb.Tuple({s0, s1, u0});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  ScopedVerifyEquivalence sve(f);
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(),
+              m::Literal(Value::Tuple({Value(UBits(0, 1)), Value(UBits(0, 8)),
+                                       Value(UBits(0, 4))})));
+  EXPECT_THAT(Run(p.get()), IsOkAndHolds(false));
+}
+
+TEST_P(NarrowingPassTest, PartialMultiplySumWithZeroWidthOperand) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue z = fb.Param("z", p->GetBitsType(0));
+  BValue y = fb.Param("y", p->GetBitsType(4));
+  BValue smulp = fb.SMulp(z, z, /*result_width=*/4);
+  BValue smul_sum = fb.Add(fb.TupleIndex(smulp, 0), fb.TupleIndex(smulp, 1));
+  BValue umulp = fb.UMulp(z, y, /*result_width=*/8);
+  BValue umul_sum = fb.Add(fb.TupleIndex(umulp, 0), fb.TupleIndex(umulp, 1));
+  fb.Tuple({smul_sum, umul_sum});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  ScopedVerifyEquivalence sve(f);
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+  EXPECT_THAT(
+      f->return_value(),
+      m::Literal(Value::Tuple({Value(UBits(0, 4)), Value(UBits(0, 8))})));
+  EXPECT_THAT(Run(p.get()), IsOkAndHolds(false));
+}
+
 TEST_P(NarrowingPassTest, PartialMultiplyOperandsWiderThanResult) {
   auto p = CreatePackage();
   FunctionBuilder fb(TestName(), p.get());
