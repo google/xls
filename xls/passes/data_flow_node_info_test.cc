@@ -2157,6 +2157,431 @@ TEST_F(DataFlowNodeInfoTest, ArraySliceComputeTreeForLeaf) {
                  {NodeSource(array_slice.node(), /*tree_index=*/{2})}}));
 }
 
+TEST_F(DataFlowNodeInfoTest, InvokeSameCalleeMultipleSitesInvalidation) {
+  auto p = CreatePackage();
+  FunctionBuilder fb_callee("callee", p.get());
+  BValue a = fb_callee.Param("a", p->GetBitsType(8));
+  BValue b = fb_callee.Param("b", p->GetBitsType(8));
+  BValue zero = fb_callee.Literal(xls::Value(xls::UBits(0, 8)));
+  BValue c_sub = fb_callee.Subtract(a, b, SourceInfo(), "c_sub");
+  XLS_ASSERT_OK_AND_ASSIGN(xls::Function * callee,
+                           fb_callee.BuildWithReturnValue(c_sub));
+
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(8));
+  BValue y = fb.Param("y", p->GetBitsType(8));
+  BValue lit = fb.Literal(xls::Value(xls::UBits(3, 8)));
+  BValue inv1 = fb.Invoke({x, lit}, callee, SourceInfo(), "inv1");
+  BValue inv2 = fb.Invoke({x, y}, callee, SourceInfo(), "inv2");
+  BValue tup = fb.Tuple({inv1, inv2});
+  XLS_ASSERT_OK_AND_ASSIGN(xls::Function * f, fb.BuildWithReturnValue(tup));
+
+  TestParamCountInfo</*default_info_source=*/false, /*include_selectors=*/false>
+      node_info;
+  node_info.set_query_engine(query_engine());
+  XLS_ASSERT_OK(node_info.Attach(f));
+  XLS_ASSERT_OK(query_engine()->Populate(f).status());
+
+  EXPECT_EQ(node_info.GetSingleInfoForNode(inv1.node()), 1);
+  EXPECT_EQ(node_info.GetSingleInfoForNode(inv2.node()), 2);
+
+  // Mutating the shared callee must invalidate both invoke sites.
+  EXPECT_TRUE(c_sub.node()->ReplaceOperand(b.node(), zero.node()));
+
+  EXPECT_EQ(node_info.GetSingleInfoForNode(inv1.node()), 1);
+  EXPECT_EQ(node_info.GetSingleInfoForNode(inv2.node()), 1);
+}
+
+TEST_F(DataFlowNodeInfoTest, InvokeDeleteOneSiteKeepsOtherSiteInvalidated) {
+  auto p = CreatePackage();
+  FunctionBuilder fb_callee("callee", p.get());
+  BValue a = fb_callee.Param("a", p->GetBitsType(8));
+  BValue b = fb_callee.Param("b", p->GetBitsType(8));
+  BValue zero = fb_callee.Literal(xls::Value(xls::UBits(0, 8)));
+  BValue c_sub = fb_callee.Subtract(a, b, SourceInfo(), "c_sub");
+  XLS_ASSERT_OK_AND_ASSIGN(xls::Function * callee,
+                           fb_callee.BuildWithReturnValue(c_sub));
+
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(8));
+  BValue y = fb.Param("y", p->GetBitsType(8));
+  BValue inv1 = fb.Invoke({x, y}, callee, SourceInfo(), "inv1");
+  BValue inv2 = fb.Invoke({x, y}, callee, SourceInfo(), "inv2");
+  XLS_ASSERT_OK_AND_ASSIGN(xls::Function * f, fb.BuildWithReturnValue(inv2));
+
+  TestParamCountInfo</*default_info_source=*/false, /*include_selectors=*/false>
+      node_info;
+  node_info.set_query_engine(query_engine());
+  XLS_ASSERT_OK(node_info.Attach(f));
+  XLS_ASSERT_OK(query_engine()->Populate(f).status());
+
+  EXPECT_EQ(node_info.GetSingleInfoForNode(inv1.node()), 2);
+  EXPECT_EQ(node_info.GetSingleInfoForNode(inv2.node()), 2);
+
+  // Deleting inv1 must not detach the callee cache while inv2 still exists.
+  XLS_ASSERT_OK(f->RemoveNode(inv1.node()));
+  EXPECT_TRUE(c_sub.node()->ReplaceOperand(b.node(), zero.node()));
+
+  EXPECT_EQ(node_info.GetSingleInfoForNode(inv2.node()), 1);
+}
+
+TEST_F(DataFlowNodeInfoTest, InvokeDeepMultiCallTree) {
+  auto p = CreatePackage();
+  xls::Type* u8 = p->GetBitsType(8);
+
+  FunctionBuilder fb_leaf("leaf", p.get());
+  BValue leaf_x = fb_leaf.Param("x", u8);
+  XLS_ASSERT_OK_AND_ASSIGN(
+      xls::Function * prev_fn,
+      fb_leaf.BuildWithReturnValue(fb_leaf.Identity(leaf_x)));
+
+  // Build a depth-8 DAG where each level invokes the previous level 4 times
+  // (4^8 = 65,536 distinct call paths). Reusing one cache per callee keeps
+  // this linear in depth rather than exponential.
+  for (int level = 0; level < 8; ++level) {
+    FunctionBuilder fb_lvl(absl::StrCat("lvl_", level), p.get());
+    BValue x = fb_lvl.Param("x", u8);
+    BValue acc = fb_lvl.Invoke({x}, prev_fn);
+    for (int k = 1; k < 4; ++k) {
+      BValue call = fb_lvl.Invoke({x}, prev_fn);
+      acc = fb_lvl.Xor(acc, call);
+    }
+    XLS_ASSERT_OK_AND_ASSIGN(prev_fn, fb_lvl.BuildWithReturnValue(acc));
+  }
+
+  TestParamCountInfo</*default_info_source=*/false, /*include_selectors=*/false>
+      node_info;
+  node_info.set_query_engine(query_engine());
+  XLS_ASSERT_OK(node_info.Attach(prev_fn));
+  XLS_ASSERT_OK(query_engine()->Populate(prev_fn).status());
+
+  // 4^8 = 65,536 paths summing param count 1 each.
+  EXPECT_EQ(node_info.GetSingleInfoForNode(prev_fn->return_value()), 65536);
+}
+
+TEST_F(DataFlowNodeInfoTest, InvokeNestedCalleeMutationInvalidatesGrandparent) {
+  auto p = CreatePackage();
+  xls::Type* u8 = p->GetBitsType(8);
+
+  FunctionBuilder fb_leaf("leaf", p.get());
+  BValue la = fb_leaf.Param("a", u8);
+  BValue lb = fb_leaf.Param("b", u8);
+  BValue zero = fb_leaf.Literal(xls::Value(xls::UBits(0, 8)));
+  BValue leaf_sub = fb_leaf.Subtract(la, lb, SourceInfo(), "leaf_sub");
+  XLS_ASSERT_OK_AND_ASSIGN(xls::Function * leaf,
+                           fb_leaf.BuildWithReturnValue(leaf_sub));
+
+  FunctionBuilder fb_mid("mid", p.get());
+  BValue ma = fb_mid.Param("a", u8);
+  BValue mb = fb_mid.Param("b", u8);
+  BValue mid_inv = fb_mid.Invoke({ma, mb}, leaf, SourceInfo(), "mid_inv");
+  XLS_ASSERT_OK_AND_ASSIGN(xls::Function * mid,
+                           fb_mid.BuildWithReturnValue(mid_inv));
+
+  FunctionBuilder fb_top(TestName(), p.get());
+  BValue x = fb_top.Param("x", u8);
+  BValue y = fb_top.Param("y", u8);
+  BValue top_inv = fb_top.Invoke({x, y}, mid, SourceInfo(), "top_inv");
+  XLS_ASSERT_OK_AND_ASSIGN(xls::Function * top,
+                           fb_top.BuildWithReturnValue(top_inv));
+
+  TestParamCountInfo</*default_info_source=*/false, /*include_selectors=*/false>
+      node_info;
+  node_info.set_query_engine(query_engine());
+  XLS_ASSERT_OK(node_info.Attach(top));
+  XLS_ASSERT_OK(query_engine()->Populate(top).status());
+
+  EXPECT_EQ(node_info.GetSingleInfoForNode(top_inv.node()), 2);
+
+  // Mutating `leaf` must invalidate both `mid` and `top`.
+  EXPECT_TRUE(leaf_sub.node()->ReplaceOperand(lb.node(), zero.node()));
+
+  EXPECT_EQ(node_info.GetSingleInfoForNode(top_inv.node()), 1);
+}
+
+class RuntimeFlagNodeInfo
+    : public DataFlowLazyNodeInfo<RuntimeFlagNodeInfo, int64_t> {
+ public:
+  explicit RuntimeFlagNodeInfo(bool include_selectors = false)
+      : DataFlowLazyNodeInfo<RuntimeFlagNodeInfo, int64_t>(
+            /*compute_tree_for_source=*/false, /*default_info_source=*/false,
+            /*include_selectors=*/include_selectors) {}
+
+  int64_t ComputeInfoForNode(Node* node) const final {
+    return node->Is<xls::Param>() ? 1 : 0;
+  }
+  int64_t ComputeInfoForBitsLiteral(const xls::Bits& literal) const final {
+    return 0;
+  }
+  int64_t ComputeInfoForTokenLiteral() const final { return 0; }
+  xls::LeafTypeTree<int64_t> ComputeInfoTreeForNode(Node* node) const final {
+    LOG(FATAL) << "Unused";
+  }
+  int64_t MergeInfos(
+      absl::Span<const absl::Span<const int64_t>> spans) const final {
+    int64_t result = 0;
+    for (const auto& span : spans) {
+      for (int64_t info : span) {
+        result += info;
+      }
+    }
+    return result;
+  }
+};
+
+class ReentrantTestNodeInfo
+    : public DataFlowLazyNodeInfo<ReentrantTestNodeInfo, int64_t> {
+ public:
+  ReentrantTestNodeInfo()
+      : DataFlowLazyNodeInfo<ReentrantTestNodeInfo, int64_t>(
+            /*compute_tree_for_source=*/false, /*default_info_source=*/true,
+            /*include_selectors=*/false) {}
+
+  static void SetReentryTarget(ReentrantTestNodeInfo* target, Node* node) {
+    reenter_target_ = target;
+    reenter_node_ = node;
+  }
+
+  int64_t ComputeInfoForNode(Node* node) const final {
+    if (node->op() == xls::Op::kAdd && reenter_target_ != nullptr) {
+      return reenter_target_->GetSingleInfoForNode(reenter_node_);
+    }
+    return node->Is<xls::Param>() ? 1 : 0;
+  }
+  int64_t ComputeInfoForBitsLiteral(const xls::Bits& literal) const final {
+    return 0;
+  }
+  int64_t ComputeInfoForTokenLiteral() const final { return 0; }
+  xls::LeafTypeTree<int64_t> ComputeInfoTreeForNode(Node* node) const final {
+    LOG(FATAL) << "Unused";
+  }
+  int64_t MergeInfos(
+      absl::Span<const absl::Span<const int64_t>> spans) const final {
+    int64_t result = 0;
+    for (const auto& span : spans) {
+      for (int64_t info : span) {
+        result += info;
+      }
+    }
+    return result;
+  }
+
+ private:
+  inline static ReentrantTestNodeInfo* reenter_target_ = nullptr;
+  inline static Node* reenter_node_ = nullptr;
+};
+
+TEST_F(DataFlowNodeInfoTest, InvokeSameCalleeDistinctNodeSources) {
+  auto p = CreatePackage();
+  xls::Type* u8 = p->GetBitsType(8);
+  xls::Type* ret_type = p->GetTupleType({u8, u8, u8});
+
+  FunctionBuilder fb_callee("callee", p.get());
+  BValue a = fb_callee.Param("a", u8);
+  BValue b = fb_callee.Param("b", u8);
+  BValue sum = fb_callee.Add(a, b, SourceInfo(), "sum");
+  BValue ret = fb_callee.Tuple({a, b, sum});
+  XLS_ASSERT_OK_AND_ASSIGN(xls::Function * callee,
+                           fb_callee.BuildWithReturnValue(ret));
+
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", u8);
+  BValue y = fb.Param("y", u8);
+  BValue z = fb.Param("z", u8);
+  BValue inv1 = fb.Invoke({x, y}, callee, SourceInfo(), "inv1");
+  BValue inv2 = fb.Invoke({x, z}, callee, SourceInfo(), "inv2");
+  BValue top_ret = fb.Tuple({inv1, inv2});
+  XLS_ASSERT_OK_AND_ASSIGN(xls::Function * f, fb.BuildWithReturnValue(top_ret));
+
+  TestNodeSourceInfo</*default_info_source=*/true, /*include_selectors=*/false>
+      node_info;
+  node_info.set_query_engine(query_engine());
+  XLS_ASSERT_OK(node_info.Attach(f));
+  XLS_ASSERT_OK(query_engine()->Populate(f).status());
+
+  EXPECT_EQ(node_info.GetInfo(inv1.node()),
+            LeafTypeTree<NodeSourceSet>::CreateFromVector(
+                ret_type, {{NodeSource(x.node(), {})},
+                           {NodeSource(y.node(), {})},
+                           {NodeSource(sum.node(), {})}}));
+  EXPECT_EQ(node_info.GetInfo(inv2.node()),
+            LeafTypeTree<NodeSourceSet>::CreateFromVector(
+                ret_type, {{NodeSource(x.node(), {})},
+                           {NodeSource(z.node(), {})},
+                           {NodeSource(sum.node(), {})}}));
+  XLS_EXPECT_OK(node_info.CheckCacheConsistency());
+
+  EXPECT_TRUE(inv1.node()->ReplaceOperand(x.node(), z.node()));
+  EXPECT_EQ(node_info.GetInfo(inv1.node()),
+            LeafTypeTree<NodeSourceSet>::CreateFromVector(
+                ret_type, {{NodeSource(z.node(), {})},
+                           {NodeSource(y.node(), {})},
+                           {NodeSource(sum.node(), {})}}));
+  EXPECT_EQ(node_info.GetInfo(inv2.node()),
+            LeafTypeTree<NodeSourceSet>::CreateFromVector(
+                ret_type, {{NodeSource(x.node(), {})},
+                           {NodeSource(z.node(), {})},
+                           {NodeSource(sum.node(), {})}}));
+  XLS_EXPECT_OK(node_info.CheckCacheConsistency());
+}
+
+TEST_F(DataFlowNodeInfoTest, InvokeReattachClearsCalleeCaches) {
+  auto p = CreatePackage();
+  xls::Type* u8 = p->GetBitsType(8);
+
+  FunctionBuilder fb_callee("callee", p.get());
+  BValue a = fb_callee.Param("a", u8);
+  BValue b = fb_callee.Param("b", u8);
+  BValue zero = fb_callee.Literal(xls::Value(xls::UBits(0, 8)));
+  BValue sub = fb_callee.Subtract(a, b, SourceInfo(), "sub");
+  XLS_ASSERT_OK_AND_ASSIGN(xls::Function * callee,
+                           fb_callee.BuildWithReturnValue(sub));
+
+  FunctionBuilder fb1("caller1", p.get());
+  BValue x1 = fb1.Param("x1", u8);
+  BValue y1 = fb1.Param("y1", u8);
+  BValue inv1 = fb1.Invoke({x1, y1}, callee, SourceInfo(), "inv1");
+  XLS_ASSERT_OK_AND_ASSIGN(xls::Function * caller1,
+                           fb1.BuildWithReturnValue(inv1));
+
+  FunctionBuilder fb2("caller2", p.get());
+  BValue x2 = fb2.Param("x2", u8);
+  BValue y2 = fb2.Param("y2", u8);
+  BValue inv2 = fb2.Invoke({x2, y2}, callee, SourceInfo(), "inv2");
+  XLS_ASSERT_OK_AND_ASSIGN(xls::Function * caller2,
+                           fb2.BuildWithReturnValue(inv2));
+
+  TestParamCountInfo</*default_info_source=*/false, /*include_selectors=*/false>
+      node_info;
+  node_info.set_query_engine(query_engine());
+  XLS_ASSERT_OK(node_info.Attach(caller1));
+  XLS_ASSERT_OK(query_engine()->Populate(caller1).status());
+  EXPECT_EQ(node_info.GetSingleInfoForNode(inv1.node()), 2);
+
+  // Reattaching to caller2 (with the same QueryEngine pointer) must drop
+  // caller1's cached callee listener so subsequent callee mutations do not
+  // invalidate nodes from caller1.
+  XLS_ASSERT_OK(node_info.Attach(caller2));
+  EXPECT_TRUE(sub.node()->ReplaceOperand(b.node(), zero.node()));
+  XLS_ASSERT_OK(query_engine()->Populate(caller2).status());
+  EXPECT_EQ(node_info.GetSingleInfoForNode(inv2.node()), 1);
+}
+
+TEST_F(DataFlowNodeInfoTest, InvokeRemoveCallerFunctionClearsCalleeCaches) {
+  auto p = CreatePackage();
+  xls::Type* u8 = p->GetBitsType(8);
+
+  FunctionBuilder fb_callee("callee", p.get());
+  BValue a = fb_callee.Param("a", u8);
+  BValue b = fb_callee.Param("b", u8);
+  BValue zero = fb_callee.Literal(xls::Value(xls::UBits(0, 8)));
+  BValue sub = fb_callee.Subtract(a, b, SourceInfo(), "sub");
+  XLS_ASSERT_OK_AND_ASSIGN(xls::Function * callee,
+                           fb_callee.BuildWithReturnValue(sub));
+
+  FunctionBuilder fb("caller", p.get());
+  BValue x = fb.Param("x", u8);
+  BValue y = fb.Param("y", u8);
+  BValue inv = fb.Invoke({x, y}, callee, SourceInfo(), "inv");
+  XLS_ASSERT_OK_AND_ASSIGN(xls::Function * caller,
+                           fb.BuildWithReturnValue(inv));
+
+  TestParamCountInfo</*default_info_source=*/false, /*include_selectors=*/false>
+      node_info;
+  node_info.set_query_engine(query_engine());
+  XLS_ASSERT_OK(node_info.Attach(caller));
+  XLS_ASSERT_OK(query_engine()->Populate(caller).status());
+  EXPECT_EQ(node_info.GetSingleInfoForNode(inv.node()), 2);
+
+  XLS_ASSERT_OK(p->RemoveFunction(caller));
+  EXPECT_TRUE(sub.node()->ReplaceOperand(b.node(), zero.node()));
+}
+
+TEST_F(DataFlowNodeInfoTest, InvokeSwitchQueryEngineInvalidatesCalleeCache) {
+  auto p = CreatePackage();
+  xls::Type* u8 = p->GetBitsType(8);
+
+  FunctionBuilder fb_callee("callee", p.get());
+  BValue a = fb_callee.Param("a", u8);
+  BValue b = fb_callee.Param("b", u8);
+  BValue sel_zero = fb_callee.Literal(xls::Value(xls::UBits(0, 1)));
+  BValue chosen = fb_callee.Select(sel_zero, {a, b});
+  XLS_ASSERT_OK_AND_ASSIGN(xls::Function * callee,
+                           fb_callee.BuildWithReturnValue(chosen));
+
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", u8);
+  BValue y = fb.Param("y", u8);
+  BValue inv = fb.Invoke({x, y}, callee, SourceInfo(), "inv");
+  XLS_ASSERT_OK_AND_ASSIGN(xls::Function * f, fb.BuildWithReturnValue(inv));
+
+  TestParamCountInfo</*default_info_source=*/false, /*include_selectors=*/false>
+      node_info;
+  node_info.set_query_engine(query_engine());
+  XLS_ASSERT_OK(node_info.Attach(f));
+  XLS_ASSERT_OK(query_engine()->Populate(f).status());
+  // query_engine() only tracks `f`, so `sel_zero` is unknown and both branches
+  // are merged.
+  EXPECT_EQ(node_info.GetSingleInfoForNode(inv.node()), 2);
+
+  PartialInfoQueryEngine callee_qe;
+  XLS_ASSERT_OK(callee_qe.Populate(callee).status());
+  node_info.set_query_engine(&callee_qe);
+  EXPECT_EQ(node_info.GetSingleInfoForNode(inv.node()), 1);
+}
+
+TEST_F(DataFlowNodeInfoTest, InvokeRejectsMismatchedDerivedConfig) {
+  auto p = CreatePackage();
+  xls::Type* u8 = p->GetBitsType(8);
+
+  FunctionBuilder fb_callee("callee", p.get());
+  BValue a = fb_callee.Param("a", u8);
+  XLS_ASSERT_OK_AND_ASSIGN(xls::Function * callee,
+                           fb_callee.BuildWithReturnValue(a));
+
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", u8);
+  BValue inv = fb.Invoke({x}, callee, SourceInfo(), "inv");
+  XLS_ASSERT_OK_AND_ASSIGN(xls::Function * f, fb.BuildWithReturnValue(inv));
+
+  RuntimeFlagNodeInfo node_info(/*include_selectors=*/true);
+  node_info.set_query_engine(query_engine());
+  XLS_ASSERT_OK(node_info.Attach(f));
+  XLS_ASSERT_OK(query_engine()->Populate(f).status());
+
+  EXPECT_DEATH(node_info.GetSingleInfoForNode(inv.node()),
+               "include_selectors_");
+}
+
+TEST_F(DataFlowNodeInfoTest, InvokeRejectsReentrantCalleeEvaluation) {
+  auto p = CreatePackage();
+  xls::Type* u8 = p->GetBitsType(8);
+
+  FunctionBuilder fb_callee("callee", p.get());
+  BValue a = fb_callee.Param("a", u8);
+  BValue sum = fb_callee.Add(a, a, SourceInfo(), "sum");
+  XLS_ASSERT_OK_AND_ASSIGN(xls::Function * callee,
+                           fb_callee.BuildWithReturnValue(sum));
+
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", u8);
+  BValue y = fb.Param("y", u8);
+  BValue inv1 = fb.Invoke({x}, callee, SourceInfo(), "inv1");
+  BValue inv2 = fb.Invoke({y}, callee, SourceInfo(), "inv2");
+  BValue tup = fb.Tuple({inv1, inv2});
+  XLS_ASSERT_OK_AND_ASSIGN(xls::Function * f, fb.BuildWithReturnValue(tup));
+
+  ReentrantTestNodeInfo node_info;
+  node_info.set_query_engine(query_engine());
+  XLS_ASSERT_OK(node_info.Attach(f));
+  XLS_ASSERT_OK(query_engine()->Populate(f).status());
+
+  ReentrantTestNodeInfo::SetReentryTarget(&node_info, inv2.node());
+  EXPECT_DEATH(node_info.GetSingleInfoForNode(inv1.node()),
+               "Re-entrant evaluation");
+  ReentrantTestNodeInfo::SetReentryTarget(nullptr, nullptr);
+}
+
 // TODO: Test other mode combos
 
 }  // namespace
