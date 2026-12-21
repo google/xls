@@ -99,6 +99,11 @@ CloneReplacer NameRefReplacer(
 // used as a wholesale replacement subtree, and cloning does not delve into the
 // children of the original node.
 //
+// After cloning the subtree, the cloner remaps construction origins to their
+// cloned constructor expressions and member projections to their cloned
+// declarations, if those nodes were also cloned. Annotations returned by
+// `replacer` remain unchanged.
+//
 // Accepts nullptr, returning nullptr.
 absl::StatusOr<AstNode*> CloneAst(const AstNode* root,
                                   CloneReplacer replacer = &NoopCloneReplacer);
@@ -112,6 +117,7 @@ CloneAstAndGetAllPairs(const AstNode* root,
                        std::optional<Module*> target_module,
                        CloneReplacer replacer = &NoopCloneReplacer);
 
+// Clones the module with one shared node mapping.
 absl::StatusOr<std::unique_ptr<Module>> CloneModule(
     const Module& module, CloneReplacer replacer = &NoopCloneReplacer);
 

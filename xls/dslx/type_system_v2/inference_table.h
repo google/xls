@@ -36,6 +36,7 @@
 #include "absl/strings/substitute.h"
 #include "absl/types/variant.h"
 #include "xls/common/visitor.h"
+#include "xls/dslx/frontend/aggregate_construction.h"
 #include "xls/dslx/frontend/ast.h"
 #include "xls/dslx/frontend/ast_cloner.h"
 #include "xls/dslx/frontend/ast_node.h"
@@ -503,6 +504,39 @@ class InferenceTable {
   virtual absl::Status SetTypeVariable(const AstNode* node,
                                        const NameRef* type) = 0;
 
+  // Registers an ordinary function call so the resolver can typecheck it before
+  // resolving its result type variable. Can be called before or after
+  // `SetTypeVariable`. Repeated calls have no effect. Do not register
+  // constructor invocations.
+  virtual void RegisterInvocation(const Invocation* invocation) = 0;
+
+  // Registers `construction` for its original constructor expression and
+  // `context`, or returns the existing binding for that pair. Omit `context` if
+  // the target is statically known. For a generic target such as `T { x: v }`,
+  // register the binding in the caller context once `T` is resolved.
+  //
+  // The table owns the immutable binding. The returned pointer remains valid
+  // for the lifetime of the table.
+  virtual const BoundConstruction* RegisterBoundConstruction(
+      BoundConstruction construction,
+      std::optional<const ParametricContext*> context = std::nullopt) = 0;
+
+  // Looks up the original constructor expression in `context`, then falls back
+  // to a binding recorded without a context. If neither exists, returns
+  // `std::nullopt` without caching the unsuccessful lookup.
+  virtual std::optional<const BoundConstruction*> GetBoundConstruction(
+      const Expr* expression,
+      std::optional<const ParametricContext*> context = std::nullopt) const = 0;
+
+  // E::V(x) and f(x) are both Invocation nodes. Use GetBoundConstruction
+  // to check whether a particular node has been bound to a constructor.
+  static bool CanHaveConstructionBinding(AstNodeKind kind) {
+    return kind == AstNodeKind::kInvocation ||
+           kind == AstNodeKind::kStructInstance ||
+           kind == AstNodeKind::kSplatStructInstance ||
+           kind == AstNodeKind::kColonRef;
+  }
+
   // Sets the explicit type annotation associated with `node`. Not all nodes
   // have one. For example, a `Let` node like `let x:u32 = something;` has a
   // type annotation, but `let x = something;` does not.
@@ -562,6 +596,16 @@ class InferenceTable {
       const ColonRef* colon_ref,
       const ParametricContext* parametric_struct_context) const = 0;
 
+  // Queries the declaration recorded during population. Only use after the
+  // invocation has been populated; a parent can register its type variable
+  // before population reaches the callee.
+  bool IsSumConstructor(const Invocation* invocation) const {
+    const ColonRef* ref = GetColonRefCallee(*invocation);
+    const std::optional<const AstNode*> target =
+        ref == nullptr ? std::nullopt : GetColonRefTarget(ref);
+    return target.has_value() && (*target)->kind() == AstNodeKind::kSumVariant;
+  }
+
   // When the converter resolves the callee for an `Invocation` node, it uses
   // this to store the callee to avoid any need for redundant resolution later.
   virtual void SetCalleeInCallerContext(
@@ -615,8 +659,8 @@ class InferenceTable {
       std::optional<const ParametricContext*> parametric_context,
       const NameDef* variable) const = 0;
 
-  // Returns the `Invocation` nodes that feed information into the given type
-  // variable.
+  // Returns the function-call `Invocation` nodes that feed information into
+  // the given type variable. Sum constructors are not function prerequisites.
   virtual absl::StatusOr<std::vector<const Invocation*>>
   GetInvocationsFeedingTypeVariable(const NameRef* variable) const = 0;
 
