@@ -814,12 +814,17 @@ absl::Status ModuleBuilder::ReserveExactNameInUniquer(std::string_view name,
     case ExactNameKind::kAssertLabel:
       kind_str = "assert label";
       break;
+    case ExactNameKind::kCoverLabel:
+      kind_str = "cover label";
+      break;
   }
 
-  // Assertions are always emitted as SystemVerilog constructs, so assert labels
-  // must be valid SystemVerilog identifiers regardless of the output dialect.
-  const bool system_verilog =
-      (kind == ExactNameKind::kAssertLabel) || options_.use_system_verilog();
+  // Assertions and coverpoints are always emitted as SystemVerilog constructs,
+  // so their labels must be valid SystemVerilog identifiers regardless of the
+  // output dialect.
+  const bool system_verilog = (kind == ExactNameKind::kAssertLabel ||
+                               kind == ExactNameKind::kCoverLabel) ||
+                              options_.use_system_verilog();
 
   // The syntax check must precede the availability check: `NameUniquer` parses
   // numeric suffixes with `absl::SimpleAtoi`, which accepts trailing ASCII
@@ -1364,6 +1369,11 @@ absl::StatusOr<NodeRepresentation> ModuleBuilder::EmitCover(
     return absl::InvalidArgumentError(
         "Coverpoints require a clock to be present in the module.");
   }
+  // The label is emitted verbatim as the label of the `cover property`
+  // statement, so it must be a valid SystemVerilog identifier which is unique
+  // within the module.
+  XLS_RETURN_IF_ERROR(
+      ClaimExactName(cover->label(), ExactNameKind::kCoverLabel));
   return cover_section()->Add<Cover>(cover->loc(), clk_, condition,
                                      cover->label());
 }

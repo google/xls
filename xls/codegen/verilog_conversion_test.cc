@@ -803,7 +803,7 @@ TEST_P(VerilogConversionTest, BlockWithAssertLabelCollisions) {
   }
 }
 
-// Emission orders exercised by tests which check that assert labels do not
+// Emission orders exercised by tests which check that fixed names do not
 // depend on the order in which the block's nodes are emitted.
 std::vector<std::vector<int32_t>> RandomizeOrderSeeds() {
   return {{}, {1}, {2}, {3}, {42}, {0, 1, 2}};
@@ -995,6 +995,189 @@ TEST_P(VerilogConversionTest, OverriddenAssertLabelsAreNotReserved) {
   EXPECT_THAT(verilog, HasSubstr("out: `MY_ASSERT("));
   EXPECT_THAT(verilog, HasSubstr("not an identifier: `MY_ASSERT("));
   EXPECT_THAT(verilog, HasSubstr("output wire [31:0] out"));
+}
+
+TEST_P(VerilogConversionTest, BlockWithCoverValidAndInvalidLabels) {
+  if (!UseSystemVerilog()) {
+    return;
+  }
+  // Valid numeric-underscore and non-leading-$ cover labels emit verbatim.
+  {
+    Package package(TestBaseName());
+    BlockBuilder b(TestBaseName(), &package);
+    BValue a = b.InputPort("a", package.GetBitsType(32));
+    BValue cond = b.ULt(a, b.Literal(UBits(42, 32)));
+    b.Cover(cond, "__1");
+    b.Cover(cond, "foo$bar");
+    XLS_ASSERT_OK(b.block()->AddClockPort("clk"));
+    XLS_ASSERT_OK_AND_ASSIGN(Block * block, b.Build());
+
+    XLS_ASSERT_OK_AND_ASSIGN(std::string verilog,
+                             GenerateVerilog(block, codegen_options("clk")));
+    EXPECT_THAT(verilog, HasSubstr("  __1: cover property"));
+    EXPECT_THAT(verilog, HasSubstr("  foo$bar: cover property"));
+    EXPECT_THAT(verilog, Not(HasSubstr("name__1")));
+  }
+
+  // Invalid and keyword cover labels are rejected.
+  for (std::string_view label : {"bad label", "cover"}) {
+    SCOPED_TRACE(label);
+    Package package(TestBaseName());
+    BlockBuilder b(TestBaseName(), &package);
+    BValue a = b.InputPort("a", package.GetBitsType(32));
+    BValue cond = b.ULt(a, b.Literal(UBits(42, 32)));
+    b.Cover(cond, label);
+    XLS_ASSERT_OK(b.block()->AddClockPort("clk"));
+    XLS_ASSERT_OK_AND_ASSIGN(Block * block, b.Build());
+    EXPECT_THAT(
+        GenerateVerilog(block, codegen_options("clk")),
+        StatusIs(absl::StatusCode::kInvalidArgument,
+                 AllOf(HasSubstr(absl::StrCat("Unable to name cover label `",
+                                              label, "` on module")),
+                       HasSubstr("not a valid SystemVerilog identifier"),
+                       Not(HasSubstr("collides")))));
+  }
+}
+
+TEST_P(VerilogConversionTest, BlockWithCoverLabelCollisions) {
+  if (!UseSystemVerilog()) {
+    return;
+  }
+  auto cover_collision = [](std::string_view label) {
+    return StatusIs(
+        absl::StatusCode::kInvalidArgument,
+        AllOf(HasSubstr(absl::StrCat("Unable to name cover label `", label,
+                                     "` on module")),
+              HasSubstr("collides with another identifier"),
+              Not(HasSubstr("output port")), Not(HasSubstr("assert label"))));
+  };
+
+  // Duplicate cover label and collisions with input/output ports blame the
+  // cover label.
+  for (const std::vector<std::string_view>& labels :
+       std::vector<std::vector<std::string_view>>{
+           {"dup", "dup"}, {"a"}, {"out"}}) {
+    std::string_view label = labels.back();
+    SCOPED_TRACE(label);
+    Package package(TestBaseName());
+    BlockBuilder b(TestBaseName(), &package);
+    BValue a = b.InputPort("a", package.GetBitsType(32));
+    b.OutputPort("out", b.Add(a, b.Literal(UBits(1, 32))));
+    BValue cond = b.ULt(a, b.Literal(UBits(42, 32)));
+    for (std::string_view l : labels) {
+      b.Cover(cond, l);
+    }
+    XLS_ASSERT_OK(b.block()->AddClockPort("clk"));
+    XLS_ASSERT_OK_AND_ASSIGN(Block * block, b.Build());
+    EXPECT_THAT(GenerateVerilog(block, codegen_options("clk")),
+                cover_collision(label));
+  }
+
+  // Cover-vs-assert collision deterministically blames the cover label
+  // regardless of IR node order or randomized emission seed.
+  for (bool cover_first : {false, true}) {
+    Package package(TestBaseName());
+    BlockBuilder b(TestBaseName(), &package);
+    BValue a = b.InputPort("a", package.GetBitsType(32));
+    BValue cond = b.ULt(a, b.Literal(UBits(42, 32)));
+    if (cover_first) {
+      b.Cover(cond, "lbl");
+    }
+    b.Assert(b.AfterAll({}), cond, "fail", "lbl");
+    if (!cover_first) {
+      b.Cover(cond, "lbl");
+    }
+    XLS_ASSERT_OK(b.block()->AddClockPort("clk"));
+    XLS_ASSERT_OK_AND_ASSIGN(Block * block, b.Build());
+
+    for (const std::vector<int32_t>& seed : RandomizeOrderSeeds()) {
+      SCOPED_TRACE(absl::StrCat("cover_first: ", cover_first, ", seed: {",
+                                absl::StrJoin(seed, ", "), "}"));
+      CodegenOptions options = codegen_options("clk");
+      options.randomize_order_seed(seed);
+      EXPECT_THAT(GenerateVerilog(block, options), cover_collision("lbl"));
+    }
+  }
+}
+
+TEST_P(VerilogConversionTest, BlockWithCoverLabelMatchingConditionWireAndReg) {
+  if (!UseSystemVerilog()) {
+    return;
+  }
+  Package package(TestBaseName());
+  Type* u32 = package.GetBitsType(32);
+  BlockBuilder b(TestBaseName(), &package);
+  BValue a = b.InputPort("a", u32);
+  BValue cond = b.ULt(a, b.Literal(UBits(42, 32)), SourceInfo(),
+                      /*name=*/"exactly_wrapping_cb");
+  BValue bar = b.Add(a, b.Literal(UBits(1, 32)), SourceInfo(), /*name=*/"bar");
+  BValue foo = b.InsertRegister("foo", bar);
+  b.OutputPort("out", foo);
+  // Occupy both non-pipelined and pipelined stage wire spellings as well as
+  // the register name.
+  for (std::string_view label :
+       {"exactly_wrapping_cb", "p0_exactly_wrapping_cb_comb", "bar",
+        "p0_bar_comb", "foo"}) {
+    b.Cover(cond, label);
+  }
+  XLS_ASSERT_OK(b.block()->AddClockPort("clk"));
+  XLS_ASSERT_OK_AND_ASSIGN(Block * block, b.Build());
+
+  for (bool emit_as_pipeline : {false, true}) {
+    for (const std::vector<int32_t>& seed : RandomizeOrderSeeds()) {
+      SCOPED_TRACE(absl::StrCat("emit_as_pipeline: ", emit_as_pipeline,
+                                ", seed: {", absl::StrJoin(seed, ", "), "}"));
+      CodegenOptions options = codegen_options("clk");
+      options.emit_as_pipeline(emit_as_pipeline).randomize_order_seed(seed);
+      XLS_ASSERT_OK_AND_ASSIGN(std::string verilog,
+                               GenerateVerilog(block, options));
+      std::string_view cond_wire = emit_as_pipeline
+                                       ? "p0_exactly_wrapping_cb_comb__1"
+                                       : "exactly_wrapping_cb__1";
+      EXPECT_THAT(verilog, HasSubstr(absl::StrCat("wire ", cond_wire, ";")));
+      EXPECT_THAT(verilog,
+                  HasSubstr(absl::StrCat(
+                      "  exactly_wrapping_cb: cover property (@(posedge clk) ",
+                      cond_wire, ");")));
+      EXPECT_THAT(verilog,
+                  HasSubstr(emit_as_pipeline ? "wire [31:0] p0_bar_comb__1;"
+                                             : "wire [31:0] bar__1;"));
+      EXPECT_THAT(verilog, HasSubstr("  bar: cover property"));
+      EXPECT_THAT(verilog, HasSubstr("  foo: cover property"));
+      EXPECT_THAT(verilog, HasSubstr("reg [31:0] foo__1;"));
+    }
+  }
+}
+
+TEST_P(VerilogConversionTest, CoverWithoutSystemVerilogOrClockIgnoresLabels) {
+  Package package(TestBaseName());
+  BlockBuilder b(TestBaseName(), &package);
+  BValue a = b.InputPort("a", package.GetBitsType(32));
+  b.OutputPort("out", b.Add(a, b.Literal(UBits(1, 32))));
+  BValue cond = b.ULt(a, b.Literal(UBits(42, 32)));
+  for (std::string_view label : {"bad label", "out", "dup", "dup"}) {
+    b.Cover(cond, label);
+  }
+  if (!UseSystemVerilog()) {
+    // Plain Verilog skips cover reservation and emission even with a clock.
+    XLS_ASSERT_OK(b.block()->AddClockPort("clk"));
+    XLS_ASSERT_OK_AND_ASSIGN(Block * block, b.Build());
+    XLS_ASSERT_OK_AND_ASSIGN(std::string verilog,
+                             GenerateVerilog(block, codegen_options("clk")));
+    EXPECT_THAT(verilog, HasSubstr("output wire [31:0] out"));
+    EXPECT_THAT(verilog, Not(HasSubstr("cover property")));
+    return;
+  }
+
+  // Without a clock, `ReserveFixedNames` skips cover labels so `EmitCover`
+  // reports the missing clock rather than a label error.
+  XLS_ASSERT_OK_AND_ASSIGN(Block * block, b.Build());
+  EXPECT_THAT(
+      GenerateVerilog(block, codegen_options()),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               AllOf(HasSubstr("Coverpoints require a clock to be present "
+                               "in the module."),
+                     Not(HasSubstr("cover label")))));
 }
 
 TEST_P(VerilogConversionTest, AssertCombinationalOrMissingClock) {

@@ -495,10 +495,11 @@ class BlockGenerator {
   }
 
   // Reserves the names of all identifiers which must appear verbatim in the
-  // emitted module (ports and assert labels) before any wires, registers, or
-  // other generated identifiers are declared. Otherwise, whether such a fixed
-  // name collides with a generated identifier would depend on emission order
-  // (which may be randomized) rather than only on the names themselves.
+  // emitted module (ports, assert labels, and cover labels) before any wires,
+  // registers, or other generated identifiers are declared. Otherwise, whether
+  // such a fixed name collides with a generated identifier would depend on
+  // emission order (which may be randomized) rather than only on the names
+  // themselves.
   //
   // This iterates in a deterministic order and intentionally does not consume
   // `rng_`, so that the randomized emission order for a given seed is
@@ -547,6 +548,23 @@ class BlockGenerator {
           XLS_RETURN_IF_ERROR(mb_.ReserveExactName(
               *label, ModuleBuilder::ExactNameKind::kAssertLabel));
         }
+      }
+    }
+    // Cover labels are only emitted verbatim by `ModuleBuilder::EmitCover`,
+    // which is used if SystemVerilog is enabled and covers are not overridden.
+    // Covers in blocks without a clock are not reserved so that `EmitCover`
+    // reports the missing clock rather than a label error. Covers are reserved
+    // after asserts so that a cover label colliding with an assert label is
+    // blamed on the cover regardless of node order.
+    if (options_.use_system_verilog() && mb_.clock() != nullptr &&
+        !options_.GetOpOverride(Op::kCover).has_value()) {
+      for (Node* node : block_->nodes()) {
+        if (!node->Is<xls::Cover>()) {
+          continue;
+        }
+        XLS_RETURN_IF_ERROR(
+            mb_.ReserveExactName(node->As<xls::Cover>()->label(),
+                                 ModuleBuilder::ExactNameKind::kCoverLabel));
       }
     }
     return absl::OkStatus();

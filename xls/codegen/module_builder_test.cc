@@ -15,6 +15,7 @@
 #include "xls/codegen/module_builder.h"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -1549,6 +1550,213 @@ TEST_P(ModuleBuilderTest, FailedReserveExactNameDoesNotMutateState) {
   EXPECT_THAT(mb.AddOutputPort("w", u32, x),
               StatusIs(absl::StatusCode::kInvalidArgument,
                        HasSubstr("collides with another identifier")));
+}
+
+auto IsInvalidCoverLabelError(std::string_view label) {
+  return StatusIs(
+      absl::StatusCode::kInvalidArgument,
+      AllOf(HasSubstr("Unable to name cover label `" + std::string(label) +
+                      "` on module"),
+            HasSubstr("because it is not a valid SystemVerilog identifier or "
+                      "is a reserved keyword."),
+            Not(HasSubstr("collides"))));
+}
+
+auto IsCoverLabelCollisionError(std::string_view label) {
+  return StatusIs(
+      absl::StatusCode::kInvalidArgument,
+      AllOf(HasSubstr("Unable to name cover label `" + std::string(label) +
+                      "` on module"),
+            HasSubstr("because it collides with another identifier"),
+            Not(HasSubstr("valid SystemVerilog identifier"))));
+}
+
+TEST_P(ModuleBuilderTest, EmitCoverLabelValidation) {
+  if (!UseSystemVerilog()) {
+    return;
+  }
+  VerilogFile file = NewVerilogFile();
+  Package p(TestBaseName());
+  Type* u1 = p.GetBitsType(1);
+  FunctionBuilder fb(TestBaseName(), &p);
+  BValue cond = fb.Param("cond", u1);
+  BValue cover_num = fb.Cover(cond, "__1");
+  BValue cover_dollar = fb.Cover(cond, "foo$bar");
+  std::vector<xls::Cover*> bad_covers;
+  for (std::string_view label : {"bad label", "cover", "$foo", "foo__1 "}) {
+    bad_covers.push_back(fb.Cover(cond, label).node()->As<xls::Cover>());
+  }
+  XLS_ASSERT_OK(fb.Build());
+
+  ModuleBuilder mb(TestBaseName(), &file, codegen_options(),
+                   /*clk_name=*/"clk");
+  XLS_ASSERT_OK_AND_ASSIGN(LogicRef * cond_ref, mb.AddInputPort("cond", u1));
+  // "foo__1 " must be reported as invalid syntax rather than a collision.
+  XLS_ASSERT_OK(mb.AddInputPort("foo__1", u1).status());
+
+  for (xls::Cover* cover : bad_covers) {
+    EXPECT_THAT(mb.EmitCover(cover, cond_ref),
+                IsInvalidCoverLabelError(cover->label()))
+        << "label: `" << cover->label() << "`";
+  }
+
+  // Failed claims must not reserve the labels, not even in sanitized form.
+  XLS_ASSERT_OK_AND_ASSIGN(LogicRef * bad_label,
+                           mb.DeclareVariable("bad label", u1));
+  EXPECT_EQ(bad_label->GetName(), "bad_label");
+  XLS_ASSERT_OK_AND_ASSIGN(LogicRef * cover_var,
+                           mb.DeclareVariable("cover", u1));
+  EXPECT_EQ(cover_var->GetName(), "cover_");
+  XLS_ASSERT_OK_AND_ASSIGN(LogicRef * foo_var,
+                           mb.DeclareVariable("foo__1", u1));
+  EXPECT_EQ(foo_var->GetName(), "foo__2");
+
+  // Valid numeric-underscore and non-leading-$ labels are emitted verbatim.
+  XLS_ASSERT_OK(mb.EmitCover(cover_num.node()->As<xls::Cover>(), cond_ref));
+  XLS_ASSERT_OK(mb.EmitCover(cover_dollar.node()->As<xls::Cover>(), cond_ref));
+  std::string verilog = file.Emit();
+  EXPECT_THAT(verilog, HasSubstr("__1: cover property"));
+  EXPECT_THAT(verilog, HasSubstr("foo$bar: cover property"));
+  EXPECT_THAT(verilog, Not(HasSubstr("name__1")));
+}
+
+TEST_P(ModuleBuilderTest, EmitCoverLabelCollisions) {
+  if (!UseSystemVerilog()) {
+    return;
+  }
+  VerilogFile file = NewVerilogFile();
+  Package p(TestBaseName());
+  Type* u1 = p.GetBitsType(1);
+  FunctionBuilder fb(TestBaseName(), &p);
+  BValue cond = fb.Param("cond", u1);
+  BValue asrt = fb.Assert(fb.AfterAll({}), cond, "fail", "lbl");
+  BValue cover_dup = fb.Cover(cond, "dup");
+  // Covers colliding with: earlier cover, assert, input/output/clock ports,
+  // module name, and earlier wire.
+  std::vector<xls::Cover*> colliding_covers;
+  for (std::string_view label :
+       {"dup", "lbl", "cond", "out", "my_mod", "w", "clk"}) {
+    colliding_covers.push_back(fb.Cover(cond, label).node()->As<xls::Cover>());
+  }
+  XLS_ASSERT_OK(fb.Build());
+
+  ModuleBuilder mb("my_mod", &file, codegen_options(), /*clk_name=*/"clk");
+  XLS_ASSERT_OK_AND_ASSIGN(LogicRef * cond_ref, mb.AddInputPort("cond", u1));
+  XLS_ASSERT_OK(mb.AddOutputPort("out", u1, cond_ref));
+  XLS_ASSERT_OK(mb.DeclareVariable("w", u1).status());
+  XLS_ASSERT_OK(mb.EmitAssert(asrt.node()->As<Assert>(), cond_ref));
+  XLS_ASSERT_OK(mb.EmitCover(cover_dup.node()->As<xls::Cover>(), cond_ref));
+  for (xls::Cover* cover : colliding_covers) {
+    EXPECT_THAT(mb.EmitCover(cover, cond_ref),
+                IsCoverLabelCollisionError(cover->label()))
+        << "label: `" << cover->label() << "`";
+  }
+
+  // Colliding cover claims must not consume sequential IDs in `name_uniquer_`.
+  XLS_ASSERT_OK_AND_ASSIGN(LogicRef * cond_var, mb.DeclareVariable("cond", u1));
+  EXPECT_EQ(cond_var->GetName(), "cond__1");
+  EXPECT_THAT(file.Emit(), Not(HasSubstr("lbl: cover property")));
+}
+
+TEST_P(ModuleBuilderTest, EmitCoverWithoutSystemVerilogOrClockIgnoresLabels) {
+  Package p(TestBaseName());
+  Type* u1 = p.GetBitsType(1);
+  FunctionBuilder fb(TestBaseName(), &p);
+  BValue cond = fb.Param("cond", u1);
+  std::vector<xls::Cover*> covers;
+  for (std::string_view label : {"bad label", "cond", "dup", "dup"}) {
+    covers.push_back(fb.Cover(cond, label).node()->As<xls::Cover>());
+  }
+  XLS_ASSERT_OK(fb.Build());
+
+  if (!UseSystemVerilog()) {
+    // Plain Verilog is a no-op with or without a clock, without reserving.
+    for (std::optional<std::string_view> clk_name :
+         {std::optional<std::string_view>(std::nullopt),
+          std::optional<std::string_view>("clk")}) {
+      VerilogFile file = NewVerilogFile();
+      ModuleBuilder mb(TestBaseName(), &file, codegen_options(), clk_name);
+      XLS_ASSERT_OK_AND_ASSIGN(LogicRef * cond_ref,
+                               mb.AddInputPort("cond", u1));
+      for (xls::Cover* cover : covers) {
+        EXPECT_THAT(mb.EmitCover(cover, cond_ref), IsOk()) << cover->label();
+      }
+      XLS_ASSERT_OK_AND_ASSIGN(LogicRef * dup, mb.DeclareVariable("dup", u1));
+      EXPECT_EQ(dup->GetName(), "dup");
+      EXPECT_THAT(file.Emit(), Not(HasSubstr("cover property")));
+    }
+    return;
+  }
+
+  // In SystemVerilog without a clock, missing-clock error takes precedence
+  // without reserving labels.
+  VerilogFile file = NewVerilogFile();
+  ModuleBuilder mb(TestBaseName(), &file, codegen_options());
+  XLS_ASSERT_OK_AND_ASSIGN(LogicRef * cond_ref, mb.AddInputPort("cond", u1));
+  for (xls::Cover* cover : covers) {
+    EXPECT_THAT(
+        mb.EmitCover(cover, cond_ref),
+        StatusIs(absl::StatusCode::kInvalidArgument,
+                 AllOf(HasSubstr("Coverpoints require a clock to be present "
+                                 "in the module."),
+                       Not(HasSubstr("cover label")))))
+        << cover->label();
+  }
+  XLS_ASSERT_OK_AND_ASSIGN(LogicRef * dup, mb.DeclareVariable("dup", u1));
+  EXPECT_EQ(dup->GetName(), "dup");
+}
+
+TEST_P(ModuleBuilderTest, ReservedExactNamesForCoverLabels) {
+  Package p(TestBaseName());
+  Type* u1 = p.GetBitsType(1);
+  FunctionBuilder fb(TestBaseName(), &p);
+  BValue cond = fb.Param("cond", u1);
+  BValue cover_out = fb.Cover(cond, "out");
+  BValue cover_cov = fb.Cover(cond, "cov");
+  BValue asrt_cov = fb.Assert(fb.AfterAll({}), cond, "fail", "cov");
+  XLS_ASSERT_OK(fb.Build());
+
+  VerilogFile file = NewVerilogFile();
+  ModuleBuilder mb(TestBaseName(), &file, codegen_options(),
+                   /*clk_name=*/"clk");
+
+  // Cover labels always validate against SystemVerilog keywords regardless of
+  // output dialect.
+  EXPECT_THAT(
+      mb.ReserveExactName("cover", ModuleBuilder::ExactNameKind::kCoverLabel),
+      IsInvalidCoverLabelError("cover"));
+
+  XLS_ASSERT_OK(
+      mb.ReserveExactName("out", ModuleBuilder::ExactNameKind::kOutputPort));
+  XLS_ASSERT_OK(
+      mb.ReserveExactName("cov", ModuleBuilder::ExactNameKind::kCoverLabel));
+  XLS_ASSERT_OK_AND_ASSIGN(LogicRef * cond_ref, mb.AddInputPort("cond", u1));
+  XLS_ASSERT_OK_AND_ASSIGN(LogicRef * cov_var, mb.DeclareVariable("cov", u1));
+  EXPECT_EQ(cov_var->GetName(), "cov__1");
+
+  if (UseSystemVerilog()) {
+    // Wrong-kind claims fail without consuming the reservation.
+    EXPECT_THAT(mb.EmitCover(cover_out.node()->As<xls::Cover>(), cond_ref),
+                IsCoverLabelCollisionError("out"));
+    EXPECT_THAT(
+        mb.EmitAssert(asrt_cov.node()->As<Assert>(), cond_ref),
+        StatusIs(absl::StatusCode::kInvalidArgument,
+                 AllOf(HasSubstr("Unable to name assert label `cov` on module"),
+                       HasSubstr("collides with another identifier"))));
+
+    // The cover's reservation can be claimed exactly once.
+    XLS_ASSERT_OK(mb.EmitCover(cover_cov.node()->As<xls::Cover>(), cond_ref));
+    EXPECT_THAT(mb.EmitCover(cover_cov.node()->As<xls::Cover>(), cond_ref),
+                IsCoverLabelCollisionError("cov"));
+  }
+
+  XLS_ASSERT_OK(mb.AddOutputPort("out", u1, cond_ref));
+  std::string verilog = file.Emit();
+  EXPECT_THAT(verilog, HasSubstr("output wire out"));
+  if (UseSystemVerilog()) {
+    EXPECT_THAT(verilog, HasSubstr("cov: cover property"));
+    EXPECT_THAT(verilog, Not(HasSubstr("out: cover property")));
+  }
 }
 
 INSTANTIATE_TEST_SUITE_P(ModuleBuilderTestInstantiation, ModuleBuilderTest,

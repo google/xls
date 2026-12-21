@@ -2400,9 +2400,11 @@ def Xls_CoverOp : Xls_Op<"cover"> {
   let summary = "Records every time the condition evaluates to true";
   let description = [{
     Records the number of times the given 'condition' evaluates to true. When
-    lowered to SystemVerilog, the 'label' becomes an identifier that should be
-    unique within the scope of emission, though uniqueness is not enforced by
-    either MLIR or XLS.
+    lowered to SystemVerilog, the 'label' becomes the identifier of a
+    `cover property` statement. XLS requires it to be a valid SystemVerilog
+    identifier which is unique within the emitted module, and enforces this
+    during SystemVerilog code generation; MLIR does not enforce it before
+    lowering.
 
     The op has no return value, which is noteworthy for two reasons: (1) Unlike
     `xls.assert`, `xls.cover` does not take a token input and does not produce a
