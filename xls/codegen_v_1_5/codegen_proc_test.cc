@@ -39,6 +39,7 @@
 #include "xls/common/status/status_macros.h"
 #include "xls/estimators/delay_model/delay_estimator.h"
 #include "xls/ir/bits.h"
+#include "xls/ir/block.h"
 #include "xls/ir/channel.h"
 #include "xls/ir/function_builder.h"
 #include "xls/ir/ir_parser.h"
@@ -47,6 +48,7 @@
 #include "xls/ir/op.h"
 #include "xls/ir/package.h"
 #include "xls/ir/proc.h"
+#include "xls/ir/register.h"
 #include "xls/ir/topo_sort.h"
 #include "xls/ir/value.h"
 #include "xls/ir/value_flattening.h"
@@ -577,9 +579,11 @@ absl::StatusOr<PackageScheduleProto> BuildPackageScheduleProto(
 }
 
 template <typename OpEnum>
-BValue EqOp(TokenlessProcBuilder& pb, BValue op, OpEnum code) {
+BValue EqOp(TokenlessProcBuilder& pb, BValue op, OpEnum code,
+            std::string_view name = "") {
   return pb.Eq(
-      op, pb.Literal(UBits(static_cast<uint64_t>(code), op.BitCountOrDie())));
+      op, pb.Literal(UBits(static_cast<uint64_t>(code), op.BitCountOrDie())),
+      SourceInfo(), name);
 }
 
 struct StreamingCycleStep {
@@ -587,8 +591,13 @@ struct StreamingCycleStep {
   // drives `'x` on `<in>`.
   std::optional<Bits> in;
   std::optional<bool> in_rdy;
+  bool out_rdy = true;
   bool out_vld = false;
   std::optional<uint64_t> out;
+  // Optional extra single-bit ports to drive before or check at end of cycle
+  // (e.g., secondary channel ready/valid backpressure probes).
+  std::vector<std::pair<std::string_view, bool>> extra_inputs;
+  std::vector<std::pair<std::string_view, bool>> extra_expects;
 };
 
 void ExpectStreamingCycles(verilog::SequentialBlock& seq,
@@ -596,12 +605,17 @@ void ExpectStreamingCycles(verilog::SequentialBlock& seq,
                            absl::Span<const StreamingCycleStep> steps) {
   std::string in_vld = absl::StrCat(in_name, "_vld");
   std::string in_rdy = absl::StrCat(in_name, "_rdy");
+  std::string out_rdy = absl::StrCat(out_name, "_rdy");
   std::string out_vld = absl::StrCat(out_name, "_vld");
   for (const StreamingCycleStep& step : steps) {
     if (step.in.has_value()) {
       seq.Set(in_name, *step.in).Set(in_vld, 1);
     } else {
       seq.SetX(in_name).Set(in_vld, 0);
+    }
+    seq.Set(out_rdy, step.out_rdy ? 1 : 0);
+    for (const auto& [port, val] : step.extra_inputs) {
+      seq.Set(port, val ? 1 : 0);
     }
     verilog::EndOfCycleEvent& eoc = seq.AtEndOfCycle();
     if (step.in_rdy.has_value()) {
@@ -610,6 +624,9 @@ void ExpectStreamingCycles(verilog::SequentialBlock& seq,
     eoc.ExpectEq(out_vld, step.out_vld ? 1 : 0);
     if (step.out.has_value()) {
       eoc.ExpectEq(out_name, *step.out);
+    }
+    for (const auto& [port, val] : step.extra_expects) {
+      eoc.ExpectEq(port, val ? 1 : 0);
     }
   }
 }
@@ -1085,6 +1102,496 @@ TEST_P(CodegenProcResetDataPathTest,
   XLS_ASSERT_OK(tb->Run());
 }
 
+template <typename NameMatcher>
+auto HasRegisterNamed(NameMatcher name_matcher) {
+  return testing::Contains(
+      testing::Property(&Register::name, std::move(name_matcher)));
+}
+
+template <int64_t kOpBits, typename OpEnum>
+Value MakeOpValCmd(OpEnum op, uint32_t val = 0) {
+  static_assert(kOpBits > 0 && kOpBits <= 32);
+  return Value::Tuple({Value(UBits(static_cast<uint64_t>(op), kOpBits)),
+                       Value(UBits(val, 32))});
+}
+
+TEST_P(CodegenProcResetDataPathTest,
+       CrossStageWriteSquashingZeroBubbleSameCycleAndBackpressure) {
+  enum class CmdOp : uint64_t {
+    kWriteLate = 0,
+    kWriteMid = 1,
+    kWriteEarly = 2,
+    kReadEarly = 3,
+    kNop = 4,
+  };
+  auto cmd_bits = [](CmdOp code, uint32_t val = 0) {
+    return FlattenValueToBits(MakeOpValCmd<3>(code, val));
+  };
+  Package package(TestBaseName());
+  TokenlessProcBuilder pb(NewStyleProc(), "waw_squash_proc", "tkn", &package);
+  BReceiveChannel cmd_ch = pb.AddInputChannel(
+      "cmd",
+      package.GetTupleType({package.GetBitsType(3), package.GetBitsType(32)}));
+  BSendChannel s0_ack_ch =
+      pb.AddOutputChannel("s0_ack", package.GetBitsType(1));
+  BSendChannel out_ch = pb.AddOutputChannel("out", package.GetBitsType(32));
+  BStateElement acc = pb.StateElement("acc", Value(UBits(0, 32)),
+                                      /*non_synthesizable=*/false);
+
+  BValue cmd = pb.Receive(cmd_ch);
+  BValue op = pb.TupleIndex(cmd, 0);
+  BValue val = pb.TupleIndex(cmd, 1);
+
+  BValue is_w_late = EqOp(pb, op, CmdOp::kWriteLate);
+  BValue is_w_mid = EqOp(pb, op, CmdOp::kWriteMid);
+  BValue is_w_early = EqOp(pb, op, CmdOp::kWriteEarly);
+  BValue is_read_s0 = EqOp(pb, op, CmdOp::kReadEarly);
+  // `CmdOp::kNop` neither reads nor writes `acc` and sends nothing.
+
+  BValue r_acc = pb.StateRead(acc, /*predicate=*/is_read_s0, /*label=*/"r_acc");
+  BValue w_early = pb.Next(acc, val, /*pred=*/is_w_early, /*label=*/"w_early");
+  BValue w_mid = pb.Next(acc, val, /*pred=*/is_w_mid, /*label=*/"w_mid");
+  BValue w_late = pb.Next(acc, val, /*pred=*/is_w_late, /*label=*/"w_late");
+
+  BValue s0_ack_send =
+      pb.SendIf(s0_ack_ch, is_w_early, pb.Literal(UBits(1, 1)));
+  BValue send_out_pred = pb.Or(is_w_late, is_read_s0);
+  BValue send_out_val = pb.Select(is_w_late, {r_acc, val});
+  BValue out_send = pb.SendIf(out_ch, send_out_pred, send_out_val);
+
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+  XLS_ASSERT_OK(package.SetTop(proc));
+  Node* recv_node = cmd.node()->operand(0);
+  ASSERT_TRUE(recv_node->Is<Receive>());
+
+  TestDelayEstimator delay_estimator;
+  XLS_ASSERT_OK_AND_ASSIGN(PackageScheduleProto schedule_proto,
+                           BuildPackageScheduleProto(proc, /*stages=*/3,
+                                                     {{recv_node, 0},
+                                                      {r_acc.node(), 0},
+                                                      {w_early.node(), 0},
+                                                      {s0_ack_send.node(), 0},
+                                                      {w_mid.node(), 1},
+                                                      {w_late.node(), 2},
+                                                      {out_send.node(), 2}},
+                                                     delay_estimator));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      verilog::CodegenResult result,
+      Codegen(
+          &package,
+          verilog::CodegenOptions()
+              .flop_inputs(false)
+              .flop_outputs(false)
+              .clock_name("clk")
+              .emit_as_pipeline(true)
+              .register_merge_strategy(
+                  verilog::CodegenOptions::RegisterMergeStrategy::kIdentityOnly)
+              .reset("rst", /*asynchronous=*/false, /*active_low=*/false,
+                     ResetDataPath())
+              .use_system_verilog(UseSystemVerilog()),
+          SchedulingOptions().pipeline_stages(3).worst_case_throughput(0),
+          &delay_estimator, schedule_proto));
+
+  XLS_ASSERT_OK_AND_ASSIGN(Block * top_block, package.GetTopAsBlock());
+  EXPECT_THAT(top_block->GetRegisters(),
+              HasRegisterNamed(testing::HasSubstr("pending_write")));
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<verilog::ModuleTestbench> tb,
+      NewModuleTestbench(result.verilog_text, result.signature));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      verilog::ModuleTestbenchThread * thread,
+      tb->CreateThreadDrivingAllInputs(
+          "main",
+          verilog::InitialValues{.values = {{"cmd_vld", UBits(0, 1)},
+                                            {"out_rdy", UBits(1, 1)},
+                                            {"s0_ack_rdy", UBits(1, 1)}},
+                                 .default_value = verilog::ZeroOrX::kX}));
+  verilog::SequentialBlock& seq = thread->MainBlock();
+
+  const Bits read_early = cmd_bits(CmdOp::kReadEarly);
+  const Bits nop = cmd_bits(CmdOp::kNop);
+
+  // (a) Back-to-back II=1 with same-cycle retirement of older WriteLate(111)
+  // in S2 and younger WriteMid(222) in S1, followed immediately by ReadEarly
+  // without waiting for S2 to drain.
+  ExpectStreamingCycles(
+      seq, "cmd", "out",
+      {
+          {.in = cmd_bits(CmdOp::kWriteLate, 111), .in_rdy = true},
+          {.in = cmd_bits(CmdOp::kWriteMid, 222), .in_rdy = true},
+          // C2: WriteLate(111) in S2 and WriteMid(222) in S1 both retire on
+          // this clock edge (`cmd_rdy == 1` proves S1 did not stall on WAW).
+          {.in = nop, .in_rdy = true, .out_vld = true, .out = 111},
+          // C3: WriteMid(222) is in S2 with `pending_write == 0`, so ReadEarly
+          // in S0 does not stall on RAW and reads 222.
+          {.in = read_early, .in_rdy = true},
+          {.in = std::nullopt},
+          {.in = std::nullopt, .out_vld = true, .out = 222},
+      });
+
+  // (b) Downstream backpressure (`out_rdy = 0`) stalls WriteLate(333) in S2
+  // while S1 is a bubble; younger WriteEarly(444) commits at S0, clears S2's
+  // `pending_write` in place, releases RAW readers immediately, and prevents
+  // WriteLate(333) from clobbering 444 when `out_rdy` reasserts.
+  ExpectStreamingCycles(
+      seq, "cmd", "out",
+      {
+          {.in = cmd_bits(CmdOp::kWriteLate, 333),
+           .in_rdy = true,
+           .out_rdy = false},
+          // C1: WriteLate(333) advances S1 -> S2; S1 becomes empty.
+          {.in = std::nullopt, .out_rdy = false},
+          // C2: `out_rdy == 0` stalls WriteLate(333) in S2 (where `out_send`
+          // lives); its unsquashed `pending_write` stalls ReadEarly in S0 on
+          // RAW.
+          {.in = read_early,
+           .in_rdy = false,
+           .out_rdy = false,
+           .out_vld = true,
+           .out = 333},
+          // C3: WriteLate(333) stays stalled in S2 due to `out_rdy == 0` (not
+          // squashing). WriteEarly(444) retires into empty S1, writes 444, and
+          // clears S2's `pending_write` in place.
+          {.in = cmd_bits(CmdOp::kWriteEarly, 444),
+           .in_rdy = true,
+           .out_rdy = false,
+           .out_vld = true,
+           .out = 333,
+           .extra_expects = {{"s0_ack_vld", true}}},
+          // C4: Release `out_rdy = 1` so WriteLate(333) drains on C4->C5 with
+          // its state write suppressed. ReadEarly accepts immediately on C4
+          // (proving RAW unblocked while S2 was still occupied) and reads 444
+          // before the C4->C5 edge.
+          {.in = read_early,
+           .in_rdy = true,
+           .out_rdy = true,
+           .out_vld = true,
+           .out = 333},
+          // C5: Read again after WriteLate(333) has drained to confirm it did
+          // not clobber 444 on the C4->C5 clock edge.
+          {.in = read_early, .in_rdy = true},
+          {.in = std::nullopt, .out_vld = true, .out = 444},
+          {.in = std::nullopt, .out_vld = true, .out = 444},
+      });
+
+  // (c) Backpressured WriteEarly(666) (`s0_ack_rdy = 0` -> `stage_done[0] =
+  // 0`) must NOT mask or squash an older retiring WriteLate(555) in S2.
+  ExpectStreamingCycles(
+      seq, "cmd", "out",
+      {
+          {.in = cmd_bits(CmdOp::kWriteLate, 555), .in_rdy = true},
+          // C1: WriteLate(555) advances S1 -> S2; S1 becomes empty.
+          {.in = std::nullopt},
+          // C2: Backpressured WriteEarly(666) stalls in S0 (`cmd_rdy == 0`)
+          // while WriteLate(555) retires cleanly in S2.
+          {.in = cmd_bits(CmdOp::kWriteEarly, 666),
+           .in_rdy = false,
+           .out_vld = true,
+           .out = 555,
+           .extra_inputs = {{"s0_ack_rdy", false}}},
+          // C3: Re-enable `s0_ack_rdy` and read `acc`; observes 555.
+          {.in = read_early,
+           .in_rdy = true,
+           .extra_inputs = {{"s0_ack_rdy", true}}},
+          {.in = std::nullopt},
+          {.in = std::nullopt, .out_vld = true, .out = 555},
+      });
+
+  // (d) Same-cycle WriteLate(777) in S2 and WriteMid(888) in S1 as in (a), but
+  // issuing ReadEarly on C2: S0 stalls 1 cycle on RAW until both retire on the
+  // C2->C3 edge (clearing `pending_write`), then accepts on C3 and outputs 888
+  // on C5 while WriteMid(888) drains through S2.
+  ExpectStreamingCycles(
+      seq, "cmd", "out",
+      {
+          {.in = cmd_bits(CmdOp::kWriteLate, 777), .in_rdy = true},
+          {.in = cmd_bits(CmdOp::kWriteMid, 888), .in_rdy = true},
+          // C2: ReadEarly stalls in S0 on RAW while WriteLate(777) in S2 and
+          // WriteMid(888) in S1 both retire on the C2->C3 edge.
+          {.in = read_early, .in_rdy = false, .out_vld = true, .out = 777},
+          // C3: WriteMid(888) is now in S2 with `pending_write == 0`, so
+          // ReadEarly accepts in S0 and reads 888.
+          {.in = read_early, .in_rdy = true},
+          {.in = std::nullopt},
+          {.in = std::nullopt, .out_vld = true, .out = 888},
+      });
+
+  XLS_ASSERT_OK(tb->Run());
+}
+
+class CrossStageWriteSquashingEligibilityTest
+    : public verilog::VerilogTestBaseWithParam<
+          std::tuple<verilog::SimulationTarget, bool>> {
+ protected:
+  verilog::SimulationTarget GetSimulationTarget() const final {
+    return std::get<0>(GetParam());
+  }
+
+  bool ReadCoversEarlyWrite() const { return std::get<1>(GetParam()); }
+};
+
+std::string ParameterizedCrossStageWriteSquashingEligibilityTestName(
+    const testing::TestParamInfo<
+        CrossStageWriteSquashingEligibilityTest::ParamType>& info) {
+  testing::TestParamInfo<verilog::SimulationTarget> sim_info(
+      std::get<0>(info.param), info.index);
+  return absl::StrCat(
+      verilog::ParameterizedTestName<verilog::VerilogTestBase>(sim_info),
+      std::get<1>(info.param) ? "ReadCoveredEarlyWrite"
+                              : "BlindEarlyWriteUnderRelaxedWct");
+}
+
+TEST_P(CrossStageWriteSquashingEligibilityTest,
+       ActivatesForBlindWritesEvenUnderRelaxedWctAndSkipsReadCoveredWrites) {
+  enum class CmdOp : uint64_t {
+    kWriteEarly = 0,
+    kWriteLate = 1,
+    kPeek = 2,
+  };
+  Package package(TestBaseName());
+  TokenlessProcBuilder pb(NewStyleProc(), "selective_waw_proc", "tkn",
+                          &package);
+  BReceiveChannel cmd_ch = pb.AddInputChannel(
+      "cmd",
+      package.GetTupleType({package.GetBitsType(2), package.GetBitsType(32)}));
+  BSendChannel out_ch = pb.AddOutputChannel("out", package.GetBitsType(32));
+  BStateElement acc = pb.StateElement("acc", Value(UBits(0, 32)),
+                                      /*non_synthesizable=*/false);
+
+  BValue cmd = pb.Receive(cmd_ch);
+  BValue op = pb.TupleIndex(cmd, 0);
+  BValue val = pb.TupleIndex(cmd, 1);
+
+  BValue is_w_early = EqOp(pb, op, CmdOp::kWriteEarly);
+  BValue is_w_late = EqOp(pb, op, CmdOp::kWriteLate, "is_w_late");
+  BValue is_peek = EqOp(pb, op, CmdOp::kPeek);
+  BValue read_pred =
+      ReadCoversEarlyWrite() ? pb.Or(is_peek, is_w_early) : is_peek;
+
+  BValue r_peek = pb.StateRead(acc, /*predicate=*/read_pred, /*label=*/"r_acc");
+  BValue w_early = pb.Next(acc, val, /*pred=*/is_w_early, /*label=*/"w_early");
+  BValue late_val = pb.Add(val, pb.Literal(UBits(1, 32)));
+  BValue w_late =
+      pb.Next(acc, late_val, /*pred=*/is_w_late, /*label=*/"w_late");
+  BValue send = pb.SendIf(out_ch, is_peek, r_peek);
+
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+  XLS_ASSERT_OK(package.SetTop(proc));
+  Node* recv_node = cmd.node()->operand(0);
+  ASSERT_TRUE(recv_node->Is<Receive>());
+
+  TestDelayEstimator delay_estimator;
+  XLS_ASSERT_OK_AND_ASSIGN(PackageScheduleProto schedule_proto,
+                           BuildPackageScheduleProto(proc, /*stages=*/3,
+                                                     {{recv_node, 0},
+                                                      {r_peek.node(), 1},
+                                                      {w_early.node(), 1},
+                                                      {late_val.node(), 2},
+                                                      {w_late.node(), 2},
+                                                      {send.node(), 2}},
+                                                     delay_estimator));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      verilog::CodegenResult result,
+      Codegen(
+          &package,
+          verilog::CodegenOptions()
+              .flop_inputs(true)
+              .flop_outputs(true)
+              .clock_name("clk")
+              .emit_as_pipeline(true)
+              .register_merge_strategy(
+                  verilog::CodegenOptions::RegisterMergeStrategy::kIdentityOnly)
+              .reset("rst", /*asynchronous=*/false, /*active_low=*/false,
+                     /*reset_data_path=*/true)
+              .use_system_verilog(UseSystemVerilog()),
+          SchedulingOptions().pipeline_stages(3).worst_case_throughput(0),
+          &delay_estimator, schedule_proto));
+
+  XLS_ASSERT_OK_AND_ASSIGN(Block * top_block, package.GetTopAsBlock());
+  if (!ReadCoversEarlyWrite()) {
+    // Blind `w_early` can overtake `w_late` even under relaxed WCT (`0`), so
+    // squashing activates and emits a squashable `pending_write` register
+    // distinct from `p1_is_w_late`.
+    EXPECT_THAT(top_block->GetRegisters(),
+                HasRegisterNamed(testing::HasSubstr("pending_write")));
+    EXPECT_THAT(top_block->GetRegisters(),
+                HasRegisterNamed(testing::HasSubstr("p1_is_w_late")));
+  } else {
+    // Stage 1's RAW read covers `is_w_early`, so `w_early` is already
+    // serialized behind `w_late` and squashing is skipped; `p1_is_w_late`
+    // merges into unstaged `p1_acc_pending_write`.
+    EXPECT_THAT(
+        top_block->GetRegisters(),
+        testing::Not(HasRegisterNamed(testing::HasSubstr("p1_is_w_late"))));
+  }
+
+  verilog::ModuleSimulator simulator =
+      NewModuleSimulator(result.verilog_text, result.signature);
+  absl::flat_hash_map<std::string, std::vector<Value>> inputs = {
+      {"cmd",
+       {
+           // w_late(10 + 1) -> acc = 11
+           MakeOpValCmd<2>(CmdOp::kWriteLate, 10),
+           // w_early(42) -> acc = 42
+           MakeOpValCmd<2>(CmdOp::kWriteEarly, 42),
+           // peek -> 42
+           MakeOpValCmd<2>(CmdOp::kPeek),
+           // w_late(99 + 1) -> acc = 100
+           MakeOpValCmd<2>(CmdOp::kWriteLate, 99),
+           // peek -> 100
+           MakeOpValCmd<2>(CmdOp::kPeek),
+       }}};
+  absl::flat_hash_map<std::string, std::vector<Value>> expected = {
+      {"out", {Value(UBits(42, 32)), Value(UBits(100, 32))}}};
+  EXPECT_THAT(simulator.RunInputSeriesProc(inputs, {{"out", 2}}),
+              IsOkAndHolds(expected));
+}
+
+class CrossStageWriteSquashingPredStageTest
+    : public verilog::VerilogTestBaseWithParam<
+          std::tuple<verilog::SimulationTarget, int64_t>> {
+ protected:
+  verilog::SimulationTarget GetSimulationTarget() const final {
+    return std::get<0>(GetParam());
+  }
+
+  int64_t LatePredStage() const { return std::get<1>(GetParam()); }
+};
+
+std::string ParameterizedCrossStageWriteSquashingPredStageTestName(
+    const testing::TestParamInfo<
+        CrossStageWriteSquashingPredStageTest::ParamType>& info) {
+  testing::TestParamInfo<verilog::SimulationTarget> sim_info(
+      std::get<0>(info.param), info.index);
+  return absl::StrCat(
+      verilog::ParameterizedTestName<verilog::VerilogTestBase>(sim_info),
+      "LatePredStage", std::get<1>(info.param));
+}
+
+TEST_P(CrossStageWriteSquashingPredStageTest,
+       EarlyReadLateReadAndNonContiguousStages) {
+  enum class CmdOp : uint64_t {
+    kWriteLateCand = 0,
+    kWriteEarly = 1,
+    kReadEarly = 2,
+    kReadLate = 3,
+  };
+  Package package(TestBaseName());
+  TokenlessProcBuilder pb(NewStyleProc(), "waw_war_noncontig_proc", "tkn",
+                          &package);
+  BReceiveChannel cmd_ch = pb.AddInputChannel(
+      "cmd",
+      package.GetTupleType({package.GetBitsType(2), package.GetBitsType(32)}));
+  BSendChannel out_ch = pb.AddOutputChannel("out", package.GetBitsType(32));
+  BStateElement acc = pb.StateElement("acc", Value(UBits(0, 32)),
+                                      /*non_synthesizable=*/false);
+
+  BValue cmd = pb.Receive(cmd_ch);
+  BValue op = pb.TupleIndex(cmd, 0);
+  BValue val = pb.TupleIndex(cmd, 1);
+
+  BValue is_w_late_cand = EqOp(pb, op, CmdOp::kWriteLateCand);
+  BValue is_w_early = EqOp(pb, op, CmdOp::kWriteEarly);
+  BValue is_read_early = EqOp(pb, op, CmdOp::kReadEarly);
+  BValue is_read_late = EqOp(pb, op, CmdOp::kReadLate, "is_read_late");
+
+  BValue gt10 = pb.UGt(val, pb.Literal(UBits(10, 32)));
+  BValue late_pred = pb.And(is_w_late_cand, gt10);
+
+  // Stage 0: `r_early` (`r_min = 0 < w_min = 1`).
+  // Stage 1: `w_early` (`w_min = 1`).
+  // Stage 2: no state write (non-contiguous write stages 1 and 3);
+  //          optionally resolves `late_pred`.
+  // Stage 3: `w_late` (`w_max = 3`) and `r_late` (`r_max = 3 > w_min = 1`,
+  //          requiring WAR stalling of `w_early` alongside WAW squashing).
+  BValue r_early =
+      pb.StateRead(acc, /*predicate=*/is_read_early, /*label=*/"r_early");
+  BValue w_early = pb.Next(acc, val, /*pred=*/is_w_early, /*label=*/"w_early");
+  BValue w_late = pb.Next(acc, val, /*pred=*/late_pred, /*label=*/"w_late");
+  BValue r_late =
+      pb.StateRead(acc, /*predicate=*/is_read_late, /*label=*/"r_late");
+
+  BValue send_pred = pb.Or(is_read_early, is_read_late);
+  BValue send_val = pb.Select(is_read_late, {r_early, r_late});
+  BValue send = pb.SendIf(out_ch, send_pred, send_val);
+
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+  XLS_ASSERT_OK(package.SetTop(proc));
+  Node* recv_node = cmd.node()->operand(0);
+  ASSERT_TRUE(recv_node->Is<Receive>());
+
+  const int64_t pred_stage = LatePredStage();
+  TestDelayEstimator delay_estimator;
+  XLS_ASSERT_OK_AND_ASSIGN(
+      PackageScheduleProto schedule_proto,
+      BuildPackageScheduleProto(proc, /*stages=*/4,
+                                {{recv_node, 0},
+                                 {r_early.node(), 0},
+                                 {gt10.node(), pred_stage},
+                                 {late_pred.node(), pred_stage},
+                                 {w_early.node(), 1},
+                                 {w_late.node(), 3},
+                                 {r_late.node(), 3},
+                                 {send.node(), 3}},
+                                delay_estimator));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      verilog::CodegenResult result,
+      Codegen(
+          &package,
+          verilog::CodegenOptions()
+              .flop_inputs(false)
+              .flop_outputs(true)
+              .clock_name("clk")
+              .emit_as_pipeline(true)
+              .register_merge_strategy(
+                  verilog::CodegenOptions::RegisterMergeStrategy::kIdentityOnly)
+              .reset("rst", /*asynchronous=*/false, /*active_low=*/false,
+                     /*reset_data_path=*/true)
+              .use_system_verilog(UseSystemVerilog()),
+          SchedulingOptions().pipeline_stages(4).worst_case_throughput(0),
+          &delay_estimator, schedule_proto));
+
+  // Squashable `pending_write` tokens remain distinct, while staged
+  // `is_read_late` pipeline flops merge into unstaged `pending_read` WAR
+  // scoreboards.
+  XLS_ASSERT_OK_AND_ASSIGN(Block * top_block, package.GetTopAsBlock());
+  EXPECT_THAT(top_block->GetRegisters(),
+              HasRegisterNamed(testing::HasSubstr("pending_write")));
+  EXPECT_THAT(
+      top_block->GetRegisters(),
+      testing::Not(HasRegisterNamed(testing::HasSubstr("p1_is_read_late"))));
+  EXPECT_THAT(
+      top_block->GetRegisters(),
+      testing::Not(HasRegisterNamed(testing::HasSubstr("p2_is_read_late"))));
+
+  verilog::ModuleSimulator simulator =
+      NewModuleSimulator(result.verilog_text, result.signature);
+  absl::flat_hash_map<std::string, std::vector<Value>> inputs = {
+      {"cmd",
+       {
+           // w_late(50 > 10) -> acc = 50
+           MakeOpValCmd<2>(CmdOp::kWriteLateCand, 50),
+           // w_early(77) squashes/overwrites -> acc = 77
+           MakeOpValCmd<2>(CmdOp::kWriteEarly, 77),
+           // r_early -> 77
+           MakeOpValCmd<2>(CmdOp::kReadEarly),
+           // w_late_cand(5 <= 10) -> inactive
+           MakeOpValCmd<2>(CmdOp::kWriteLateCand, 5),
+           // r_late in S3 -> observes 77 before following w_early
+           MakeOpValCmd<2>(CmdOp::kReadLate),
+           // w_early(123) in S1 stalls on WAR behind r_late, then writes 123
+           MakeOpValCmd<2>(CmdOp::kWriteEarly, 123),
+           // r_early -> 123
+           MakeOpValCmd<2>(CmdOp::kReadEarly),
+       }}};
+  absl::flat_hash_map<std::string, std::vector<Value>> expected = {
+      {"out",
+       {Value(UBits(77, 32)), Value(UBits(77, 32)), Value(UBits(123, 32))}}};
+  EXPECT_THAT(simulator.RunInputSeriesProc(inputs, {{"out", 3}}),
+              IsOkAndHolds(expected));
+}
+
 INSTANTIATE_TEST_SUITE_P(CodegenProcTestInstantiation, CodegenProcTest,
                          testing::ValuesIn(verilog::kDefaultSimulationTargets),
                          verilog::ParameterizedTestName<CodegenProcTest>);
@@ -1094,6 +1601,20 @@ INSTANTIATE_TEST_SUITE_P(
     testing::Combine(testing::ValuesIn(verilog::kDefaultSimulationTargets),
                      testing::Bool()),
     ParameterizedResetDataPathTestName);
+
+INSTANTIATE_TEST_SUITE_P(
+    CrossStageWriteSquashingEligibilityTestInstantiation,
+    CrossStageWriteSquashingEligibilityTest,
+    testing::Combine(testing::ValuesIn(verilog::kDefaultSimulationTargets),
+                     testing::Bool()),
+    ParameterizedCrossStageWriteSquashingEligibilityTestName);
+
+INSTANTIATE_TEST_SUITE_P(
+    CrossStageWriteSquashingPredStageTestInstantiation,
+    CrossStageWriteSquashingPredStageTest,
+    testing::Combine(testing::ValuesIn(verilog::kDefaultSimulationTargets),
+                     testing::Values(0, 2)),
+    ParameterizedCrossStageWriteSquashingPredStageTestName);
 
 }  // namespace
 }  // namespace xls::codegen

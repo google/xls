@@ -36,6 +36,7 @@
 #include "xls/ir/ir_parser.h"
 #include "xls/ir/node.h"
 #include "xls/ir/nodes.h"
+#include "xls/ir/op.h"
 #include "xls/ir/proc.h"
 #include "xls/ir/register.h"
 #include "xls/ir/scheduled_builder.h"
@@ -1036,6 +1037,291 @@ TEST_F(StateToRegisterIoLoweringPassTest,
               Not(Contains(m::RegisterRead(HasSubstr("acc_pending_write")))));
   EXPECT_THAT(sb->stages()[1].active_inputs_valid(),
               m::Not(sb->stages()[2].inputs_valid()));
+}
+
+TEST_F(StateToRegisterIoLoweringPassTest,
+       CrossStageWritesBehindUnconditionalReadSkipWawSquashing) {
+  auto p = CreatePackage();
+  ScheduledBlockBuilder sbb(TestName(), p.get());
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * source, InitProcBlock(sbb));
+  BValue p_early = sbb.InputPort("p_early", p->GetBitsType(1));
+  BValue p_late = sbb.InputPort("p_late", p->GetBitsType(1));
+  BValue val = sbb.InputPort("val", p->GetBitsType(32));
+
+  XLS_ASSERT_OK_AND_ASSIGN(StateRead * sr_acc, source->AppendStateElement(
+                                                   "acc", Value(UBits(0, 32))));
+
+  // Stage 0: unconditional read of `acc` + early write `w_early`.
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  BValue r_acc = sbb.SourceNode(sr_acc);
+  sbb.Next(r_acc, val, /*pred=*/p_early, /*label=*/"w_early");
+  sbb.OutputPort("out", r_acc);
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  // Stage 1: late write `w_late`.
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  sbb.Next(r_acc, val, /*pred=*/p_late, /*label=*/"w_late");
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduledBlock * sb, sbb.Build());
+  BlockConversionPassOptions options = DefaultResetOptions();
+  PassResults results;
+  BlockConversionContext context;
+  ASSERT_THAT(
+      StateToRegisterIoLoweringPass().Run(p.get(), options, &results, context),
+      IsOkAndHolds(true));
+
+  XLS_ASSERT_OK_AND_ASSIGN(Register * pw_reg,
+                           sb->GetRegister("p0_acc_pending_write"));
+  XLS_ASSERT_OK_AND_ASSIGN(RegisterWrite * pw_rw,
+                           sb->GetUniqueRegisterWrite(pw_reg));
+  // Stage 0's unconditional read already serializes `w_early` behind older
+  // in-flight writes via RAW, so squashing is skipped and `pending_write`
+  // latches `p_late` directly without a `~squash` gate.
+  EXPECT_EQ(pw_rw->data(), p_late.node());
+}
+
+TEST_F(StateToRegisterIoLoweringPassTest,
+       CrossStageWritesBehindCoveringPredicatedReadSkipWawSquashing) {
+  auto p = CreatePackage();
+  ScheduledBlockBuilder sbb(TestName(), p.get());
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * source, InitProcBlock(sbb));
+  BValue p_read = sbb.InputPort("p_read", p->GetBitsType(1));
+  BValue p_early = sbb.InputPort("p_early", p->GetBitsType(1));
+  BValue p_extra = sbb.InputPort("p_extra", p->GetBitsType(1));
+  BValue p_late = sbb.InputPort("p_late", p->GetBitsType(1));
+  BValue val = sbb.InputPort("val", p->GetBitsType(32));
+
+  XLS_ASSERT_OK_AND_ASSIGN(StateRead * sr_acc, source->AppendStateElement(
+                                                   "acc", Value(UBits(0, 32))));
+  StateElement* acc_se = sr_acc->state_element();
+
+  // Stage 0: predicated read covering `p_read | p_early`.
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  BValue r_acc = sbb.StateRead(BStateElement(acc_se), sbb.Or(p_read, p_early));
+  sbb.OutputPort("out", r_acc);
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  // Pipeline `p_early` unconditionally from Stage 0 to Stage 1.
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Register * p0_early_reg,
+      sbb.block()->AddRegister("p0_p_early", p->GetBitsType(1),
+                               /*reset_value=*/std::nullopt));
+  XLS_ASSERT_OK_AND_ASSIGN(Node * stage0_done,
+                           sbb.block()->GetOrCreateStageDone(0));
+  sbb.RegisterWrite(p0_early_reg, p_early, sbb.SourceNode(stage0_done),
+                    /*reset=*/std::nullopt, SourceInfo(), "p0_p_early_write");
+
+  // Stage 1: write predicated on `p0_p_early & p_extra` (implies Stage 0 read).
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  BValue p0_early_rr =
+      sbb.RegisterRead(p0_early_reg, SourceInfo(), "p0_p_early");
+  sbb.Next(BStateElement(acc_se), val, /*pred=*/sbb.And(p0_early_rr, p_extra),
+           /*label=*/"w_early");
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  // Stage 2: late write `w_late`.
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  sbb.Next(BStateElement(acc_se), val, /*pred=*/p_late, /*label=*/"w_late");
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduledBlock * sb, sbb.Build());
+  BlockConversionPassOptions options = DefaultResetOptions();
+  PassResults results;
+  BlockConversionContext context;
+  ASSERT_THAT(
+      StateToRegisterIoLoweringPass().Run(p.get(), options, &results, context),
+      IsOkAndHolds(true));
+
+  XLS_ASSERT_OK_AND_ASSIGN(Register * pw1_reg,
+                           sb->GetRegister("p1_acc_pending_write"));
+  XLS_ASSERT_OK_AND_ASSIGN(RegisterWrite * pw1_rw,
+                           sb->GetUniqueRegisterWrite(pw1_reg));
+  // Because Stage 0's read covers `p_early` (and therefore `p_early & p_extra`
+  // in Stage 1), squashing is skipped and `p1_acc_pending_write` latches
+  // `p_late` directly without a `~squash` gate.
+  EXPECT_EQ(pw1_rw->data(), p_late.node());
+}
+
+TEST_F(StateToRegisterIoLoweringPassTest,
+       CrossStageWritesBehindConjunctReadKeepWawSquashing) {
+  auto p = CreatePackage();
+  ScheduledBlockBuilder sbb(TestName(), p.get());
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * source, InitProcBlock(sbb));
+  BValue p_a = sbb.InputPort("p_a", p->GetBitsType(1));
+  BValue p_b = sbb.InputPort("p_b", p->GetBitsType(1));
+  BValue p_late = sbb.InputPort("p_late", p->GetBitsType(1));
+  BValue val = sbb.InputPort("val", p->GetBitsType(32));
+
+  XLS_ASSERT_OK_AND_ASSIGN(StateRead * sr_acc, source->AppendStateElement(
+                                                   "acc", Value(UBits(0, 32))));
+  StateElement* acc_se = sr_acc->state_element();
+
+  // Stage 0: read predicated on `p_a & p_b` and early write predicated on
+  // `p_a`.
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  sbb.OutputPort("out",
+                 sbb.StateRead(BStateElement(acc_se), sbb.And(p_a, p_b)));
+  sbb.Next(BStateElement(acc_se), val, p_a, /*label=*/"w_early");
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  // Stage 1: late write `w_late`.
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  sbb.Next(BStateElement(acc_se), val, p_late, /*label=*/"w_late");
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduledBlock * sb, sbb.Build());
+  PassResults results;
+  BlockConversionContext context;
+  ASSERT_THAT(StateToRegisterIoLoweringPass().Run(
+                  p.get(), DefaultResetOptions(), &results, context),
+              IsOkAndHolds(true));
+
+  XLS_ASSERT_OK_AND_ASSIGN(Register * pw_reg,
+                           sb->GetRegister("p0_acc_pending_write"));
+  XLS_ASSERT_OK_AND_ASSIGN(RegisterWrite * pw_rw,
+                           sb->GetUniqueRegisterWrite(pw_reg));
+  // `p_a` does not imply `p_a & p_b`, so the read's `And` must not be split
+  // and squashing stays enabled.
+  EXPECT_THAT(pw_rw->data(),
+              m::And(m::Not(m::And(sb->stages()[0].stage_done(), p_a.node())),
+                     p_late.node()));
+}
+
+TEST_F(StateToRegisterIoLoweringPassTest,
+       CrossStageWritesWithDisjunctEarlyWriteKeepWawSquashing) {
+  auto p = CreatePackage();
+  ScheduledBlockBuilder sbb(TestName(), p.get());
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * source, InitProcBlock(sbb));
+  BValue p_a = sbb.InputPort("p_a", p->GetBitsType(1));
+  BValue p_b = sbb.InputPort("p_b", p->GetBitsType(1));
+  BValue p_late = sbb.InputPort("p_late", p->GetBitsType(1));
+  BValue val = sbb.InputPort("val", p->GetBitsType(32));
+
+  XLS_ASSERT_OK_AND_ASSIGN(StateRead * sr_acc, source->AppendStateElement(
+                                                   "acc", Value(UBits(0, 32))));
+  StateElement* acc_se = sr_acc->state_element();
+
+  // Stage 0: read predicated on `p_a` and early write predicated on `p_a |
+  // p_b`.
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  BValue early_pred = sbb.Or(p_a, p_b);
+  sbb.OutputPort("out", sbb.StateRead(BStateElement(acc_se), p_a));
+  sbb.Next(BStateElement(acc_se), val, early_pred, /*label=*/"w_early");
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  // Stage 1: late write `w_late`.
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  sbb.Next(BStateElement(acc_se), val, p_late, /*label=*/"w_late");
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduledBlock * sb, sbb.Build());
+  PassResults results;
+  BlockConversionContext context;
+  ASSERT_THAT(StateToRegisterIoLoweringPass().Run(
+                  p.get(), DefaultResetOptions(), &results, context),
+              IsOkAndHolds(true));
+
+  XLS_ASSERT_OK_AND_ASSIGN(Register * pw_reg,
+                           sb->GetRegister("p0_acc_pending_write"));
+  XLS_ASSERT_OK_AND_ASSIGN(RegisterWrite * pw_rw,
+                           sb->GetUniqueRegisterWrite(pw_reg));
+  // `p_a | p_b` does not imply `p_a`, so the write's `Or` must not be split
+  // and squashing stays enabled.
+  EXPECT_THAT(
+      pw_rw->data(),
+      m::And(m::Not(m::And(sb->stages()[0].stage_done(), early_pred.node())),
+             p_late.node()));
+}
+
+TEST_F(StateToRegisterIoLoweringPassTest,
+       ThreeStageWriteSquashingIrAndRoundTrip) {
+  auto p = CreatePackage();
+  ScheduledBlockBuilder sbb(TestName(), p.get());
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * source, InitProcBlock(sbb));
+  BValue p_read = sbb.InputPort("p_read", p->GetBitsType(1));
+  BValue p_early = sbb.InputPort("p_early", p->GetBitsType(1));
+  BValue p_mid = sbb.InputPort("p_mid", p->GetBitsType(1));
+  BValue p_late = sbb.InputPort("p_late", p->GetBitsType(1));
+  BValue val = sbb.InputPort("val", p->GetBitsType(32));
+
+  XLS_ASSERT_OK_AND_ASSIGN(StateRead * sr_acc, source->AppendStateElement(
+                                                   "acc", Value(UBits(0, 32))));
+  StateElement* acc_se = sr_acc->state_element();
+
+  // Stage 0: predicated read `acc` (`p_read`) and blind early write `w_early`.
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  BValue r_acc = sbb.StateRead(BStateElement(acc_se), /*predicate=*/p_read);
+  sbb.Next(BStateElement(acc_se), val, /*pred=*/p_early, /*label=*/"w_early");
+  sbb.OutputPort("out", r_acc);
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  // Stage 1: blind write `w_mid`.
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  sbb.Next(BStateElement(acc_se), val, /*pred=*/p_mid, /*label=*/"w_mid");
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  // Stage 2: write `w_late`.
+  sbb.StartStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)));
+  sbb.Next(BStateElement(acc_se), val, /*pred=*/p_late, /*label=*/"w_late");
+  sbb.EndStage(sbb.Literal(UBits(1, 1)), sbb.Literal(UBits(1, 1)),
+               sbb.Literal(UBits(1, 1)));
+
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduledBlock * sb, sbb.Build());
+  BlockConversionPassOptions options = DefaultResetOptions();
+  PassResults results;
+  BlockConversionContext context;
+  ASSERT_THAT(
+      StateToRegisterIoLoweringPass().Run(p.get(), options, &results, context),
+      IsOkAndHolds(true));
+
+  XLS_ASSERT_OK_AND_ASSIGN(Register * pw0_reg,
+                           sb->GetRegister("p0_acc_pending_write"));
+  XLS_ASSERT_OK_AND_ASSIGN(RegisterRead * pw0_read,
+                           sb->GetRegisterRead(pw0_reg));
+  XLS_ASSERT_OK_AND_ASSIGN(Register * pw1_reg,
+                           sb->GetRegister("p1_acc_pending_write"));
+  XLS_ASSERT_OK_AND_ASSIGN(RegisterWrite * pw1_rw,
+                           sb->GetUniqueRegisterWrite(pw1_reg));
+  // Stage 2's pending-write token latches on `stage_done[1] | squash_before_2`
+  // and computes `~squash_before_2 & p0_acc_pending_write & p_late`.
+  ASSERT_TRUE(pw1_rw->load_enable().has_value());
+  auto squash_before_2 =
+      m::Or(m::And(sb->stages()[0].stage_done(), p_early.node()),
+            m::And(sb->stages()[1].stage_done(), pw0_read, p_mid.node()));
+  ASSERT_THAT(*pw1_rw->load_enable(),
+              m::Or(sb->stages()[1].stage_done(), squash_before_2));
+  ASSERT_THAT(pw1_rw->data(),
+              m::And(m::Not(squash_before_2), pw0_read, p_late.node()));
+  EXPECT_EQ(pw1_rw->data()->operand(0)->operand(0),
+            (*pw1_rw->load_enable())->operand(1));
+
+  // `__acc` merges the 3 write stages with a `OneHotSelect` and leaves no dead
+  // combinational nodes (e.g., unused `commit_at[w_max]`).
+  XLS_ASSERT_OK_AND_ASSIGN(Register * acc_reg, sb->GetRegister("__acc"));
+  XLS_ASSERT_OK_AND_ASSIGN(RegisterWrite * acc_rw,
+                           sb->GetUniqueRegisterWrite(acc_reg));
+  EXPECT_THAT(acc_rw->data(), m::OneHotSelect());
+  for (Node* n : sb->nodes()) {
+    if (n->OpIn({Op::kAnd, Op::kOr, Op::kNot})) {
+      EXPECT_FALSE(n->IsDead()) << "Dead combinational node: " << n->ToString();
+    }
+  }
+
+  XLS_ASSERT_OK_AND_ASSIGN(std::unique_ptr<Package> reparsed,
+                           Parser::ParsePackage(p->DumpIr()));
+  XLS_EXPECT_OK(VerifyPackage(reparsed.get()));
 }
 
 }  // namespace
