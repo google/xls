@@ -1324,15 +1324,27 @@ absl::StatusOr<Operation*> translateOp(::xls::Assert& node, OpBuilder& builder,
     return loc.status();
   }
 
+  // `xls.assert` forbids empty labels. Unverified or older XLS IR may still
+  // carry `label=""`, which (like an absent label) means the assert is
+  // unlabeled, so drop it rather than failing the import.
+  StringAttr label;
+  if (std::optional<std::string> node_label = node.label();
+      node_label.has_value() && !node_label->empty()) {
+    label = builder.getStringAttr(*node_label);
+  }
   return xls::AssertOp::create(builder, *loc, result_type, *token, *condition,
-                               builder.getStringAttr(node.message()),
-                               node.label().has_value()
-                                   ? builder.getStringAttr(*node.label())
-                                   : nullptr);
+                               builder.getStringAttr(node.message()), label);
 }
 
 absl::StatusOr<Operation*> translateOp(::xls::Cover& node, OpBuilder& builder,
                                        TranslationState& state) {
+  // `xls.cover` requires a non-empty label and has no unlabeled form, so reject
+  // empty labels from unverified or older XLS IR.
+  if (node.label().empty()) {
+    return absl::InvalidArgumentError(
+        absl::StrCat("cover node '", node.GetName(), "' has an empty label"));
+  }
+
   auto condition = state.getMlirValue(node.condition()->id());
   if (!condition.ok()) {
     return condition.status();
