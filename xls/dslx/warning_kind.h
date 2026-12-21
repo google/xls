@@ -127,10 +127,11 @@ inline bool WarningIsEnabled(WarningKindSet set, WarningKind warning) {
 // Verilog/SystemVerilog module interfaces or packed structs with no additional
 // mangling of keyword parameter or member names.
 inline constexpr WarningKindSet kDefaultWarningsSet = DisableWarning(
-    DisableWarning(
-        DisableWarning(kAllWarningsSet, WarningKind::kShouldUseAssert),
-        WarningKind::kAlreadyExhaustiveMatch),
-    WarningKind::kVerilogKeywordName);
+    DisableWarning(DisableWarning(DisableWarning(kAllWarningsSet,
+                                                 WarningKind::kShouldUseAssert),
+                                  WarningKind::kAlreadyExhaustiveMatch),
+                   WarningKind::kVerilogKeywordName),
+    WarningKind::kNonConstMatchPattern);
 
 // Converts a string representation of a warnings to its corresponding enum
 // value.
