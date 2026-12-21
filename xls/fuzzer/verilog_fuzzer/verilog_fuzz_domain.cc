@@ -102,6 +102,7 @@ fuzztest::Domain<CodegenFlagsProto> CodegenFlagsDomain() {
           "codegen_version",
           fuzztest::ElementOf<int>(
               {CodegenVersionProto::CODEGEN_VERSION_ONE_DOT_ZERO,
+               CodegenVersionProto::CODEGEN_VERSION_ONE_DOT_FIVE,
                CodegenVersionProto::CODEGEN_VERSION_TWO_DOT_ZERO}))
       .WithEnumFieldAlwaysSet(
           "generator", fuzztest::ElementOf<int>(
