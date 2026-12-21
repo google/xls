@@ -4202,6 +4202,20 @@ TEST_F(ParserTest, Match) {
                 /*predefine=*/{"x"});
 }
 
+TEST_F(ParserTest, VisitsFreeVariablesInDepthFirstOrder) {
+  Expr* expr =
+      RoundTripExpr("((a, b), c, d, e, f, g, h, i, j)",
+                    {"a", "b", "c", "d", "e", "f", "g", "h", "i", "j"});
+  ASSERT_NE(expr, nullptr);
+  std::vector<std::string> visited;
+  GetFreeVariablesByLambda(expr, [&](const NameRef& ref) {
+    visited.push_back(ref.identifier());
+    return true;
+  });
+  EXPECT_THAT(visited, testing::ElementsAre("a", "b", "c", "d", "e", "f", "g",
+                                            "h", "i", "j"));
+}
+
 TEST_F(ParserTest, MatchFreevars) {
   Expr* e = RoundTripExpr(R"(match x {
     y => z,
