@@ -83,6 +83,15 @@ TEST_P(IrFuzzHelpersTest, ChangeBytesBitWidthWithZeroExtend) {
   EXPECT_EQ(bits.ToUint64().value(), 7);
 }
 
+TEST_P(IrFuzzHelpersTest, BoundedWidthAllowsZero) {
+  EXPECT_EQ(helpers().BoundedWidth(-5), 0);
+  EXPECT_EQ(helpers().BoundedWidth(0), 0);
+  EXPECT_EQ(helpers().BoundedWidth(1), 1);
+  EXPECT_EQ(helpers().BoundedWidth(64), 64);
+  EXPECT_EQ(helpers().BoundedWidth(IrFuzzHelpers::kMaxFuzzBitWidth + 10),
+            IrFuzzHelpers::kMaxFuzzBitWidth);
+}
+
 TEST_P(IrFuzzHelpersTest, ChangeBytesBitWidthWithLargeInput) {
   std::string bytes = "\xff\xff";
   Bits bits = helpers().ChangeBytesBitWidth(bytes, 16);
