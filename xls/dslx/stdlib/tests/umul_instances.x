@@ -19,9 +19,9 @@
 import std;
 
 pub fn umul_with_overflow_21_21_18(x: uN[21], y: uN[18]) -> (bool, uN[21]) {
-  std::umul_with_overflow<u32:21>(x, y)
+    std::umul_with_overflow<21>(x, y)
 }
 
 pub fn umul_with_overflow_35_32_18(x: uN[32], y: uN[18]) -> (bool, uN[35]) {
-  std::umul_with_overflow<u32:35>(x, y)
+    std::umul_with_overflow<35>(x, y)
 }

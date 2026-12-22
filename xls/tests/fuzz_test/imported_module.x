@@ -13,6 +13,4 @@
 // limitations under the License.
 
 #[fuzz_domain("SDomain")]
-pub struct S {
-    x: u32,
-}
+pub struct S { x: u32 }

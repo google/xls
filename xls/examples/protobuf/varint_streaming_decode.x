@@ -230,8 +230,7 @@ impl varint_streaming_u32_decode_test {
         let (words_s, words_r) =
             chan<(u32[TEST_OUTPUT_WORDS], uN[TEST_OUTPUT_WORDS_WIDTH])>("words");
         varint_streaming_u32_decode<TEST_INPUT_BYTES, TEST_OUTPUT_WORDS, TEST_BIG_SHIFT>::new(
-            bytes_r, words_s).spawn(
-            );
+            bytes_r, words_s).spawn();
         Self { bytes_out: bytes_s, words_in: words_r, terminator }
     }
 

@@ -18,7 +18,5 @@ import sv_declarations_two;
 
 pub fn execute
     (i: sv_declarations_two::re_export_my_struct) -> sv_declarations_two::re_export_my_struct {
-    sv_declarations_two::re_export_my_struct {
-        payload: i.payload + bits[128]:1, id: i.id + bits[8]:1
-    }
+    sv_declarations_two::re_export_my_struct { payload: i.payload + 1, id: i.id + 1 }
 }

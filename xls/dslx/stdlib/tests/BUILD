@@ -43,6 +43,11 @@ xls_dslx_opt_ir(
     ir_conv_args = {"lower_to_proc_scoped_channels": "true"},
 )
 
+xls_dslx_fmt_test(
+    name = "umul_instances_dslx_fmt_test",
+    src = "umul_instances.x",
+)
+
 cc_xls_ir_wrapper(
     name = "umul_with_overflow_21_21_18_jit_wrapper",
     src = ":umul_with_overflow_21_21_18",

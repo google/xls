@@ -16,6 +16,7 @@
 
 load(
     "//xls/build_rules:xls_build_defs.bzl",
+    "xls_dslx_fmt_test",
     "xls_dslx_ir",
     "xls_dslx_library",
     "xls_dslx_test",
@@ -87,6 +88,11 @@ xls_dslx_library(
     name = "varint_streaming_decode",
     srcs = ["varint_streaming_decode.x"],
     deps = [":varint_decode_dslx"],
+)
+
+xls_dslx_fmt_test(
+    name = "varint_streaming_decode_dslx_fmt_test",
+    src = "varint_streaming_decode.x",
 )
 
 xls_dslx_test(

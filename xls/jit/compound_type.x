@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-pub fn fun_test_function(a: u32, b: (), c: (u1, bits[223], (u3, (u32, u2)[1])[2]))
-  -> ((), u32, (u1, bits[223], (u3, (u32, u2)[1])[2])) {
-  (b, a + u32:1, c)
+pub fn fun_test_function
+    (a: u32, b: (), c: (u1, bits[223], (u3, (u32, u2)[1])[2]))
+    -> ((), u32, (u1, bits[223], (u3, (u32, u2)[1])[2])) {
+    (b, a + 1, c)
 }

@@ -14,6 +14,4 @@
 
 pub fn inv(x: bool) -> bool { !x }
 
-pub fn add_with_inv(x: u32, y: u32) -> u32 {
-    if inv(x == u32:0) { x + y } else { y }
-}
+pub fn add_with_inv(x: u32, y: u32) -> u32 { if inv(x == 0) { x + y } else { y } }

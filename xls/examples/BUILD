@@ -835,6 +835,11 @@ xls_dslx_library(
     visibility = ["//xls/examples:__subpackages__"],
 )
 
+xls_dslx_fmt_test(
+    name = "ram_dslx_fmt_test",
+    src = "ram.x",
+)
+
 xls_dslx_test(
     name = "ram_test",
     dslx_test_args = {"compare": "jit"},
@@ -845,6 +850,11 @@ xls_dslx_library(
     name = "delay_dslx",
     srcs = ["delay.x"],
     deps = [":ram_dslx"],
+)
+
+xls_dslx_fmt_test(
+    name = "delay_dslx_fmt_test",
+    src = "delay.x",
 )
 
 xls_dslx_test(
@@ -1221,6 +1231,11 @@ xls_dslx_test(
 xls_dslx_library(
     name = "serialized_decomposer_dslx",
     srcs = ["serialized_decomposer.x"],
+)
+
+xls_dslx_fmt_test(
+    name = "serialized_decomposer_dslx_fmt_test",
+    src = "serialized_decomposer.x",
 )
 
 xls_dslx_test(

@@ -29,11 +29,7 @@ pub enum Status : u2 {
 pub fn execute_alu(op: Opcode, a: u8, b: u8) -> (Status, u8) {
     if op == Opcode::ADD {
         let sum = (a as u9) + (b as u9);
-        if sum > u9:255 {
-            (Status::OVERFLOW, u8:0)
-        } else {
-            (Status::OK, sum as u8)
-        }
+        if sum > 255 { (Status::OVERFLOW, u8:0) } else { (Status::OK, sum as u8) }
     } else if op == Opcode::AND {
         (Status::OK, a & b)
     } else {

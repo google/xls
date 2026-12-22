@@ -15,6 +15,7 @@
 load(
     "//xls/build_rules:xls_build_defs.bzl",
     "dslx_fuzz_test",
+    "xls_dslx_fmt_test",
     "xls_dslx_library",
 )
 
@@ -27,6 +28,11 @@ package(
 xls_dslx_library(
     name = "fuzz_test_dslx",
     srcs = ["fuzz_tests.x"],
+)
+
+xls_dslx_fmt_test(
+    name = "fuzz_tests_dslx_fmt_test",
+    src = "fuzz_tests.x",
 )
 
 dslx_fuzz_test(
@@ -129,10 +135,20 @@ xls_dslx_library(
     srcs = ["imported_module.x"],
 )
 
+xls_dslx_fmt_test(
+    name = "imported_module_dslx_fmt_test",
+    src = "imported_module.x",
+)
+
 xls_dslx_library(
     name = "struct_tests_dslx",
     srcs = ["struct_tests.x"],
     deps = [":imported_module_dslx"],
+)
+
+xls_dslx_fmt_test(
+    name = "struct_tests_dslx_fmt_test",
+    src = "struct_tests.x",
 )
 
 dslx_fuzz_test(

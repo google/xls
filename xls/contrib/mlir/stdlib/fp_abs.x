@@ -14,7 +14,6 @@
 
 // Convenience wrappers for apfloat abs.
 
-
 import apfloat;
 
 pub const BF16_EXP_SZ = u32:8;  // Exponent bits
@@ -26,10 +25,6 @@ pub const F32_FRACTION_SZ = u32:23;  // Fraction bits
 type BF16 = apfloat::APFloat<BF16_EXP_SZ, BF16_FRACTION_SZ>;
 type F32 = apfloat::APFloat<F32_EXP_SZ, F32_FRACTION_SZ>;
 
-pub fn abs_bf16(x: BF16) -> BF16 {
-  apfloat::abs(x)
-}
+pub fn abs_bf16(x: BF16) -> BF16 { apfloat::abs(x) }
 
-pub fn abs_f32(x: F32) -> F32 {
-  apfloat::abs(x)
-}
+pub fn abs_f32(x: F32) -> F32 { apfloat::abs(x) }

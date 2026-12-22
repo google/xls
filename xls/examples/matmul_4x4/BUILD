@@ -14,6 +14,7 @@
 
 load(
     "//xls/build_rules:xls_build_defs.bzl",
+    "xls_dslx_fmt_test",
     "xls_dslx_library",
     "xls_dslx_opt_ir",
     "xls_dslx_test",
@@ -32,6 +33,11 @@ package(
 xls_dslx_library(
     name = "matmul_4x4_dslx",
     srcs = ["matmul_4x4.x"],
+)
+
+xls_dslx_fmt_test(
+    name = "matmul_4x4_dslx_fmt_test",
+    src = "matmul_4x4.x",
 )
 
 xls_dslx_test(

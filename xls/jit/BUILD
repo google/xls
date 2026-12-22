@@ -28,6 +28,7 @@ load("@rules_python//python:py_test.bzl", "py_test")
 load(
     "//xls/build_rules:xls_build_defs.bzl",
     "cc_xls_ir_wrapper",
+    "xls_dslx_fmt_test",
     "xls_dslx_ir",
     "xls_dslx_library",
     "xls_dslx_opt_ir",
@@ -1352,6 +1353,11 @@ xls_dslx_library(
     srcs = ["null_function.x"],
 )
 
+xls_dslx_fmt_test(
+    name = "null_function_dslx_fmt_test",
+    src = "null_function.x",
+)
+
 xls_dslx_opt_ir(
     name = "null_function",
     dslx_top = "null_function",
@@ -1563,6 +1569,11 @@ xls_ir_cc_library(
 xls_dslx_library(
     name = "compound_type_dslx",
     srcs = ["compound_type.x"],
+)
+
+xls_dslx_fmt_test(
+    name = "compound_type_dslx_fmt_test",
+    src = "compound_type.x",
 )
 
 xls_dslx_opt_ir(

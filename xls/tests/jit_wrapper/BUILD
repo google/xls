@@ -18,6 +18,7 @@ load("@rules_cc//cc:cc_test.bzl", "cc_test")
 load(
     "//xls/build_rules:xls_build_defs.bzl",
     "cc_xls_ir_wrapper",
+    "xls_dslx_fmt_test",
     "xls_dslx_opt_ir",
     "xls_dslx_test",
 )
@@ -36,6 +37,11 @@ xls_dslx_test(
     name = "simple_dslx_test",
     srcs = ["simple.x"],
     dslx_test_args = {"compare": "jit"},
+)
+
+xls_dslx_fmt_test(
+    name = "simple_dslx_fmt_test",
+    src = "simple.x",
 )
 
 xls_dslx_opt_ir(

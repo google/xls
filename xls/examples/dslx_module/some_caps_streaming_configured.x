@@ -33,8 +33,7 @@ impl some_caps_specialized {
     fn new
         (blocker: chan<()> in, string_input: chan<u8[REAL_LENGTH]> in,
          string_output: chan<u8[REAL_LENGTH]> out) -> Self {
-        some_caps_streaming::some_caps_streaming<REAL_LENGTH>::new(string_input, string_output).spawn(
-            );
+        some_caps_streaming::some_caps_streaming<REAL_LENGTH>::new(string_input, string_output).spawn();
         Self { blocker }
     }
 
@@ -58,8 +57,7 @@ impl manual_chan_caps_specialized {
         let (real_input_wire_out, real_input_wire_in) = chan<u8[REAL_LENGTH]>("real_input");
         let (real_output_wire_out, real_output_wire_in) = chan<u8[REAL_LENGTH]>("real_output");
         some_caps_streaming::some_caps_streaming<REAL_LENGTH>::new(
-            real_input_wire_in, real_output_wire_out).spawn(
-            );
+            real_input_wire_in, real_output_wire_out).spawn();
         Self {
             external_input_wire,
             real_proc_input_wire: real_input_wire_out,

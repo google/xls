@@ -185,8 +185,7 @@ impl Delay<DATA_WIDTH, DELAY, INIT_DATA, ADDR_WIDTH, DOUBLE_DATA_WIDTH, HALF_FLO
          ram_resp: chan<RamResp<DOUBLE_DATA_WIDTH>> in, ram_wr_comp: chan<()> in) -> Self {
         let (internal_data_s, internal_data_r) = chan<bits[DATA_WIDTH]>("even_delay");
         DelayInternal<DATA_WIDTH, DELAY, INIT_DATA, ADDR_WIDTH, DOUBLE_DATA_WIDTH, HALF_FLOOR_DELAY>::new(
-            data_in, internal_data_s, ram_req, ram_resp, ram_wr_comp).spawn(
-            );
+            data_in, internal_data_s, ram_req, ram_resp, ram_wr_comp).spawn();
         Delay0or1<DATA_WIDTH, DELAY_IS_ODD, INIT_DATA>::new(internal_data_r, data_out).spawn();
         Self { data_in, data_out, ram_req, ram_resp, ram_wr_comp }
     }
@@ -231,8 +230,7 @@ impl delay_smoke_test_even {
 
         let (data_in_s, data_in_r) = chan<u32>("data_in");
         let (data_out_s, data_out_r) = chan<u32>("data_out");
-        Delay<32, TEST0_DELAY, 3>::new(data_in_r, data_out_s, ram_req_s, ram_resp_r, ram_wr_comp_r).spawn(
-            );
+        Delay<32, TEST0_DELAY, 3>::new(data_in_r, data_out_s, ram_req_s, ram_resp_r, ram_wr_comp_r).spawn();
         Self { data_in_r: data_in_s, data_out_s: data_out_r, terminator }
     }
 
@@ -279,8 +277,7 @@ impl delay_smoke_test_odd {
 
         let (data_in_s, data_in_r) = chan<u32>("data_in");
         let (data_out_s, data_out_r) = chan<u32>("data_out");
-        Delay<32, TEST1_DELAY, 3>::new(data_in_r, data_out_s, ram_req_s, ram_resp_r, ram_wr_comp_r).spawn(
-            );
+        Delay<32, TEST1_DELAY, 3>::new(data_in_r, data_out_s, ram_req_s, ram_resp_r, ram_wr_comp_r).spawn();
         Self { data_in_r: data_in_s, data_out_s: data_out_r, terminator }
     }
 

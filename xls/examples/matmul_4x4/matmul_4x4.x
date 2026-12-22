@@ -96,8 +96,7 @@ impl matmul<ROWS, COLS> {
             unroll_for! (col, _): (u32, ()) in 0..COLS {
                 node<row, col>::new(
                     load_node_weights[row][col], from_wests[row][col], from_norths[row][col],
-                    to_easts[row][col + 1], to_souths[row + 1][col]).spawn(
-                    );
+                    to_easts[row][col + 1], to_souths[row + 1][col]).spawn();
             }(());
         }(());
         Self {

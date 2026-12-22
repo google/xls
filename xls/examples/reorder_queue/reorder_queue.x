@@ -231,8 +231,7 @@ impl reorder_queue_test {
                                  chan<(TestTag, TestT)>("queue_in_ch");
         let (ch_out_s, ch_out_r) = #[channel(depth=0)]
                                    chan<TestT>("queue_out_ch");
-        reorder_queue<TEST_T_WIDTH, TEST_BUFFER_SIZE, TEST_TAG_WIDTH>::new(ch_in_r, ch_out_s).spawn(
-            );
+        reorder_queue<TEST_T_WIDTH, TEST_BUFFER_SIZE, TEST_TAG_WIDTH>::new(ch_in_r, ch_out_s).spawn();
         Self { to_queue: ch_in_s, from_queue: ch_out_r, terminator }
     }
 

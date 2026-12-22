@@ -21,6 +21,7 @@ load("@rules_python//python:py_test.bzl", "py_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load(
     "//xls/build_rules:xls_build_defs.bzl",
+    "xls_dslx_fmt_test",
     "xls_dslx_ir",
     "xls_dslx_library",
     "xls_ir_equivalence_test",
@@ -90,6 +91,11 @@ sh_test(
 xls_dslx_library(
     name = "benchmark_main_flags_test_dslx",
     srcs = ["testdata/benchmark_main_flags_test.x"],
+)
+
+xls_dslx_fmt_test(
+    name = "benchmark_main_flags_test_dslx_fmt_test",
+    src = "testdata/benchmark_main_flags_test.x",
 )
 
 xls_dslx_ir(

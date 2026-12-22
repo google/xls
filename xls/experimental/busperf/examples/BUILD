@@ -14,7 +14,12 @@
 
 # Example design demonstrating busperf config generation; see README.md.
 
-load("//xls/build_rules:xls_build_defs.bzl", "xls_dslx_library", "xls_dslx_verilog")
+load(
+    "//xls/build_rules:xls_build_defs.bzl",
+    "xls_dslx_fmt_test",
+    "xls_dslx_library",
+    "xls_dslx_verilog",
+)
 load("//xls/experimental/busperf:build_defs.bzl", "busperf_yaml")
 
 package(
@@ -25,6 +30,11 @@ package(
 xls_dslx_library(
     name = "bottleneck_dslx",
     srcs = ["bottleneck.x"],
+)
+
+xls_dslx_fmt_test(
+    name = "bottleneck_dslx_fmt_test",
+    src = "bottleneck.x",
 )
 
 xls_dslx_verilog(

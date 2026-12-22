@@ -22,12 +22,9 @@ proc Passthrough {
     data_r: chan<u32> in;
     data_s: chan<u32> out;
 
-    config(
-        data_r: chan<u32> in,
-        data_s: chan<u32> out
-    ) { (data_r, data_s) }
+    config(data_r: chan<u32> in, data_s: chan<u32> out) { (data_r, data_s) }
 
-    init { }
+    init {  }
 
     next(state: ()) {
         let (tok, data) = recv(join(), data_r);
@@ -39,37 +36,28 @@ proc SlowConsumer<STALL_CYCLES: u32> {
     data_r: chan<u32> in;
     data_s: chan<u32> out;
 
-    config(
-        data_r: chan<u32> in,
-        data_s: chan<u32> out
-    ) { (data_r, data_s) }
+    config(data_r: chan<u32> in, data_s: chan<u32> out) { (data_r, data_s) }
 
-    init { u32:0 }
+    init { 0 }
 
     next(state: u32) {
-        let do_recv = const if STALL_CYCLES == u32:0 {
-            true
-        } else {
-            state % STALL_CYCLES == u32:0
-        };
-        let (tok, data) = recv_if(join(), data_r, do_recv, u32:0);
+        let do_recv = const if STALL_CYCLES == 0 { true } else { state % STALL_CYCLES == 0 };
+        let (tok, data) = recv_if(join(), data_r, do_recv, 0);
         let tok = send_if(tok, data_s, do_recv, data);
-        const if STALL_CYCLES == u32:0 {
-            u32:0
-        } else {
-            (state + u32:1) % STALL_CYCLES
-        }
+        const if STALL_CYCLES == 0 { 0 } else { (state + 1) % STALL_CYCLES }
     }
 }
 
 proc BottleneckNoStall {
     config(data_r: chan<u32> in, data_s: chan<u32> out) {
-        let (fifo_s, fifo_r) = chan<u32, u32:4>("fifo");
+        let (fifo_s, fifo_r) = chan<u32, 4>("fifo");
         spawn Passthrough(data_r, fifo_s);
-        spawn SlowConsumer<u32:0>(fifo_r, data_s);
+        spawn SlowConsumer<0>(fifo_r, data_s);
     }
-    init { }
-    next(state: ()) { }
+
+    init {  }
+
+    next(state: ()) {  }
 }
 
 #[test_proc]
@@ -85,7 +73,7 @@ proc BottleneckNoStallTest {
         (terminator, stim_s, resp_r)
     }
 
-    init { }
+    init {  }
 
     next(state: ()) {
         const TEST_VALUE = u32:42;
@@ -99,12 +87,14 @@ proc BottleneckNoStallTest {
 
 proc BottleneckStall {
     config(data_r: chan<u32> in, data_s: chan<u32> out) {
-        let (fifo_s, fifo_r) = chan<u32, u32:4>("fifo");
+        let (fifo_s, fifo_r) = chan<u32, 4>("fifo");
         spawn Passthrough(data_r, fifo_s);
-        spawn SlowConsumer<u32:4>(fifo_r, data_s);
+        spawn SlowConsumer<4>(fifo_r, data_s);
     }
-    init { }
-    next(state: ()) { }
+
+    init {  }
+
+    next(state: ()) {  }
 }
 
 #[test_proc]
@@ -120,7 +110,7 @@ proc BottleneckStallTest {
         (terminator, stim_s, resp_r)
     }
 
-    init { }
+    init {  }
 
     next(state: ()) {
         const TEST_VALUE = u32:42;

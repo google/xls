@@ -16,7 +16,11 @@ load("@llvm-project//mlir:tblgen.bzl", "gentbl_cc_library", "td_library")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
-load("//xls/build_rules:xls_build_defs.bzl", "xls_dslx_test")
+load(
+    "//xls/build_rules:xls_build_defs.bzl",
+    "xls_dslx_fmt_test",
+    "xls_dslx_test",
+)
 
 package(
     default_applicable_licenses = ["//:license"],
@@ -516,6 +520,11 @@ filegroup(
     name = "stdlib",
     srcs = glob(["stdlib/*.x"]),
 )
+
+[xls_dslx_fmt_test(
+    name = file.replace("stdlib/", "").replace(".x", "_dslx_fmt_test"),
+    src = file,
+) for file in glob(["stdlib/*.x"])]
 
 xls_dslx_test(
     name = "fp_ext_trunc_dslx_test",

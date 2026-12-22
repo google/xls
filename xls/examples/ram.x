@@ -285,8 +285,7 @@ impl RamModelWriteReadMaskedWriteReadTest {
         const SIZE = u32:256;
         const WORD_PARTITION_SIZE = u32:1;
         RamModel<DATA_WIDTH, SIZE, WORD_PARTITION_SIZE>::new(
-            read_req_r, read_resp_s, write_req_r, write_resp_s).spawn(
-            );
+            read_req_r, read_resp_s, write_req_r, write_resp_s).spawn();
         Self {
             read_req: read_req_s,
             read_resp: read_resp_r,
@@ -358,8 +357,7 @@ impl RamModelInitializationTest {
         const WORD_PARTITION_SIZE = u32:1;
         const INITALIZED = true;
         RamModel<DATA_WIDTH, SIZE, WORD_PARTITION_SIZE, SimultaneousReadWriteBehavior::READ_BEFORE_WRITE, INITALIZED>::new(
-            read_req_r, read_resp_s, write_req_r, write_resp_s).spawn(
-            );
+            read_req_r, read_resp_s, write_req_r, write_resp_s).spawn();
         Self { read_req: read_req_s, read_resp: read_resp_r, terminator }
     }
 
@@ -396,8 +394,7 @@ impl RamModelFourBitMaskReadWriteTest {
         const SIZE = u32:256;
         const WORD_PARTITION_SIZE = u32:4;
         RamModel<DATA_WIDTH, SIZE, WORD_PARTITION_SIZE>::new(
-            read_req_r, read_resp_s, write_req_r, write_resp_s).spawn(
-            );
+            read_req_r, read_resp_s, write_req_r, write_resp_s).spawn();
         Self {
             read_req: read_req_s,
             read_resp: read_resp_r,
@@ -466,8 +463,7 @@ impl RamModelAssertNoConflictWriteOnlyTest {
         const SIZE = u32:256;
         const WORD_PARTITION_SIZE = u32:8;
         RamModel<DATA_WIDTH, SIZE, WORD_PARTITION_SIZE, SimultaneousReadWriteBehavior::ASSERT_NO_CONFLICT>::new(
-            read_req_r, read_resp_s, write_req_r, write_resp_s).spawn(
-            );
+            read_req_r, read_resp_s, write_req_r, write_resp_s).spawn();
         Self { write_req: write_req_s, write_resp: write_resp_r, terminator }
     }
 
@@ -548,8 +544,7 @@ impl SinglePortRamModelTest {
         const DATA_WIDTH = u32:32;
         const SIZE = u32:1024;
         const WORD_PARTITION_SIZE = u32:0;
-        SinglePortRamModel<DATA_WIDTH, SIZE, WORD_PARTITION_SIZE>::new(req_r, resp_s, wr_comp_s).spawn(
-            );
+        SinglePortRamModel<DATA_WIDTH, SIZE, WORD_PARTITION_SIZE>::new(req_r, resp_s, wr_comp_s).spawn();
         Self { req_out: req_s, resp_in: resp_r, wr_comp_in: wr_comp_r, terminator }
     }
 
@@ -703,8 +698,7 @@ impl RamModel2RWTest {
         const SIZE = u32:1024;
         const WORD_PARTITION_SIZE = u32:0;
         RamModel2RW<DATA_WIDTH, SIZE, WORD_PARTITION_SIZE>::new(
-            req0_r, resp0_s, wr_comp0_s, req1_r, resp1_s, wr_comp1_s).spawn(
-            );
+            req0_r, resp0_s, wr_comp0_s, req1_r, resp1_s, wr_comp1_s).spawn();
         Self {
             req0_out: req0_s,
             resp0_in: resp0_r,

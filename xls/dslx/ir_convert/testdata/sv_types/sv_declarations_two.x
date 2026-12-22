@@ -22,8 +22,10 @@ pub type re_export_my_tuple = sv_declarations_one::my_tuple;
 
 #[sv_type("rename_sv_struct")]
 pub type rename_my_struct = sv_declarations_one::my_struct;
+
 #[sv_type("rename_sv_enum")]
 pub type rename_my_enum = sv_declarations_one::my_enum;
+
 #[sv_type("rename_sv_tuple")]
 pub type rename_my_tuple = sv_declarations_one::my_tuple;
 

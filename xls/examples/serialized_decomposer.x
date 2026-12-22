@@ -71,8 +71,7 @@ impl serialized_decomposer_smoke_test {
         let (data_out_3_s, data_out_3_r) = chan<u32>("data_out_3");
         let (data_out_4_s, data_out_4_r) = chan<u32>("data_out_4");
         serialized_decomposer::new(
-            data_in_r, data_out_1_s, data_out_2_s, data_out_3_s, data_out_4_s).spawn(
-            );
+            data_in_r, data_out_1_s, data_out_2_s, data_out_3_s, data_out_4_s).spawn();
         Self { data_in_s, data_out_1_r, data_out_2_r, data_out_3_r, data_out_4_r, terminator }
     }
 

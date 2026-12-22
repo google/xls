@@ -20,6 +20,7 @@ load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 load("@rules_python//python:py_test.bzl", "py_test")
+load("//xls/build_rules:xls_build_defs.bzl", "xls_dslx_fmt_test")
 
 package(
     default_applicable_licenses = ["//:license"],
@@ -799,6 +800,11 @@ filegroup(
     srcs = glob(["testdata/sv_types/*.x"]),
     visibility = ["//visibility:private"],
 )
+
+[xls_dslx_fmt_test(
+    name = file.replace("testdata/sv_types/", "").replace(".x", "_dslx_fmt_test"),
+    src = file,
+) for file in glob(["testdata/sv_types/*.x"])]
 
 py_test(
     name = "ir_converter_main_test",

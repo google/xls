@@ -41,7 +41,7 @@ pub fn trunc(f: F32) -> BF16 {
         let lsb = input[16:17] as u32;
 
         // 3. rounding_bias = 0x7fff + lsb
-        let rounding_bias = u32:0x7fff + lsb;
+        let rounding_bias = 0x7fff + lsb;
 
         // 4. input += rounding_bias
         let rounded_input = input + rounding_bias;
@@ -61,28 +61,28 @@ pub fn ext(f: BF16) -> F32 {
         bexp: f.bexp,
         // BF16 fraction bits go in the MSB positions of the F32 fraction.
         // Pad with zeros at the LSB end.
-        fraction: f.fraction ++ bits[F32_FRACTION_SZ - BF16_FRACTION_SZ]:0
+        fraction: f.fraction ++ bits[F32_FRACTION_SZ - BF16_FRACTION_SZ]:0,
     }
 }
 
 #[test]
 fn trunc_nan_test() {
-    let pos_qnan = BF16 { sign: u1:0, bexp: u8:0xff, fraction: u7:0x40 };
-    let neg_qnan = BF16 { sign: u1:1, bexp: u8:0xff, fraction: u7:0x40 };
+    let pos_qnan = BF16 { sign: 0, bexp: 0xff, fraction: 0x40 };
+    let neg_qnan = BF16 { sign: 1, bexp: 0xff, fraction: 0x40 };
 
     // Signaling NaN whose upper 7 fraction bits are 0 must not truncate to +/-inf.
-    assert_eq(trunc(F32 { sign: u1:0, bexp: u8:0xff, fraction: u23:0x000001 }), pos_qnan);
-    assert_eq(trunc(F32 { sign: u1:1, bexp: u8:0xff, fraction: u23:0x000001 }), neg_qnan);
+    assert_eq(trunc(F32 { sign: 0, bexp: 0xff, fraction: 0x000001 }), pos_qnan);
+    assert_eq(trunc(F32 { sign: 1, bexp: 0xff, fraction: 0x000001 }), neg_qnan);
 
     // High-payload NaN must not overflow rounding addition into +/-0.0.
-    assert_eq(trunc(F32 { sign: u1:0, bexp: u8:0xff, fraction: u23:0x7f8000 }), pos_qnan);
-    assert_eq(trunc(F32 { sign: u1:1, bexp: u8:0xff, fraction: u23:0x7f8000 }), neg_qnan);
-    assert_eq(trunc(F32 { sign: u1:0, bexp: u8:0xff, fraction: u23:0x7fffff }), pos_qnan);
-    assert_eq(trunc(F32 { sign: u1:1, bexp: u8:0xff, fraction: u23:0x7fffff }), neg_qnan);
+    assert_eq(trunc(F32 { sign: 0, bexp: 0xff, fraction: 0x7f8000 }), pos_qnan);
+    assert_eq(trunc(F32 { sign: 1, bexp: 0xff, fraction: 0x7f8000 }), neg_qnan);
+    assert_eq(trunc(F32 { sign: 0, bexp: 0xff, fraction: 0x7fffff }), pos_qnan);
+    assert_eq(trunc(F32 { sign: 1, bexp: 0xff, fraction: 0x7fffff }), neg_qnan);
 
     // Standard quiet NaNs stay quiet NaNs with preserved sign.
-    assert_eq(trunc(F32 { sign: u1:0, bexp: u8:0xff, fraction: u23:0x400000 }), pos_qnan);
-    assert_eq(trunc(F32 { sign: u1:1, bexp: u8:0xff, fraction: u23:0x400000 }), neg_qnan);
+    assert_eq(trunc(F32 { sign: 0, bexp: 0xff, fraction: 0x400000 }), pos_qnan);
+    assert_eq(trunc(F32 { sign: 1, bexp: 0xff, fraction: 0x400000 }), neg_qnan);
 }
 
 #[test]
@@ -95,22 +95,20 @@ fn trunc_and_ext_edge_cases_test() {
 
     // Round-to-nearest-even ties (LSB=0 rounds down, LSB=1 rounds up).
     assert_eq(
-        trunc(F32 { sign: u1:0, bexp: u8:127, fraction: u23:0x008000 }),
-        BF16 { sign: u1:0, bexp: u8:127, fraction: u7:0x00 });
+        trunc(F32 { sign: 0, bexp: 127, fraction: 0x008000 }),
+        BF16 { sign: 0, bexp: 127, fraction: 0x00 });
     assert_eq(
-        trunc(F32 { sign: u1:0, bexp: u8:127, fraction: u23:0x018000 }),
-        BF16 { sign: u1:0, bexp: u8:127, fraction: u7:0x02 });
+        trunc(F32 { sign: 0, bexp: 127, fraction: 0x018000 }),
+        BF16 { sign: 0, bexp: 127, fraction: 0x02 });
 
     // Max finite F32 rounds up to +inf; max subnormal F32 rounds up to min_normal BF16.
+    assert_eq(trunc(F32 { sign: 0, bexp: 0xfe, fraction: 0x7f8000 }), apfloat::inf<8, 7>(false));
     assert_eq(
-        trunc(F32 { sign: u1:0, bexp: u8:0xfe, fraction: u23:0x7f8000 }),
-        apfloat::inf<8, 7>(false));
-    assert_eq(
-        trunc(F32 { sign: u1:0, bexp: u8:0x00, fraction: u23:0x7f8000 }),
-        BF16 { sign: u1:0, bexp: u8:0x01, fraction: u7:0x00 });
+        trunc(F32 { sign: 0, bexp: 0x00, fraction: 0x7f8000 }),
+        BF16 { sign: 0, bexp: 0x01, fraction: 0x00 });
 
     // ext pads fraction with zeros.
     assert_eq(
-        ext(BF16 { sign: u1:1, bexp: u8:0x7f, fraction: u7:0x55 }),
-        F32 { sign: u1:1, bexp: u8:0x7f, fraction: u23:0x550000 });
+        ext(BF16 { sign: 1, bexp: 0x7f, fraction: 0x55 }),
+        F32 { sign: 1, bexp: 0x7f, fraction: 0x550000 });
 }

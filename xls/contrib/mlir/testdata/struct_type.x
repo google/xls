@@ -12,16 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-pub struct float32 {
-  sign: u1,
-  bexp: u8,
-  fraction: u23,
-}
+pub struct float32 { sign: u1, bexp: u8, fraction: u23 }
 
-pub fn int_to_float(x: s32) -> float32 {
-  float32 {sign: u1:1, bexp: u8:0x10, fraction: u23:0xbeef}
-}
+pub fn int_to_float(x: s32) -> float32 { float32 { sign: 1, bexp: 0x10, fraction: 0xbeef } }
 
-pub fn float_to_int(x: float32) -> s32 {
-  s32:0xbeef
-}
+pub fn float_to_int(x: float32) -> s32 { 0xbeef }

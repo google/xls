@@ -14,6 +14,7 @@
 
 load(
     "//xls/build_rules:xls_build_defs.bzl",
+    "xls_dslx_fmt_test",
     "xls_dslx_ir",
     "xls_dslx_library",
 )
@@ -31,6 +32,11 @@ package(
 xls_dslx_library(
     name = "execute_alu_dslx",
     srcs = ["execute_alu.x"],
+)
+
+xls_dslx_fmt_test(
+    name = "execute_alu_dslx_fmt_test",
+    src = "execute_alu.x",
 )
 
 xls_dslx_ir(

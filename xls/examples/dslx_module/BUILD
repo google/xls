@@ -18,6 +18,7 @@ load(
     "//xls/build_rules:xls_build_defs.bzl",
     "PROC_WRAPPER_TYPE",
     "cc_xls_ir_wrapper",
+    "xls_dslx_fmt_test",
     "xls_dslx_ir",
     "xls_dslx_library",
     "xls_dslx_opt_ir",
@@ -59,6 +60,11 @@ xls_dslx_library(
     name = "some_caps_streaming_configured",
     srcs = ["some_caps_streaming_configured.x"],
     deps = [":capitalize_module"],
+)
+
+xls_dslx_fmt_test(
+    name = "some_caps_streaming_configured_dslx_fmt_test",
+    src = "some_caps_streaming_configured.x",
 )
 
 xls_dslx_ir(

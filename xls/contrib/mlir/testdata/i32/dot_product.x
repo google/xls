@@ -16,17 +16,12 @@ import std;
 
 // Calculates the dot product of fixed-point vectors a and b.
 pub fn dot_product_fixed<BITCOUNT: u32, VECTOR_LENGTH: u32>
-  (a: sN[BITCOUNT][VECTOR_LENGTH], b: sN[BITCOUNT][VECTOR_LENGTH])
-  -> sN[BITCOUNT]{
+    (a: sN[BITCOUNT][VECTOR_LENGTH], b: sN[BITCOUNT][VECTOR_LENGTH]) -> sN[BITCOUNT] {
+    for (idx, acc): (u32, sN[BITCOUNT]) in 0..VECTOR_LENGTH {
 
-  for(idx, acc): (u32, sN[BITCOUNT])
-    in u32:0..VECTOR_LENGTH {
-
-    let partial_product = a[idx] * b[idx];
-    acc + partial_product
-  } (sN[BITCOUNT]:0)
+        let partial_product = a[idx] * b[idx];
+        acc + partial_product
+    }(0)
 }
 
-fn dot_product_fixed_test(a : s32[4], b: s32[4]) -> s32 {
-   dot_product_fixed<u32:32, u32:4>(a, b)
-}
+fn dot_product_fixed_test(a: s32[4], b: s32[4]) -> s32 { dot_product_fixed<32, 4>(a, b) }

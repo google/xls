@@ -22,20 +22,20 @@ fn test_arbitrary(x: u32) -> bool {
 
 #[fuzz_test(domains=`u32:10..20`)]
 fn test_range(x: u32) -> bool {
-    x >= u32:10 && x < u32:20
+    x >= 10 && x < 20
 }
 
 #[fuzz_test(domains=`[u32:5, 10, 15]`)]
 fn test_element_of(x: u32) -> bool {
-    x == u32:5 || x == u32:10 || x == u32:15
+    x == 5 || x == 10 || x == 15
 }
 
 #[fuzz_test(domains=`(u32:0..10, [u8:1, 2])`)]
 fn test_tuple(t: (u32, u8)) -> bool {
-    t.0 <= u32:10 && (t.1 == u8:1 || t.1 == u8:2)
+    t.0 <= 10 && (t.1 == 1 || t.1 == 2)
 }
 
 #[fuzz_test(domains=`(u32:0..10,)`)]
-fn test_1_tuple(t: (u32,)) -> bool {
-    t.0 <= u32:10
+fn test_1_tuple(t: (u32)) -> bool {
+    t.0 <= 10
 }

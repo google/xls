@@ -14,6 +14,7 @@
 
 load(
     "//xls/build_rules:xls_build_defs.bzl",
+    "xls_dslx_fmt_test",
     "xls_dslx_library",
     "xls_dslx_test",
     "xls_dslx_verilog",
@@ -28,6 +29,11 @@ xls_dslx_library(
     srcs = [
         "reorder_queue.x",
     ],
+)
+
+xls_dslx_fmt_test(
+    name = "reorder_queue_dslx_fmt_test",
+    src = "reorder_queue.x",
 )
 
 xls_dslx_test(
