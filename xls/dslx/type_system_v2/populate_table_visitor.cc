@@ -2114,10 +2114,24 @@ class PopulateInferenceTableVisitor : public PopulateTableVisitor,
     }
     XLS_RETURN_IF_ERROR(ValidateStructLetFields(*node, *ref->def));
 
-    // In `let S { x } = make_s(i);`, resolve the call before projecting
-    // from its result (e.g. S<8>). Sharing the RHS variable with bare S
-    // would require its parametrics too early. In contrast, an explicit
-    // `let S<8> { x } = S { x: 1 };` must constrain the RHS literal.
+    // For a parametric Point<N>, consider:
+    //   let Point { y: row, z: _, x } = make_point(x);
+    //
+    // HandleLet passes in T0, the variable for the RHS, and assigns the
+    // returned variable T1 to the let and pattern. Before visiting the RHS:
+    //   Node                        Annotation    Variable
+    //   --------------------------------------------------
+    //   make_point(x)                             T0
+    //   let                         var:T0        T1
+    //   Point { y: row, z: _, x }   Point         T1
+    //   row                         T1.y          M0
+    //   _                           T1.z          M1
+    //   x                           T1.x          M2
+    //
+    // Sharing T0 with bare Point would require N before we know the call's
+    // return type. Instead, the var:T0 annotation on the let supplies T1 with
+    // the result (e.g. Point<8>) once the call resolves. An explicit Point<8>
+    // pattern shares T0 with the RHS so it can constrain literal types there.
     if (let->type_annotation() == nullptr && ref->def->IsParametric() &&
         ref->parametrics.empty()) {
       XLS_RETURN_IF_ERROR(table_.SetTypeAnnotation(
