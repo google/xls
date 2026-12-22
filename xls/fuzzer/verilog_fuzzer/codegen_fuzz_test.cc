@@ -24,10 +24,15 @@
 #include "absl/status/statusor.h"
 #include "xls/codegen_v_1_5/block_conversion_pass_pipeline.h"
 #include "xls/common/status/matchers.h"
+#include "xls/common/status/status_macros.h"
 #include "xls/fuzzer/ir_fuzzer/ir_fuzz_domain.h"
 #include "xls/fuzzer/verilog_fuzzer/verilog_fuzz_domain.h"
+#include "xls/ir/bits.h"
+#include "xls/ir/function.h"
 #include "xls/ir/function_builder.h"
 #include "xls/ir/ir_parser.h"
+#include "xls/ir/node.h"
+#include "xls/ir/op.h"
 #include "xls/ir/package.h"
 #include "xls/tools/codegen_flags.pb.h"
 #include "xls/tools/scheduling_options_flags.pb.h"
@@ -42,6 +47,7 @@ using ::testing::AnyOf;
 using ::testing::HasSubstr;
 using ::testing::IsEmpty;
 using ::testing::Not;
+using ::testing::SizeIs;
 
 MATCHER_P(HasVerilogText, text,
           absl::StrCat("Expected verilog text to match ",
@@ -161,6 +167,77 @@ TEST(CodegenFuzzTest, ZeroWidthReservedKeywordOutputPortNameRegression) {
       .codegen_options = codegen_options,
   };
   EXPECT_THAT(verilog.GenerateVerilog(), IsOk());
+}
+
+// Builds a package where the callee appears before the top function in
+// package->functions(), matching GenIrNodesPass order.
+absl::StatusOr<std::shared_ptr<Package>> MakeMultiFunctionPackageWithInvoke() {
+  auto package = std::make_shared<Package>("FuzzTest");
+  FunctionBuilder callee_fb("child_function_1", package.get());
+  BValue a = callee_fb.Param("callee_in", package->GetBitsType(8));
+  callee_fb.Add(a, callee_fb.Literal(UBits(1, 8)));
+  XLS_ASSIGN_OR_RETURN(Function * callee, callee_fb.Build());
+
+  FunctionBuilder top_fb("FuzzTest", package.get());
+  BValue x = top_fb.Param("top_in", package->GetBitsType(8));
+  top_fb.Invoke({x}, callee);
+  XLS_ASSIGN_OR_RETURN(Function * top, top_fb.Build());
+  XLS_RETURN_IF_ERROR(package->SetTop(top));
+  return package;
+}
+
+TEST(CodegenFuzzTest, MultiFunctionPackageWithInvokeCombinational) {
+  XLS_ASSERT_OK_AND_ASSIGN(std::shared_ptr<Package> package,
+                           MakeMultiFunctionPackageWithInvoke());
+  CodegenFlagsProto codegen_options = DefaultCodegenOptions();
+  codegen_options.set_generator(GeneratorKind::GENERATOR_KIND_COMBINATIONAL);
+
+  VerilogGenerator verilog = VerilogGenerator{
+      .package = std::move(package),
+      .scheduling_options = DefaultSchedulingOptions(),
+      .codegen_options = codegen_options,
+  };
+  EXPECT_THAT(verilog.GenerateVerilog(),
+              IsOkAndHolds(HasVerilogText(HasSubstr("top_in"))));
+}
+
+TEST(CodegenFuzzTest, MultiFunctionPackageWithInvokeZeroOptLevel) {
+  XLS_ASSERT_OK_AND_ASSIGN(std::shared_ptr<Package> package,
+                           MakeMultiFunctionPackageWithInvoke());
+  SchedulingOptionsFlagsProto scheduling_options = DefaultSchedulingOptions();
+  scheduling_options.set_opt_level(0);
+  CodegenFlagsProto codegen_options = DefaultCodegenOptions();
+  codegen_options.set_generator(GeneratorKind::GENERATOR_KIND_PIPELINE);
+
+  VerilogGenerator verilog = VerilogGenerator{
+      .package = std::move(package),
+      .scheduling_options = scheduling_options,
+      .codegen_options = codegen_options,
+  };
+  EXPECT_THAT(verilog.GenerateVerilog(),
+              IsOkAndHolds(HasVerilogText(HasSubstr("top_in"))));
+}
+
+TEST(CodegenFuzzTest, PrepareForCodegenInlinesAndPrunesDeadFunctions) {
+  XLS_ASSERT_OK_AND_ASSIGN(std::shared_ptr<Package> package,
+                           MakeMultiFunctionPackageWithInvoke());
+  FunctionBuilder dead_fb("dead_helper", package.get());
+  dead_fb.Literal(UBits(42, 8));
+  XLS_ASSERT_OK(dead_fb.Build().status());
+
+  VerilogGenerator verilog = VerilogGenerator{
+      .package = std::move(package),
+      .scheduling_options = DefaultSchedulingOptions(),
+      .codegen_options = DefaultCodegenOptions(),
+  };
+  XLS_ASSERT_OK(verilog.PrepareForCodegen());
+
+  EXPECT_THAT(verilog.package->functions(), SizeIs(1));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * top, verilog.package->GetTopAsFunction());
+  EXPECT_EQ(top->name(), "FuzzTest");
+  for (Node* node : top->nodes()) {
+    EXPECT_NE(node->op(), Op::kInvoke);
+  }
 }
 
 }  // namespace

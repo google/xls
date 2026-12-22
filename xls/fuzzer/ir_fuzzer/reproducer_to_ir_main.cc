@@ -30,7 +30,6 @@
 #include "xls/fuzzer/ir_fuzzer/fuzzer_arg_list.pb.h"
 #include "xls/fuzzer/ir_fuzzer/reproducer_repo_files.h"
 #include "xls/fuzzer/ir_fuzzer/reproducer_to_ir.h"
-#include "xls/ir/function.h"
 #include "xls/ir/value.h"
 #include "xls/tests/testvector.pb.h"
 
@@ -66,8 +65,6 @@ absl::Status RealMain(std::string_view file_v) {
   }
   XLS_ASSIGN_OR_RETURN(std::string repro, GetFileContents(file), _ << file);
   XLS_ASSIGN_OR_RETURN(auto pkg, FuzzerReproToIr(repro, num_args));
-  Function* the_function = pkg->functions().front().get();
-  XLS_RETURN_IF_ERROR(pkg->SetTop(the_function));
   XLS_ASSIGN_OR_RETURN(auto args, FuzzerReproToValues(repro, num_args));
   XLS_RETURN_IF_ERROR(
       SetFileContents(absl::GetFlag(FLAGS_ir_out), pkg->DumpIr()));

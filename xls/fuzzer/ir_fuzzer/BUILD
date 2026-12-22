@@ -57,6 +57,7 @@ cc_test(
     srcs = ["ir_fuzz_test.cc"],
     shard_count = 3,
     deps = [
+        ":fuzz_program_cc_proto",
         ":ir_fuzz_domain",
         ":ir_fuzz_test_library",
         "//xls/common:xls_gunit_main",
@@ -327,7 +328,6 @@ cc_binary(
         "//xls/common/file:filesystem",
         "//xls/common/status:ret_check",  # build_cleaner: keep
         "//xls/common/status:status_macros",
-        "//xls/ir",
         "//xls/ir:value",
         "//xls/tests:testvector_cc_proto",
         "@abseil-cpp//absl/flags:flag",

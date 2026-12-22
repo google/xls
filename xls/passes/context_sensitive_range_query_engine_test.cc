@@ -1844,8 +1844,7 @@ MATCHER_P(IntervalTreeCompatible, base,
                                      bool_ltt.elements(), result_listener);
 }
 void ContextIsBoundedByBaseRange(std::shared_ptr<Package> p) {
-  ASSERT_GE(p->functions().size(), 1);
-  Function* f = p->functions().front().get();
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, p->GetTopAsFunction());
   ContextSensitiveRangeQueryEngine ctx;
   XLS_ASSERT_OK(ctx.Populate(f));
   RangeQueryEngine rqe;
