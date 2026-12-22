@@ -1558,21 +1558,30 @@ xls::SourceInfo CCParser::GetLoc(const clang::PresumedLoc& loc) {
     return xls::SourceInfo();
   }
 
-  std::filesystem::path path = loc.getFilename();
-  absl::StatusOr<std::filesystem::path> current_path =
-      xls::GetCurrentDirectory();
-  if (current_path.ok()) {
-    path = path.lexically_proximate(*current_path);
+  const char* filename = loc.getFilename();
+  if (filename == nullptr) {
+    return xls::SourceInfo();
   }
-  auto found = file_numbers_.find(path.string());
+  const std::string_view raw_filename(filename);
 
   int id = 0;
-
-  if (found == file_numbers_.end()) {
-    id = next_file_number_++;
-    file_numbers_[path.string()] = id;
+  if (auto cached = raw_filename_to_fileno_.find(raw_filename);
+      cached != raw_filename_to_fileno_.end()) {
+    id = cached->second;
   } else {
-    id = found->second;
+    if (cached_cwd_.empty()) {
+      cached_cwd_ = xls::GetCurrentDirectory().value_or("__UNKNOWN_CWD__/");
+    }
+
+    const std::filesystem::path path =
+        std::filesystem::path(raw_filename).lexically_proximate(cached_cwd_);
+    auto [it, inserted] =
+        file_numbers_.try_emplace(path.string(), next_file_number_);
+    if (inserted) {
+      ++next_file_number_;
+    }
+    id = it->second;
+    raw_filename_to_fileno_.emplace(raw_filename, id);
   }
 
   return xls::SourceInfo(xls::SourceLocation(xls::Fileno(id),

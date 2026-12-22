@@ -15,11 +15,14 @@
 #include "xls/contrib/xlscc/cc_parser.h"
 
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
+#include "absl/container/flat_hash_map.h"
 #include "absl/log/check.h"
 #include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
@@ -32,11 +35,15 @@
 #include "clang/include/clang/AST/Stmt.h"
 #include "clang/include/clang/AST/StmtCXX.h"
 #include "clang/include/clang/Basic/LLVM.h"
+#include "clang/include/clang/Basic/SourceLocation.h"
 #include "llvm/include/llvm/Support/Casting.h"
+#include "xls/common/file/filesystem.h"
 #include "xls/common/status/matchers.h"
 #include "xls/contrib/xlscc/metadata_output.pb.h"
 #include "xls/contrib/xlscc/unit_tests/unit_test.h"
 #include "xls/ir/channel.h"
+#include "xls/ir/fileno.h"
+#include "xls/ir/package.h"
 #include "xls/ir/source_location.h"
 
 namespace {
@@ -1553,6 +1560,122 @@ TEST_F(CCParserTest, AsapAttrOnRangeBasedForLoop) {
       GetAttributedStmtInFunction<clang::CXXForRangeStmt>(top_ptr);
   ASSERT_NE(attributed, nullptr);
   ExpectAnnotateWithoutArgs(attributed->getAttrs(), "xlscc_asap");
+}
+
+TEST_F(CCParserTest, GetLocRespectsLineDirectives) {
+  xlscc::CCParser parser;
+  constexpr std::string_view cpp_src = R"(
+    #pragma hls_top
+    int foo(int a, int b) {
+#line 100 "virtual_a.cc"
+      int x = a + 1;
+#line 200 "virtual_b.cc"
+      int y = b + 2;
+#line 105 "virtual_a.cc"
+      return x + y;
+    }
+  )";
+
+  XLS_ASSERT_OK(ScanTempFileWithContent(cpp_src, {}, &parser));
+  XLS_ASSERT_OK_AND_ASSIGN(const clang::FunctionDecl* top_fn,
+                           parser.GetTopFunction());
+  ASSERT_NE(top_fn, nullptr);
+  ASSERT_NE(top_fn->getBody(), nullptr);
+
+  std::vector<const clang::Stmt*> stmts(top_fn->getBody()->child_begin(),
+                                        top_fn->getBody()->child_end());
+  ASSERT_EQ(stmts.size(), 3);
+
+  const xls::SourceInfo fn_loc = parser.GetLoc(*top_fn);
+  const xls::SourceInfo loc_a1 = parser.GetLoc(*stmts[0]);
+  const xls::SourceInfo loc_b = parser.GetLoc(*stmts[1]);
+  const xls::SourceInfo loc_a2 = parser.GetLoc(*stmts[2]);
+  ASSERT_EQ(fn_loc.locations.size(), 1);
+  ASSERT_EQ(loc_a1.locations.size(), 1);
+  ASSERT_EQ(loc_b.locations.size(), 1);
+  ASSERT_EQ(loc_a2.locations.size(), 1);
+
+  EXPECT_EQ(loc_a1.locations[0].fileno(), loc_a2.locations[0].fileno());
+  EXPECT_NE(loc_a1.locations[0].fileno(), loc_b.locations[0].fileno());
+  EXPECT_NE(loc_a1.locations[0].fileno(), fn_loc.locations[0].fileno());
+  EXPECT_EQ(static_cast<int32_t>(loc_a1.locations[0].lineno()), 100);
+  EXPECT_EQ(static_cast<int32_t>(loc_b.locations[0].lineno()), 200);
+  EXPECT_EQ(static_cast<int32_t>(loc_a2.locations[0].lineno()), 105);
+
+  xlscc_metadata::MetadataOutput output;
+  parser.AddSourceInfoToMetadata(output);
+  ASSERT_EQ(output.sources_size(), 3);
+  absl::flat_hash_map<int32_t, std::string> path_by_num;
+  for (const xlscc_metadata::SourceName& src : output.sources()) {
+    path_by_num[src.number()] = src.path();
+  }
+  EXPECT_EQ(path_by_num[static_cast<int32_t>(loc_a1.locations[0].fileno())],
+            "virtual_a.cc");
+  EXPECT_EQ(path_by_num[static_cast<int32_t>(loc_b.locations[0].fileno())],
+            "virtual_b.cc");
+}
+
+TEST_F(CCParserTest,
+       GetLocCachesByContentReusesNormalizedFilenoAndHandlesEdgeCases) {
+  xlscc::CCParser parser;
+  EXPECT_TRUE(parser.GetLoc(clang::PresumedLoc()).Empty());
+
+  XLS_ASSERT_OK_AND_ASSIGN(const std::filesystem::path cwd,
+                           xls::GetCurrentDirectory());
+  char buf[32] = "alpha_1.cc";
+  const std::string same_name_copy = "alpha_1.cc";
+  const std::string abs_path = (cwd / "alpha_1.cc").string();
+
+  const xls::SourceInfo loc1 = parser.GetLoc(clang::PresumedLoc(
+      buf, clang::FileID(), /*Ln=*/10, /*Co=*/2, clang::SourceLocation()));
+  const xls::SourceInfo loc2 = parser.GetLoc(
+      clang::PresumedLoc(same_name_copy.c_str(), clang::FileID(), /*Ln=*/11,
+                         /*Co=*/4, clang::SourceLocation()));
+  const xls::SourceInfo loc_abs1 = parser.GetLoc(
+      clang::PresumedLoc(abs_path.c_str(), clang::FileID(), /*Ln=*/12, /*Co=*/6,
+                         clang::SourceLocation()));
+  const xls::SourceInfo loc_abs2 = parser.GetLoc(
+      clang::PresumedLoc(abs_path.c_str(), clang::FileID(), /*Ln=*/13, /*Co=*/8,
+                         clang::SourceLocation()));
+
+  // Mutate the same buffer in place to verify lookup keys on string content,
+  // not raw `const char*` address.
+  buf[6] = '2';
+  const xls::SourceInfo loc_other = parser.GetLoc(clang::PresumedLoc(
+      buf, clang::FileID(), /*Ln=*/20, /*Co=*/1, clang::SourceLocation()));
+
+  const xls::SourceInfo loc_empty1 = parser.GetLoc(clang::PresumedLoc(
+      "", clang::FileID(), /*Ln=*/7, /*Co=*/3, clang::SourceLocation()));
+  const xls::SourceInfo loc_empty2 = parser.GetLoc(clang::PresumedLoc(
+      "", clang::FileID(), /*Ln=*/8, /*Co=*/5, clang::SourceLocation()));
+
+  ASSERT_EQ(loc1.locations.size(), 1);
+  ASSERT_EQ(loc2.locations.size(), 1);
+  ASSERT_EQ(loc_abs1.locations.size(), 1);
+  ASSERT_EQ(loc_abs2.locations.size(), 1);
+  ASSERT_EQ(loc_other.locations.size(), 1);
+  ASSERT_EQ(loc_empty1.locations.size(), 1);
+  ASSERT_EQ(loc_empty2.locations.size(), 1);
+
+  const xls::Fileno alpha1_fileno = loc1.locations[0].fileno();
+  EXPECT_EQ(loc2.locations[0].fileno(), alpha1_fileno);
+  EXPECT_EQ(loc_abs1.locations[0].fileno(), alpha1_fileno);
+  EXPECT_EQ(loc_abs2.locations[0].fileno(), alpha1_fileno);
+  EXPECT_EQ(static_cast<int32_t>(loc2.locations[0].lineno()), 11);
+  EXPECT_EQ(static_cast<int32_t>(loc2.locations[0].colno()), 4);
+
+  EXPECT_NE(loc_other.locations[0].fileno(), alpha1_fileno);
+  EXPECT_EQ(loc_empty1.locations[0].fileno(), loc_empty2.locations[0].fileno());
+  EXPECT_NE(loc_empty1.locations[0].fileno(), alpha1_fileno);
+  EXPECT_EQ(static_cast<int32_t>(loc_empty1.locations[0].lineno()), 7);
+  EXPECT_EQ(static_cast<int32_t>(loc_empty1.locations[0].colno()), 3);
+
+  xls::Package pkg("loc_test");
+  parser.AddSourceInfoToPackage(pkg);
+  EXPECT_EQ(pkg.fileno_to_name().size(), 3);
+  EXPECT_EQ(pkg.GetFilename(alpha1_fileno), "alpha_1.cc");
+  EXPECT_EQ(pkg.GetFilename(loc_other.locations[0].fileno()), "alpha_2.cc");
+  EXPECT_EQ(pkg.GetFilename(loc_empty1.locations[0].fileno()), "");
 }
 
 }  // namespace
