@@ -367,6 +367,9 @@ place_and_route(
 xls_benchmark_ir(
     name = "riscv_simple_benchmark_ir",
     src = ":riscv_simple.ir",
+    benchmark_ir_args = {
+        "delay_model": "asap7",
+    },
     tags = ["optonly"],
 )
 

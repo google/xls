@@ -650,6 +650,34 @@ Examples:
 | <a id="xls_benchmark_ir-kwargs"></a>kwargs |  <p align="center"> - </p>   |  none |
 
 
+<a id="xls_benchmark_synth"></a>
+
+## xls_benchmark_synth
+
+<pre>
+load("//xls/build_rules:xls_build_defs.bzl", "xls_benchmark_synth")
+
+xls_benchmark_synth(<a href="#xls_benchmark_synth-name">name</a>, <a href="#xls_benchmark_synth-deps">deps</a>, <a href="#xls_benchmark_synth-top_module">top_module</a>, <a href="#xls_benchmark_synth-standard_cells">standard_cells</a>, <a href="#xls_benchmark_synth-synth_target">synth_target</a>, <a href="#xls_benchmark_synth-synth_name">synth_name</a>, <a href="#xls_benchmark_synth-tags">tags</a>,
+                    <a href="#xls_benchmark_synth-exec_properties">exec_properties</a>)
+</pre>
+
+Creates a synthesis benchmark target for (System)Verilog libraries.
+
+**PARAMETERS**
+
+
+| Name  | Description | Default Value |
+| :------------- | :------------- | :------------- |
+| <a id="xls_benchmark_synth-name"></a>name |  A unique name for this target.   |  none |
+| <a id="xls_benchmark_synth-deps"></a>deps |  Verilog library targets to synthesize.   |  `None` |
+| <a id="xls_benchmark_synth-top_module"></a>top_module |  Name of the top-level module to synthesize.   |  `None` |
+| <a id="xls_benchmark_synth-standard_cells"></a>standard_cells |  Optional label for the standard-cell library to target. Uses the backend default when omitted.   |  `None` |
+| <a id="xls_benchmark_synth-synth_target"></a>synth_target |  Optional existing synthesis target to reuse when supported by the configured backend.   |  `None` |
+| <a id="xls_benchmark_synth-synth_name"></a>synth_name |  Optional name for an intermediate synthesis target created when `synth_target` is omitted.   |  `None` |
+| <a id="xls_benchmark_synth-tags"></a>tags |  Optional list of tags applied to the generated target(s).   |  `None` |
+| <a id="xls_benchmark_synth-exec_properties"></a>exec_properties |  Optional execution properties dictionary forwarded to the synthesis action when supported by the configured backend.   |  `None` |
+
+
 <a id="xls_diff_test"></a>
 
 ## xls_diff_test
