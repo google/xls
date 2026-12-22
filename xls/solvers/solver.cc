@@ -49,6 +49,9 @@ namespace xls::solvers {
 /* static */ Predicate Predicate::IsEqualTo(Node* other) {
   return Predicate(PredicateKind::kEqualToNode, other);
 }
+/* static */ Predicate Predicate::IsEqualTo(Value value) {
+  return Predicate(PredicateKind::kEqualToValue, std::move(value));
+}
 /* static */ Predicate Predicate::IsExclusiveWith(Node* other) {
   return Predicate(PredicateKind::kExclusiveWithNode, other);
 }
@@ -79,6 +82,9 @@ Predicate::Predicate(PredicateKind kind) : kind_(kind) {}
 Predicate::Predicate(PredicateKind kind, Node* node)
     : kind_(kind), node_(node) {}
 
+Predicate::Predicate(PredicateKind kind, Value ir_value)
+    : kind_(kind), ir_value_(std::move(ir_value)) {}
+
 Predicate::Predicate(PredicateKind kind, Node* node, Bits value)
     : kind_(kind), node_(node), value_(std::move(value)) {}
 
@@ -96,6 +102,11 @@ Node* Predicate::node() const {
 const Bits& Predicate::value() const {
   CHECK(value_.has_value());
   return value_.value();
+}
+
+const Value& Predicate::ir_value() const {
+  CHECK(ir_value_.has_value());
+  return ir_value_.value();
 }
 
 TernaryTreeView Predicate::ternaries() const {
@@ -116,6 +127,8 @@ std::string Predicate::ToString() const {
       return "ne zero";
     case PredicateKind::kEqualToNode:
       return absl::StrCat("eq ", node()->GetName());
+    case PredicateKind::kEqualToValue:
+      return absl::StrCat("eq ", ir_value_->ToString());
     case PredicateKind::kExclusiveWithNode:
       return absl::StrCat("nand ", node()->GetName());
     case PredicateKind::kUnsignedGreaterOrEqual:

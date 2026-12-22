@@ -488,9 +488,10 @@ absl::StatusOr<Z3_ast> ComputeNe(Z3_context ctx, Z3_ast lhs, Z3_ast rhs,
           operand_type,
           [&](Type* leaf_type,
               absl::Span<int64_t const> indices) -> absl::StatusOr<Z3_ast> {
-            if (leaf_type->IsBits() &&
-                leaf_type->AsBitsOrDie()->bit_count() == 0) {
-              // All 0-bit values are equal to one another.
+            if (leaf_type->IsToken() ||
+                (leaf_type->IsBits() &&
+                 leaf_type->AsBitsOrDie()->bit_count() == 0)) {
+              // All tokens and 0-bit values are equal to one another.
               return Z3_mk_int(ctx, 0, Z3_mk_bv_sort(ctx, 1));
             }
             XLS_ASSIGN_OR_RETURN(
@@ -1906,6 +1907,22 @@ absl::StatusOr<Z3_ast> IrTranslator::PredicateToAssertion(const Predicate& p,
       }
       Z3_ast b = value;
       assertion = t.EqBool(a, b);
+      XLS_RETURN_IF_ERROR(seh.status());
+      break;
+    }
+    case PredicateKind::kEqualToValue: {
+      if (!ValueConformsToType(p.ir_value(), a_node->GetType())) {
+        return absl::InvalidArgumentError(
+            absl::StrFormat("Value %s does not conform to type %s of node %s",
+                            p.ir_value().ToString(),
+                            a_node->GetType()->ToString(), a_node->ToString()));
+      }
+      ScopedErrorHandler seh(ctx());
+      XLS_ASSIGN_OR_RETURN(
+          Z3_ast b, TranslateLiteralValue(a_node->GetType(), p.ir_value()));
+      XLS_ASSIGN_OR_RETURN(Z3_ast ne,
+                           ComputeNe(ctx_, a, b, a_node->GetType(), t));
+      assertion = t.EqZeroBool(ne);
       XLS_RETURN_IF_ERROR(seh.status());
       break;
     }

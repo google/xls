@@ -80,6 +80,7 @@ enum class PredicateKind : uint8_t {
   kEqualToZero,                // subject is zero
   kNotEqualToZero,             // subject is not zero
   kEqualToNode,                // subject and node are equal
+  kEqualToValue,               // subject equals a given constant Value
   kExclusiveWithNode,          // at least one of subject and node is zero
   kUnsignedGreaterOrEqual,     // subject >= some given (constant) value
   kUnsignedLessOrEqual,        // subject <= some given (constant) value
@@ -97,6 +98,9 @@ class Predicate {
  public:
   // Returns a predicate that is true iff the subject is equal to `other`.
   static Predicate IsEqualTo(Node* other);
+
+  // Returns a predicate that is true iff the subject is equal to `value`.
+  static Predicate IsEqualTo(Value value);
 
   // Returns a predicate that is true iff the subject is never true at the same
   // time as `other`.
@@ -130,6 +134,9 @@ class Predicate {
   // `my_bits`.
   const Bits& value() const;
 
+  // For `Predicate::IsEqualTo(Value)`, returns the target IR value.
+  const Value& ir_value() const;
+
   // For predicates that have a ternary tree as part of the predicate payload
   // (e.g., `Predicate::IsCompatibleWith(ternary)`), returns the ternary tree
   // (`ternary` in this example).
@@ -145,6 +152,7 @@ class Predicate {
  private:
   explicit Predicate(PredicateKind kind);
   Predicate(PredicateKind kind, Node* node);
+  Predicate(PredicateKind kind, Value ir_value);
   Predicate(PredicateKind kind, Node* node, Bits value);
   Predicate(PredicateKind kind, SharedTernaryTree ternaries);
   Predicate(PredicateKind kind, IntervalSetTree intervals);
@@ -152,6 +160,7 @@ class Predicate {
   PredicateKind kind_;
   std::optional<Node*> node_;
   std::optional<Bits> value_;
+  std::optional<Value> ir_value_;
   std::optional<TernaryTree> ternaries_;
   std::optional<IntervalSetTree> intervals_;
 };

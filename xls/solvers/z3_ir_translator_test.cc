@@ -42,9 +42,6 @@
 #include "xls/common/status/matchers.h"
 #include "xls/common/status/ret_check.h"
 #include "xls/common/status/status_macros.h"
-#include "xls/data_structures/inline_bitmap.h"
-#include "xls/data_structures/leaf_type_tree.h"
-#include "xls/fuzzer/ir_fuzzer/ir_fuzz_domain.h"
 #include "xls/interpreter/ir_interpreter.h"
 #include "xls/ir/bits.h"
 #include "xls/ir/bits_ops.h"
@@ -61,12 +58,8 @@
 #include "xls/ir/source_location.h"
 #include "xls/ir/value.h"
 #include "xls/ir/value_builder.h"
-#include "xls/ir/value_flattening.h"
 #include "xls/ir/value_utils.h"
-#include "xls/passes/dfe_pass.h"
-#include "xls/passes/inlining_pass.h"
-#include "xls/passes/optimization_pass.h"
-#include "xls/passes/pass_base.h"
+#include "xls/solvers/ir_translator_fuzz_testutils.h"
 #include "xls/solvers/prover_matchers.h"
 #include "xls/solvers/solver.h"
 #include "xls/solvers/z3_utils.h"
@@ -3185,114 +3178,34 @@ TEST_F(Z3IrTranslatorTest, EquivArrayIndex) {
                                "Unable to emit smtlib"));
 }
 
-void Z3TranslationTest(std::shared_ptr<Package> package) {
-  // Get all the possible values this function can return.
-  // FunctionInterpreter interp();
-  XLS_ASSERT_OK_AND_ASSIGN(Function * f, package->GetTopAsFunction());
-  XLS_ASSERT_OK_AND_ASSIGN(
-      ProverResult res,
-      TryProve(f, f->return_value(), Predicate::NotEqualToZero(),
-               absl::InfiniteDuration()));
-  EXPECT_THAT(res, IsProvenTrue()) << f->DumpIr(
-      solvers::CounterExampleAnnotator(std::get<solvers::ProvenFalse>(res)));
-}
-namespace {
-absl::Status AddResultChecks(std::shared_ptr<Package> package) {
-  XLS_ASSIGN_OR_RETURN(Function * func, package->GetTopAsFunction());
-  LeafTypeTree<absl::flat_hash_set<Bits>> possible_return_values(
-      func->return_type(), absl::flat_hash_set<Bits>{});
-  int64_t num_inputs = 0;
-  for (Param* param : func->params()) {
-    num_inputs += param->GetType()->GetFlatBitCount();
-  }
-  CHECK_LE(num_inputs, 20) << func->DumpIr();
-  for (int64_t i = 0; i < (1 << num_inputs); ++i) {
-    auto bits = UBits(i, num_inputs);
-    auto it = bits.begin();
-    absl::flat_hash_map<Node*, Value> node_values;
-    for (Param* param : func->params()) {
-      InlineBitmap value_bits(param->GetType()->GetFlatBitCount());
-      for (int j = 0; j < param->GetType()->GetFlatBitCount(); ++j) {
-        value_bits.Set(j, *it);
-        ++it;
-      }
-      XLS_ASSIGN_OR_RETURN(
-          Value val,
-          UnflattenBitsToValue(Bits::FromBitmap(std::move(value_bits)),
-                               param->GetType()));
-      node_values[param] = val;
-    }
-    FunctionInterpreter interp(&node_values, nullptr);
-    XLS_RETURN_IF_ERROR(func->Accept(&interp));
-    XLS_ASSIGN_OR_RETURN(
-        LeafTypeTree<Bits> ltt,
-        ValueToBitsLeafTypeTree(node_values.at(func->return_value()),
-                                func->return_type()));
-    XLS_RETURN_IF_ERROR(
-        (leaf_type_tree::UpdateFrom<absl::flat_hash_set<Bits>, Bits>(
-            possible_return_values.AsMutableView(), ltt.AsView(),
-            [](Type*, absl::flat_hash_set<Bits>& possible_values,
-               const Bits& element, absl::Span<const int64_t>) {
-              possible_values.insert(element);
-              return absl::OkStatus();
-            })));
-  }
-  LeafTypeTree<absl::flat_hash_set<Bits>> possible_return_values_set;
-  FunctionBuilder fb(absl::StrCat("check_", func->name()), package.get());
-  std::vector<BValue> params;
-  for (Param* param : func->params()) {
-    params.push_back(fb.Param(param->name(), param->GetType()));
-  }
-  BValue res = fb.Invoke(params, func);
-  LeafTypeTree<BValue> return_values = fb.MakeLeafTypeTree(res);
-  LeafTypeTree<BValue> checks =
-      leaf_type_tree::Zip<BValue, BValue, absl::flat_hash_set<Bits>>(
-          return_values.AsView(), possible_return_values.AsView(),
-          [&](const BValue& element,
-              const absl::flat_hash_set<Bits>& possible_values) -> BValue {
-            std::vector<Bits> possible_values_vec(possible_values.begin(),
-                                                  possible_values.end());
-            absl::c_sort(possible_values_vec, [](const Bits& a, const Bits& b) {
-              return bits_ops::ULessThan(a, b);
-            });
-            std::vector<BValue> checks;
-            for (const Bits& possible_value : possible_values_vec) {
-              checks.push_back(fb.Eq(element, fb.Literal(possible_value)));
-            }
-            if (checks.size() == 1) {
-              return checks[0];
-            }
-            CHECK(!checks.empty());
-            return fb.Or(checks);
-          });
-  fb.And(checks.elements());
-  XLS_ASSIGN_OR_RETURN(Function * check_func, fb.Build());
-  XLS_RETURN_IF_ERROR(package->SetTop(check_func));
-  OptimizationCompoundPass pass("check_pass", "check_pass");
-  pass.Add<InliningPass>();
-  pass.Add<DeadFunctionEliminationPass>();
-  PassResults pass_res;
-  OptimizationContext ctx;
-  XLS_RETURN_IF_ERROR(pass.Run(package.get(), {}, &pass_res, ctx).status());
-  return absl::OkStatus();
+TEST_F(Z3IrTranslatorTest, PredicateIsEqualToValue) {
+  auto package = CreatePackage();
+  FunctionBuilder fb("f", package.get());
+  BValue x = fb.Param("x", package->GetBitsType(4));
+  BValue tok = fb.Param("tok", package->GetTokenType());
+  BValue tup = fb.Tuple({tok, fb.Add(x, fb.Literal(UBits(1, 4)))});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(tup));
+
+  solvers::z3::Z3Solver solver;
+  XLS_ASSERT_OK_AND_ASSIGN(auto instance, solver.CreateSolverInstance(f));
+  EXPECT_THAT(instance->TryProve(
+                  f->return_value(),
+                  Predicate::IsEqualTo(
+                      Value::Tuple({Value::Token(), Value(UBits(6, 4))})),
+                  {{x.node(), Predicate::IsEqualTo(Value(UBits(5, 4)))}}),
+              IsOkAndHolds(IsProvenTrue()));
+  EXPECT_THAT(
+      instance->TryProve(tok.node(), Predicate::IsEqualTo(Value::Token())),
+      IsOkAndHolds(IsProvenTrue()));
+  EXPECT_THAT(
+      instance->TryProve(x.node(), Predicate::IsEqualTo(Value(UBits(5, 8)))),
+      StatusIs(absl::StatusCode::kInvalidArgument));
 }
 
-auto WithResultCheck(fuzztest::Domain<std::shared_ptr<Package>> domain) {
-  return fuzztest::Map(
-      [](std::shared_ptr<Package> pkg) -> std::shared_ptr<Package> {
-        CHECK_OK(AddResultChecks(pkg));
-        return pkg;
-      },
-      fuzztest::Filter(
-          [](std::shared_ptr<Package> pkg) {
-            return pkg->GetTopAsFunction()
-                       .value()
-                       ->return_type()
-                       ->GetFlatBitCount() != 0;
-          },
-          domain));
+void Z3TranslationTest(std::shared_ptr<Package> package) {
+  solvers::z3::Z3Solver solver;
+  solvers::CheckSolverTranslationMatchesInterpreter(std::move(package), solver);
 }
-}  // namespace
 
 TEST(IrFuzzTest, CheckWithResultCheck) {
   std::shared_ptr<Package> package = std::make_shared<VerifiedPackage>("test");
@@ -3304,23 +3217,11 @@ TEST(IrFuzzTest, CheckWithResultCheck) {
   fb.Add(x, y);
   XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
   XLS_ASSERT_OK(package->SetTop(f));
-  XLS_ASSERT_OK(AddResultChecks(package));
   RecordProperty("package", package->DumpIr());
-  Z3TranslationTest(package);
+  Z3TranslationTest(std::move(package));
 }
 FUZZ_TEST(IrFuzzTest, Z3TranslationTest)
-    .WithDomains(WithResultCheck(
-        PackageDomainBuilder()
-            .WithParamBits(20)
-            .WithoutOperations(
-                {// We might try to look at the tuple elements which means that
-                 // we can't actually just use the interpreter value since that
-                 // only gives one of the possible pairs that could be used.
-                 Op::kSMulp, Op::kUMulp,
-                 // Not handled for translation
-                 Op::kCover, Op::kAssert, Op::kTrace})
-            .WithCombineListMethod(CombineListMethod::TUPLE_LIST_METHOD)
-            .Build()));
+    .WithDomains(solvers::SolverTranslationFuzzDomain());
 
 TEST_F(Z3IrTranslatorTest, ProveWithAssumptions) {
   // Create a function with a tuple parameter: (bits[8], bits[8])

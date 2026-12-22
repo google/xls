@@ -18,11 +18,13 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "benchmark/benchmark.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
+#include "xls/common/fuzzing/fuzztest.h"
 #include "absl/log/check.h"
 #include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
@@ -42,6 +44,7 @@
 #include "xls/ir/ternary.h"
 #include "xls/ir/type.h"
 #include "xls/ir/value.h"
+#include "xls/solvers/ir_translator_fuzz_testutils.h"
 #include "xls/solvers/prover_matchers.h"
 #include "xls/solvers/solver.h"
 
@@ -1500,6 +1503,36 @@ static bool RegisterAllBenchmarks() {
 }
 
 static bool dummy = RegisterAllBenchmarks();
+
+TEST_F(BitwuzlaIrTranslatorTest, PredicateIsEqualToValue) {
+  auto package = CreatePackage();
+  FunctionBuilder fb("f", package.get());
+  BValue x = fb.Param("x", package->GetBitsType(4));
+  BValue tok = fb.Param("tok", package->GetTokenType());
+  BValue tup = fb.Tuple({tok, fb.Add(x, fb.Literal(UBits(1, 4)))});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(tup));
+
+  XLS_ASSERT_OK_AND_ASSIGN(auto instance, solver_->CreateSolverInstance(f));
+  EXPECT_THAT(instance->TryProve(
+                  f->return_value(),
+                  Predicate::IsEqualTo(
+                      Value::Tuple({Value::Token(), Value(UBits(6, 4))})),
+                  {{x.node(), Predicate::IsEqualTo(Value(UBits(5, 4)))}}),
+              IsOkAndHolds(IsProvenTrue()));
+  EXPECT_THAT(
+      instance->TryProve(tok.node(), Predicate::IsEqualTo(Value::Token())),
+      IsOkAndHolds(IsProvenTrue()));
+  EXPECT_THAT(
+      instance->TryProve(x.node(), Predicate::IsEqualTo(Value(UBits(5, 8)))),
+      StatusIs(absl::StatusCode::kInvalidArgument));
+}
+
+void BitwuzlaTranslationMatchesInterpreter(std::shared_ptr<Package> package) {
+  BitwuzlaSolver solver;
+  CheckSolverTranslationMatchesInterpreter(std::move(package), solver);
+}
+FUZZ_TEST(IrFuzzTest, BitwuzlaTranslationMatchesInterpreter)
+    .WithDomains(SolverTranslationFuzzDomain());
 
 }  // namespace
 }  // namespace xls::solvers::bitwuzla

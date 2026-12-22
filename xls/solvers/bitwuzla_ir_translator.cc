@@ -817,6 +817,18 @@ absl::StatusOr<Term> IrTranslator::PredicateToAssertion(const Predicate& p,
       Term ne = ComputeNe(val, b, subject->GetType());
       return tm_.mk_term(Kind::EQUAL, {ne, zero_1b});
     }
+    case PredicateKind::kEqualToValue: {
+      if (!ValueConformsToType(p.ir_value(), subject->GetType())) {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "Value %s does not conform to type %s of node %s",
+            p.ir_value().ToString(), subject->GetType()->ToString(),
+            subject->ToString()));
+      }
+      XLS_ASSIGN_OR_RETURN(
+          Term b, TranslateLiteralValue(subject->GetType(), p.ir_value()));
+      Term ne = ComputeNe(val, b, subject->GetType());
+      return tm_.mk_term(Kind::EQUAL, {ne, zero_1b});
+    }
     case PredicateKind::kExclusiveWithNode: {
       Term b = GetTranslation(p.node());
       XLS_RETURN_IF_ERROR(RequireBitVectorSort(val));
