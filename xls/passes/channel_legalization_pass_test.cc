@@ -30,6 +30,7 @@
 #include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/match.h"
 #include "absl/strings/str_replace.h"
 #include "absl/strings/substitute.h"
 #include "xls/common/status/matchers.h"
@@ -1045,6 +1046,65 @@ TEST_F(ChannelLegalizationPassIrTest, LegalizeDecoupledNext) {
   XLS_ASSERT_OK_AND_ASSIGN(Proc * f, pb.Build());
   XLS_ASSERT_OK(p->SetTop(f));
   EXPECT_THAT(Run(p.get()), IsOkAndHolds(true));
+}
+
+TEST_F(ChannelLegalizationPassIrTest,
+       ThreeRuntimeMutuallyExclusiveOpsRejectsUnconditionalLaterPair) {
+  auto p = CreatePackage();
+  ProcBuilder pb(NewStyleProc{}, TestName(), p.get());
+  BSendChannel chan_out =
+      pb.AddOutputChannel("out", p->GetBitsType(32), ChannelKind::kStreaming,
+                          ChannelStrictness::kRuntimeMutuallyExclusive);
+  BStateElement st_elem = pb.StateElement("state", Value(UBits(0, 1)),
+                                          /*non_synthesizable=*/false);
+  BValue st = pb.StateRead(st_elem);
+  BValue tok = pb.Literal(Value::Token());
+  pb.SendIf(chan_out, tok, st, pb.Literal(UBits(1, 32)));
+  pb.Send(chan_out, tok, pb.Literal(UBits(2, 32)));
+  pb.Send(chan_out, tok, pb.Literal(UBits(3, 32)));
+  pb.Next(st_elem, pb.Not(st));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+  XLS_ASSERT_OK(p->SetTop(proc));
+  EXPECT_THAT(Run(p.get()),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("two unconditional operations on channel")));
+}
+
+TEST_F(ChannelLegalizationPassIrTest,
+       ThreeRuntimeMutuallyExclusivePredicatedOpsEmitAssertsForAllPairs) {
+  auto p = CreatePackage();
+  ProcBuilder pb(NewStyleProc{}, TestName(), p.get());
+  BSendChannel chan_out =
+      pb.AddOutputChannel("out", p->GetBitsType(32), ChannelKind::kStreaming,
+                          ChannelStrictness::kRuntimeMutuallyExclusive);
+  BStateElement p0_elem = pb.StateElement("p0", Value(UBits(0, 1)),
+                                          /*non_synthesizable=*/false);
+  BStateElement p1_elem = pb.StateElement("p1", Value(UBits(0, 1)),
+                                          /*non_synthesizable=*/false);
+  BStateElement p2_elem = pb.StateElement("p2", Value(UBits(0, 1)),
+                                          /*non_synthesizable=*/false);
+  BValue p0 = pb.StateRead(p0_elem);
+  BValue p1 = pb.StateRead(p1_elem);
+  BValue p2 = pb.StateRead(p2_elem);
+  BValue tok = pb.Literal(Value::Token());
+  pb.SendIf(chan_out, tok, p0, pb.Literal(UBits(1, 32)));
+  pb.SendIf(chan_out, tok, p1, pb.Literal(UBits(2, 32)));
+  pb.SendIf(chan_out, tok, p2, pb.Literal(UBits(3, 32)));
+  pb.Next(p0_elem, pb.Not(p0));
+  pb.Next(p1_elem, pb.Not(p1));
+  pb.Next(p2_elem, pb.Not(p2));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+  XLS_ASSERT_OK(p->SetTop(proc));
+  EXPECT_THAT(Run(p.get()), IsOkAndHolds(true));
+  int64_t mutex_assert_count = 0;
+  for (Node* node : proc->nodes()) {
+    if (node->Is<Assert>() &&
+        absl::StrContains(node->As<Assert>()->message(),
+                          "active operations on channel out")) {
+      ++mutex_assert_count;
+    }
+  }
+  EXPECT_EQ(mutex_assert_count, 2);
 }
 
 INSTANTIATE_TEST_SUITE_P(
