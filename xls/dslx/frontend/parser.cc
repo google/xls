@@ -5456,6 +5456,10 @@ absl::StatusOr<std::vector<ParametricBinding*>> Parser::ParseParametricBindings(
   auto parse_parametric_binding =
       [this, &bindings, &seen]() -> absl::StatusOr<ParametricBinding*> {
     XLS_ASSIGN_OR_RETURN(NameDef * name_def, ParseNameDefNoBind());
+    if (name_def->identifier() == "_") {
+      return ParseErrorStatus(name_def->span(),
+                              "Parametric definitions cannot use wildcard `_`");
+    }
     if (!seen.insert(name_def->identifier()).second) {
       return ParseErrorStatus(
           name_def->span(),

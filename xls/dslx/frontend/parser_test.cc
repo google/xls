@@ -6993,4 +6993,27 @@ TEST_F(ParserTest, ConstWildcardFailure) {
                        HasSubstr("Constant definitions")));
 }
 
+TEST_F(ParserTest, ParametricWildcardFailure) {
+  EXPECT_THAT(
+      Parse(R"(fn f<_: u4>() {})"),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Parametric definitions cannot use wildcard")));
+  EXPECT_THAT(
+      Parse(R"(fn f<N: u4, _: u4>() {})"),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Parametric definitions cannot use wildcard")));
+  EXPECT_THAT(
+      Parse(R"(struct S<_: u4> { x: u4 })"),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Parametric definitions cannot use wildcard")));
+  EXPECT_THAT(
+      Parse(R"(enum E<_: u4> : u4 { A = 0 })"),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Parametric definitions cannot use wildcard")));
+  EXPECT_THAT(
+      Parse(R"(proc P<_: u4> { config() {} init {} next(_: ()) {} })"),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Parametric definitions cannot use wildcard")));
+}
+
 }  // namespace xls::dslx
