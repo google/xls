@@ -98,6 +98,12 @@ Pos GetNodeStartPos(const AstNode* node) {
   return start.value_or(Pos(Fileno(0), 0, 0));
 }
 
+// Line comment spans include their newline. Block comments end at the
+// closing delimiter, so the following line is still adjacent.
+int64_t LineAfterComment(const Span& span) {
+  return span.limit().lineno() + (span.limit().colno() == 0 ? 0 : 1);
+}
+
 }  // namespace
 
 // Note: if a comment doc is emitted (i.e. return value has_value()) it does not
@@ -126,32 +132,34 @@ std::optional<DocRef> Formatter::FormatCommentsBetween(
   std::vector<const CommentData*> items = comments_.GetUnplacedComments(span);
   VLOG(3) << "Found " << items.size() << " comment data items";
 
-  std::optional<Span> previous_comment_span;
   std::string running_comment = "";
   for (size_t i = 0; i < items.size(); ++i) {
     const CommentData* comment_data = items[i];
     comments_.PlaceComment(comment_data);
 
-    // If the previous comment line and this comment line are not abutted
-    // (i.e. not contiguous lines with comments), we flush running_comment.
-    if (previous_comment_span.has_value() &&
-        previous_comment_span->start().lineno() + 1 !=
-            comment_data->span.start().lineno()) {
-      VLOG(3) << "previous block, last comment span: "
-              << previous_comment_span.value().ToString(file_table)
-              << " new block, first comment span: "
-              << comment_data->span.ToString(file_table)
-              << " -- flushing previous block, inserting hard line";
-      pieces.push_back(arena_.MakePrefixedReflow("//", running_comment));
-      pieces.push_back(arena_.hard_line());
-      pieces.push_back(arena_.hard_line());
-
-      running_comment = "";
+    if (i > 0) {
+      const CommentData& previous = *items[i - 1];
+      const int64_t next_line = LineAfterComment(previous.span);
+      const int64_t line = comment_data->span.start().lineno();
+      if (previous.is_block || comment_data->is_block || line > next_line) {
+        if (!running_comment.empty()) {
+          pieces.push_back(arena_.MakePrefixedReflow("//", running_comment));
+          running_comment.clear();
+        }
+        pieces.push_back(line < next_line ? arena_.space()
+                                          : arena_.hard_line());
+        if (line > next_line) {
+          pieces.push_back(arena_.hard_line());
+        }
+      }
     }
 
-    running_comment += comment_data->text;
+    if (comment_data->is_block) {
+      pieces.push_back(arena_.MakeText(comment_data->text));
+    } else {
+      running_comment += comment_data->text;
+    }
 
-    previous_comment_span = comment_data->span;
     if (last_comment_span != nullptr) {
       *last_comment_span = comment_data->span;
     }
@@ -933,17 +941,23 @@ Pos AdjustExclusiveLineLimit(const Pos& limit) {
 
 Pos AdjustCommentLimit(const Span& comment_span, DocArena& arena_,
                        DocRef comment_doc) {
+  // Block comments can end before another token on the same line.
+  if (comment_span.limit().colno() != 0) {
+    return comment_span.limit();
+  }
   return AdjustExclusiveLineLimit(comment_span.limit());
 }
 
-// Looks for inline comments after the `prev_limit` and adds relevant `DocRef`
-// to `pieces`. Returns `last_entity_pos`, updated if comments were found.
-Pos Formatter::FormatCollectInlineComments(
-    const Pos& prev_limit, const Pos& last_entity_pos,
-    std::vector<DocRef>& pieces, std::optional<Span> last_comment_span) {
+// Stop at the next sibling so that comments inside it cannot be collected
+// as trailing comments of the current node on the same line.
+Pos Formatter::FormatCollectInlineComments(const Pos& prev_limit,
+                                           std::optional<Pos> next_start,
+                                           std::vector<DocRef>& pieces) {
   const Pos next_line(prev_limit.fileno(), prev_limit.lineno() + 1, 0);
-  if (std::optional<DocRef> comments_doc = FormatCommentsBetween(
-          last_entity_pos, next_line, &last_comment_span)) {
+  const Pos limit = std::min(next_line, next_start.value_or(next_line));
+  std::optional<Span> last_comment_span;
+  if (std::optional<DocRef> comments_doc =
+          FormatCommentsBetween(prev_limit, limit, &last_comment_span)) {
     VLOG(3) << "Saw inline comment: "
             << arena_.ToDebugString(comments_doc.value())
             << " last_comment_span: "
@@ -955,19 +969,18 @@ Pos Formatter::FormatCollectInlineComments(
     return AdjustCommentLimit(last_comment_span.value(), arena_,
                               comments_doc.value());
   }
-  return last_entity_pos;
+  return prev_limit;
 }
 
 Pos Formatter::AdvanceAfterItem(const Pos& item_limit, bool is_verbatim,
-                                std::vector<DocRef>& pieces,
-                                std::optional<Span> last_comment_span) {
+                                std::optional<Pos> next_start,
+                                std::vector<DocRef>& pieces) {
   // A newline-terminated VerbatimNode ends at column 0 of the next line;
   // avoid treating full-line comments on that line as inline comments.
   if (is_verbatim && item_limit.colno() == 0 && item_limit.lineno() > 0) {
     return AdjustExclusiveLineLimit(item_limit);
   }
-  return FormatCollectInlineComments(item_limit, item_limit, pieces,
-                                     last_comment_span);
+  return FormatCollectInlineComments(item_limit, next_start, pieces);
 }
 
 DocRef Formatter::FormatSingleStatementBlockInline(const StatementBlock& n,
@@ -1103,8 +1116,10 @@ DocRef Formatter::FormatBlock(const StatementBlock& n,
     stmt_pieces.push_back(ConcatNGroup(arena_, stmt_semi));
     statements.push_back(ConcatN(arena_, stmt_pieces));
 
-    last_entity_pos = AdvanceAfterItem(stmt_limit, is_verbatim, statements,
-                                       last_comment_span);
+    const Pos next_start =
+        last_stmt ? n.span().limit() : GetNodeStartPos(n.statements()[i + 1]);
+    last_entity_pos =
+        AdvanceAfterItem(stmt_limit, is_verbatim, next_start, statements);
 
     if (!last_stmt || !append_statements.empty()) {
       statements.push_back(arena_.hard_line());
@@ -1514,7 +1529,7 @@ DocRef Formatter::FormatMatch(const Match& n) {
 
       // If the comment abuts the member we don't put a newline in
       // between, we assume the comment is associated with the member.
-      if (last_comment_span->limit().lineno() != member_start.lineno()) {
+      if (member_start.lineno() > LineAfterComment(*last_comment_span)) {
         nested.push_back(arena_.hard_line());
       }
     }
@@ -1522,11 +1537,12 @@ DocRef Formatter::FormatMatch(const Match& n) {
     nested.push_back(FormatMatchArm(*arm));
     nested.push_back(arena_.comma());
 
-    last_member_pos = arm->span().limit();
-
     // See if there are inline comments after the arm.
-    last_member_pos = FormatCollectInlineComments(member_limit, last_member_pos,
-                                                  nested, last_comment_span);
+    const Pos next_start = i + 1 < n.arms().size()
+                               ? n.arms()[i + 1]->span().start()
+                               : n.span().limit();
+    last_member_pos =
+        FormatCollectInlineComments(member_limit, next_start, nested);
 
     if (i + 1 != n.arms().size()) {
       nested.push_back(arena_.hard_line());
@@ -2941,7 +2957,7 @@ void Formatter::FormatStructMembers(const StructDefBase& n,
 
       // If the comment abuts the member we don't put a newline in
       // between, we assume the comment is associated with the member.
-      if (last_comment_span->limit().lineno() != member_start.lineno()) {
+      if (member_start.lineno() > LineAfterComment(*last_comment_span)) {
         body_pieces.push_back(arena_.hard_line());
       }
     }
@@ -2965,7 +2981,9 @@ void Formatter::FormatStructMembers(const StructDefBase& n,
 
     // See if there are inline comments after the member.
     Pos new_last_member_pos = FormatCollectInlineComments(
-        member_span.limit(), last_member_pos, body_pieces, last_comment_span);
+        member_span.limit(),
+        last_member ? n.span().limit() : n.members()[i + 1]->span().start(),
+        body_pieces);
 
     bool had_inline = new_last_member_pos != last_member_pos;
     if (!last_member) {
@@ -3096,9 +3114,12 @@ DocRef Formatter::FormatImplOrTrait(const T& n, Keyword keyword,
       body_pieces.push_back(arena_.hard_line());
     }
     body_pieces.push_back(FormatImplMember(member));
+    const Pos next_start = i + 1 < n.members().size()
+                               ? GetNodeStartPos(ToAstNode(n.members()[i + 1]))
+                               : n.span().limit();
     last_member_pos = AdvanceAfterItem(
         member_span.limit(), std::holds_alternative<VerbatimNode*>(member),
-        body_pieces, last_comment_span);
+        next_start, body_pieces);
 
     body_pieces.push_back(arena_.hard_line());
   }
@@ -3182,7 +3203,7 @@ DocRef Formatter::FormatEnumDef(const EnumDef& n) {
 
       // If the comment abuts the member we don't put a newline in
       // between, we assume the comment is associated with the member.
-      if (last_comment_span->limit().lineno() != member_start.lineno()) {
+      if (member_start.lineno() > LineAfterComment(*last_comment_span)) {
         nested.push_back(arena_.hard_line());
       }
     }
@@ -3279,7 +3300,7 @@ void Formatter::FormatSumStructMembers(
             last_member_pos, member_start, &last_comment_span)) {
       body_pieces.push_back(comments_doc.value());
       body_pieces.push_back(arena_.hard_line());
-      if (last_comment_span->limit().lineno() != member_start.lineno()) {
+      if (member_start.lineno() > LineAfterComment(*last_comment_span)) {
         body_pieces.push_back(arena_.hard_line());
       }
     }
@@ -3307,7 +3328,9 @@ void Formatter::FormatSumStructMembers(
     }
 
     Pos new_last_member_pos = FormatCollectInlineComments(
-        member_span.limit(), last_member_pos, body_pieces, last_comment_span);
+        member_span.limit(),
+        last_member ? body_span.limit() : members[i + 1]->span().start(),
+        body_pieces);
     bool had_inline = new_last_member_pos != last_member_pos;
     if (!last_member) {
       body_pieces.push_back(had_inline ? arena_.hard_line() : arena_.break1());
@@ -3434,8 +3457,8 @@ DocRef Formatter::FormatSumDef(const SumDef& n) {
             last_variant_pos, variant->span().start(), &last_comment_span)) {
       nested.push_back(comments_doc.value());
       nested.push_back(arena_.hard_line());
-      if (last_comment_span->limit().lineno() !=
-          variant->span().start().lineno()) {
+      if (variant->span().start().lineno() >
+          LineAfterComment(*last_comment_span)) {
         nested.push_back(arena_.hard_line());
       }
     }
@@ -3496,9 +3519,11 @@ DocRef Formatter::FormatSumDef(const SumDef& n) {
     variant_pieces.push_back(arena_.comma());
     nested.push_back(ConcatNGroup(arena_, variant_pieces));
 
-    last_variant_pos = variant->span().limit();
     last_variant_pos = FormatCollectInlineComments(
-        variant->span().limit(), last_variant_pos, nested, last_comment_span);
+        variant->span().limit(),
+        i + 1 < n.variants().size() ? n.variants()[i + 1]->span().start()
+                                    : n.span().limit(),
+        nested);
     if (i + 1 != n.variants().size()) {
       nested.push_back(arena_.hard_line());
     }
@@ -3878,7 +3903,7 @@ absl::StatusOr<DocRef> Formatter::FormatModule(const Module& n) {
         pieces.push_back(comments_doc.value());
         pieces.push_back(arena_.hard_line());
         if (last_comment_span.has_value() &&
-            span->start().lineno() > last_comment_span->limit().lineno()) {
+            span->start().lineno() > LineAfterComment(*last_comment_span)) {
           pieces.push_back(arena_.hard_line());
         }
       }
@@ -4008,7 +4033,7 @@ absl::StatusOr<DocRef> Formatter::FormatModule(const Module& n) {
 
       // If the comment abuts the module member we don't put a newline in
       // between, we assume the comment is associated with the member.
-      if (last_comment_span->limit().lineno() != member_start.lineno()) {
+      if (member_start.lineno() > LineAfterComment(*last_comment_span)) {
         pieces.push_back(arena_.hard_line());
       }
     }
@@ -4022,9 +4047,13 @@ absl::StatusOr<DocRef> Formatter::FormatModule(const Module& n) {
     // Here we actually emit the formatted member.
     pieces.push_back(FormatModuleMember(member));
 
+    std::optional<Pos> next_start;
+    if (i + 1 < formatted_members.size()) {
+      next_start = GetNodeStartPos(ToAstNode(formatted_members[i + 1]));
+    }
     last_entity_pos = AdvanceAfterItem(
-        member_limit, std::holds_alternative<VerbatimNode*>(member), pieces,
-        last_comment_span);
+        member_limit, std::holds_alternative<VerbatimNode*>(member), next_start,
+        pieces);
 
     int num_hard_lines = NumHardLinesAfter(node, member, formatted_members, i);
     for (int i = 0; i < num_hard_lines; ++i) {
@@ -4136,12 +4165,10 @@ absl::StatusOr<std::string> AutoFmt(VirtualizableFilesystem& vfs,
 // Note that some of these transforms are overly conservative/aggressive to
 // avoid false positives.
 static std::string FilterForOpportunisticComparison(std::string_view input) {
-  return absl::StrReplaceAll(input, {
-                                        {"\n", ""},
-                                        {" ", ""},
-                                        {",", ""},
-                                        {"//", ""},
-                                    });
+  // Match the closing delimiter before looking for line comment prefixes.
+  // Otherwise the two slashes between adjacent blocks look like a "//".
+  return absl::StrReplaceAll(
+      input, {{"\n", ""}, {" ", ""}, {",", ""}, {"*/", "*/"}, {"//", ""}});
 }
 
 std::optional<AutoFmtPostconditionViolation>
