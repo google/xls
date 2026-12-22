@@ -18,11 +18,11 @@
 #include <memory>
 #include <optional>
 #include <type_traits>
-#include <utility>
 #include <vector>
 
 #include "absl/base/thread_annotations.h"
 #include "absl/container/flat_hash_map.h"
+#include "absl/functional/function_ref.h"
 #include "absl/status/statusor.h"
 #include "absl/synchronization/mutex.h"
 #include "absl/types/optional_ref.h"
@@ -43,9 +43,7 @@ namespace xls {
 // and those newly built expressions.
 class EquivalenceMapping {
  public:
-  EquivalenceMapping(Node* src, Node* dst,
-                     std::shared_ptr<Package> tmp_package = nullptr)
-      : src_(src), dst_(dst), tmp_package_(std::move(tmp_package)) {}
+  EquivalenceMapping(Node* src, Node* dst);
   EquivalenceMapping(const EquivalenceMapping&) = delete;
   EquivalenceMapping& operator=(const EquivalenceMapping&) = delete;
   EquivalenceMapping(EquivalenceMapping&&) = default;
@@ -55,11 +53,16 @@ class EquivalenceMapping {
   Node* src() const { return src_; }
   Node* dst() const { return dst_; }
 
-  // Clones this mapping. If `original_node_to_clone` is non-empty, `src_` and
-  // `dst_`, if not from `tmp_package_`, must be in `original_node_to_clone`.
-  virtual absl::StatusOr<std::unique_ptr<EquivalenceMapping>> Clone(
-      absl::optional_ref<const absl::flat_hash_map<Node*, Node*>>
-          original_node_to_clone) const = 0;
+  // Returns a copy of this mapping referencing the same IR nodes (retaining
+  // any temporary packages).
+  std::unique_ptr<EquivalenceMapping> Clone() const;
+
+  // Clones this mapping while remapping referenced IR nodes through
+  // `original_node_to_clone`. Referenced nodes, i.e. `src_`, `dst_`, subclass
+  // tracked nodes, must either appear in `original_node_to_clone` or belong to
+  // a temporary package.
+  absl::StatusOr<std::unique_ptr<EquivalenceMapping>> Clone(
+      const absl::flat_hash_map<Node*, Node*>& original_node_to_clone) const;
 
   // Applies this mapping's operand transformations to `src_operands`,
   // returning a new vector of operands suitable for `dst`.
@@ -95,31 +98,28 @@ class EquivalenceMapping {
   }
 
  protected:
-  absl::StatusOr<Node*> MapNode(
-      Node* node, absl::optional_ref<const absl::flat_hash_map<Node*, Node*>>
-                      original_node_to_clone) const;
+  // Retains the temporary package owning `node`, if `node` belongs to one.
+  void RetainPackageIfTemp(Node* node);
+
+  // Constructs a cloned mapping with nodes transformed by `map_node`.
+  virtual absl::StatusOr<std::unique_ptr<EquivalenceMapping>> CloneWithMapper(
+      absl::FunctionRef<absl::StatusOr<Node*>(Node*)> map_node) const = 0;
 
   // Clones EquivalenceMapping if it has only the members from the base class.
   template <typename EqMapping>
   absl::StatusOr<std::unique_ptr<EquivalenceMapping>> CloneEqMapping(
       const EqMapping* mapping,
-      absl::optional_ref<const absl::flat_hash_map<Node*, Node*>>
-          original_node_to_clone) const {
-    XLS_ASSIGN_OR_RETURN(
-        Node * new_src,
-        mapping->MapNode(mapping->src_, original_node_to_clone));
-    XLS_ASSIGN_OR_RETURN(
-        Node * new_dst,
-        mapping->MapNode(mapping->dst_, original_node_to_clone));
-    return std::make_unique<EqMapping>(new_src, new_dst, mapping->tmp_package_);
+      absl::FunctionRef<absl::StatusOr<Node*>(Node*)> map_node) const {
+    XLS_ASSIGN_OR_RETURN(Node * new_src, map_node(mapping->src_));
+    XLS_ASSIGN_OR_RETURN(Node * new_dst, map_node(mapping->dst_));
+    return std::make_unique<EqMapping>(new_src, new_dst);
   }
 
   Node* src_;
   Node* dst_;
-  // Used to hold `dst_` if `dst` is a temporary created by the caller that
-  // constructed this mapping. Uses shared_ptr because multiple mappings may be
-  // created to the same temporary `dst`.
-  std::shared_ptr<Package> tmp_package_;
+  // Keeps temporary packages alive for any synthetic nodes referenced by this
+  // mapping (`src_`, `dst_`, or subclass-tracked nodes).
+  std::vector<std::shared_ptr<Package>> tmp_packages_;
 };
 
 // `NodeEquivalenceMapper` is a thread-safe registry of `EquivalenceMapping`
@@ -204,12 +204,11 @@ void RegisterEquivalenceMapping() {
 // Populates hash map of the equivalence mappings from each source to the dest.
 template <typename EqMapping>
 absl::flat_hash_map<Node*, std::unique_ptr<EquivalenceMapping>>
-ComputeMappingsSourcesToDest(absl::Span<Node* const> sources, Node* dst,
-                             std::shared_ptr<Package> tmp_package = nullptr) {
+ComputeMappingsSourcesToDest(absl::Span<Node* const> sources, Node* dst) {
   absl::flat_hash_map<Node*, std::unique_ptr<EquivalenceMapping>> mappings;
   mappings.reserve(sources.size());
   for (Node* src : sources) {
-    mappings[src] = std::make_unique<EqMapping>(src, dst, tmp_package);
+    mappings[src] = std::make_unique<EqMapping>(src, dst);
   }
   return mappings;
 }
@@ -243,12 +242,6 @@ class IdentityEquivalenceMapping : public EquivalenceMapping {
 
   using EquivalenceMapping::EquivalenceMapping;
 
-  absl::StatusOr<std::unique_ptr<EquivalenceMapping>> Clone(
-      absl::optional_ref<const absl::flat_hash_map<Node*, Node*>>
-          original_node_to_clone) const override {
-    return CloneEqMapping(this, original_node_to_clone);
-  }
-
   absl::StatusOr<std::vector<Node*>> ApplyToOperands(
       FunctionBase* f, absl::Span<Node* const> src_operands) const override {
     return std::vector<Node*>(src_operands.begin(), src_operands.end());
@@ -264,6 +257,12 @@ class IdentityEquivalenceMapping : public EquivalenceMapping {
   }
   absl::StatusOr<bool> RequiresOutputTransformation() const override {
     return false;
+  }
+
+ protected:
+  absl::StatusOr<std::unique_ptr<EquivalenceMapping>> CloneWithMapper(
+      absl::FunctionRef<absl::StatusOr<Node*>(Node*)> map_node) const override {
+    return CloneEqMapping(this, map_node);
   }
 };
 
