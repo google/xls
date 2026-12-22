@@ -17,12 +17,15 @@
 
 #include <cstdint>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include "absl/container/flat_hash_map.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
+#include "absl/types/span.h"
 #include "xls/estimators/delay_model/delay_estimator.h"
 #include "xls/ir/node.h"
 #include "xls/ir/nodes.h"
@@ -75,6 +78,20 @@ std::vector<std::pair<Node*, Node*>> CollectIOConstraintPairs(
 absl::Status ScheduleDeadAfterSynthesisNodes(
     const ScheduleGraph& graph, std::optional<int64_t> initiation_interval,
     ScheduleCycleMap& cycle_map);
+
+// Formats a single relaxed I/O constraint suggestion entry (e.g.,
+// `"in→out with minimum latency ≤ 1, maximum latency ≥ 3"`), or `std::nullopt`
+// if neither bound was relaxed.
+std::optional<std::string> FormatInfeasibleIOEntry(
+    const IOConstraint& constraint, std::optional<int64_t> relaxed_min_latency,
+    std::optional<int64_t> relaxed_max_latency);
+
+// Formats an infeasible schedule explanation combining stage/throughput
+// problems and suggestions with relaxed I/O constraint entries.
+absl::Status FormatInfeasibleScheduleError(
+    std::string_view graph_name, absl::Span<const std::string> problems,
+    absl::Span<const std::string> suggestions,
+    absl::Span<const std::string> io_problems);
 
 }  // namespace xls
 

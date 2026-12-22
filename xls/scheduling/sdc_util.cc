@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -28,6 +29,7 @@
 #include "absl/log/vlog_is_on.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
 #include "absl/types/span.h"
@@ -394,6 +396,70 @@ absl::Status ScheduleDeadAfterSynthesisNodes(
     cycle_map[node] = asap_sched.lb(node);
   }
   return absl::OkStatus();
+}
+
+namespace {
+
+std::string JoinListWithConjunction(absl::Span<const std::string> items,
+                                    std::string_view conjunction) {
+  if (items.size() <= 2) {
+    return absl::StrJoin(items, absl::StrCat(" ", conjunction, " "));
+  }
+  return absl::StrCat(absl::StrJoin(items.subspan(0, items.size() - 1), ", "),
+                      " ", conjunction, " ", items.back());
+}
+
+}  // namespace
+
+std::optional<std::string> FormatInfeasibleIOEntry(
+    const IOConstraint& constraint, std::optional<int64_t> relaxed_min_latency,
+    std::optional<int64_t> relaxed_max_latency) {
+  std::vector<std::string> latency_suggestions;
+  if (relaxed_min_latency.has_value()) {
+    latency_suggestions.push_back(
+        absl::StrCat("minimum latency ≤ ", *relaxed_min_latency));
+  }
+  if (relaxed_max_latency.has_value()) {
+    latency_suggestions.push_back(
+        absl::StrCat("maximum latency ≥ ", *relaxed_max_latency));
+  }
+  if (latency_suggestions.empty()) {
+    return std::nullopt;
+  }
+  return absl::StrCat(constraint.SourceChannel(), "→",
+                      constraint.TargetChannel(), " with ",
+                      absl::StrJoin(latency_suggestions, ", "));
+}
+
+absl::Status FormatInfeasibleScheduleError(
+    std::string_view graph_name, absl::Span<const std::string> problems,
+    absl::Span<const std::string> suggestions,
+    absl::Span<const std::string> io_problems) {
+  std::string formatted_io = absl::StrJoin(
+      io_problems, ", ", [](std::string* out, const std::string& entry) {
+        absl::StrAppend(out, "{", entry, "}");
+      });
+  if (!problems.empty() && !io_problems.empty()) {
+    return absl::InvalidArgumentError(absl::StrCat(
+        graph_name, ": cannot satisfy the given I/O constraints or ",
+        JoinListWithConjunction(problems, "or"), ". Try ",
+        JoinListWithConjunction(suggestions, "and"),
+        " and relaxing I/O constraints to: ", formatted_io));
+  }
+  if (!problems.empty()) {
+    return absl::InvalidArgumentError(
+        absl::StrCat(graph_name, ": cannot achieve ",
+                     JoinListWithConjunction(problems, "or"), ". Try ",
+                     JoinListWithConjunction(suggestions, "and")));
+  }
+  if (!io_problems.empty()) {
+    return absl::InvalidArgumentError(absl::StrCat(
+        graph_name,
+        ": cannot satisfy the given I/O constraints. Would succeed with: ",
+        formatted_io));
+  }
+  return absl::UnknownError(
+      absl::StrCat("reason unknown for ", graph_name, "."));
 }
 
 }  // namespace xls
