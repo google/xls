@@ -1836,5 +1836,44 @@ TEST(IntervalOpsTest, CoversTernarySingleDifferingLsb) {
       interval, {TernaryValue::kUnknown, TernaryValue::kKnownZero}));
 }
 
+TEST(IntervalOpsTest, NotExactIntervals) {
+  EXPECT_EQ(Not(IntervalSet(4)), IntervalSet(4));
+  EXPECT_EQ(Not(IntervalSet::Maximal(0)), IntervalSet::Maximal(0));
+  EXPECT_EQ(Not(IntervalSet::Precise(UBits(0, 1))),
+            IntervalSet::Precise(UBits(1, 1)));
+  EXPECT_EQ(Not(IntervalSet::Precise(UBits(1, 1))),
+            IntervalSet::Precise(UBits(0, 1)));
+  EXPECT_EQ(Not(IntervalSet::Maximal(1)), IntervalSet::Maximal(1));
+
+  // Previously degraded to maximal via ternary conversion since [0, 9] has no
+  // known bits in 4-bit width.
+  EXPECT_EQ(Not(SetOf({Interval::Closed(UBits(0, 4), UBits(9, 4))})),
+            SetOf({Interval::Closed(UBits(6, 4), UBits(15, 4))}));
+
+  // Multiple disjoint intervals invert and reverse order exactly.
+  IntervalSet multi = SetOf({Interval::Closed(UBits(1, 4), UBits(3, 4)),
+                             Interval::Closed(UBits(10, 4), UBits(12, 4))});
+  EXPECT_EQ(Not(multi), SetOf({Interval::Closed(UBits(3, 4), UBits(5, 4)),
+                               Interval::Closed(UBits(12, 4), UBits(14, 4))}));
+  EXPECT_EQ(Not(Not(multi)), multi);
+
+  // Inputs with more than kMaxIntervalSegments (16) intervals stay exact since
+  // Not never increases interval count.
+  std::vector<Interval> many;
+  for (int i = 0; i < 17; ++i) {
+    many.push_back(Interval::Precise(UBits(i * 2, 8)));
+  }
+  IntervalSet many_set = IntervalSet::Of(many);
+  EXPECT_EQ(Not(many_set).NumberOfIntervals(), 17);
+  EXPECT_EQ(Not(Not(many_set)), many_set);
+}
+
+void NotZ3Fuzz(absl::Span<std::pair<int64_t, int64_t> const> vals) {
+  UnaryOpFuzz(
+      "not", [](FunctionBuilder& fb, BValue v) { return fb.Not(v); }, Not,
+      vals);
+}
+FUZZ_TEST(IntervalOpsTest, NotZ3Fuzz).WithDomains(IntervalDomain(16));
+
 }  // namespace
 }  // namespace xls::interval_ops

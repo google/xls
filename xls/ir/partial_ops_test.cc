@@ -132,7 +132,7 @@ TEST(PartialOpsTest, Not) {
   EXPECT_EQ(
       Not(Partial("0b00_000X_X01X", {{2, 3}, {10, 11}, {18, 18}, {26, 27}})),
       Partial("0b11_111X_X10X",
-              {{996, 997}, {1004, 1005}, {1012, 1013}, {1020, 1021}}));
+              {{996, 997}, {1005, 1005}, {1012, 1013}, {1020, 1021}}));
   EXPECT_EQ(Not(Partial("0b00_000X_10XX", {{8, 11}})),
             Partial("0b11_1111_01XX", {{1012, 1015}}));
   EXPECT_EQ(Not(Partial("0bXX_XXXX_1XXX")), Partial("0bXX_XXXX_0XXX"));

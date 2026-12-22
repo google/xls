@@ -1640,18 +1640,8 @@ IntervalSet Concat(absl::Span<IntervalSet const> sets) {
 
 // Bit ops.
 IntervalSet Not(const IntervalSet& a) {
-  if (a.IsEmpty()) {
-    // If the input is empty, so is the output.
-    return IntervalSet(a.BitCount());
-  }
-  TernaryEvaluator eval;
-  // Special case 1-bit version to avoid allocations.
-  if (a.BitCount() == 1) {
-    return TernaryToOneBitRange(eval.Not(OneBitRangeToTernary(a)));
-  }
-  TernaryVector vec = ExtractTernaryVector(a);
-  TernaryVector res = eval.BitwiseNot(vec);
-  return FromTernary(res);
+  return PerformUnaryOp(bits_ops::Not, a, kAntitoneSizePreserving,
+                        a.BitCount());
 }
 IntervalSet And(const IntervalSet& a, const IntervalSet& b) {
   CHECK_EQ(a.BitCount(), b.BitCount());
