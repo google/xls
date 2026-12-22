@@ -20,16 +20,22 @@
 
 set -u
 
+# Command to run on bazel to extract the path of a command.
+# Ignore convenience symlinks so querying this prebuilt InputFile target
+# (which has no target configuration) does not remove the bazel-bin symlink
+# needed by compile_flags.txt.
+BUILD_PATH_EXTRACT_CMD="run --experimental_convenience_symlinks=ignore -c opt --run_under='echo'"
+
 # Build clang-tidy runner; making sure to use the same -c opt flag
 # as make-compilation-db.sh will use so that the bazel symbolic links
 # are not switched around.
-bazel build -c opt //xls/dev_tools:run_clang_tidy_cached
+CLANG_TIDY_RUNNER=$(bazel ${BUILD_PATH_EXTRACT_CMD} //xls/dev_tools:run_clang_tidy_cached)
 
 # Use either CLANG_TIDY provided by the user as environment variable or use
 # our own from the toolchain we configured in the MODULE.bazel
-export CLANG_TIDY=${CLANG_TIDY:-$(bazel run -c opt --run_under="echo" @llvm//tools:clang-tidy 2>/dev/null)}
+export CLANG_TIDY=${CLANG_TIDY:-$(bazel ${BUILD_PATH_EXTRACT_CMD} @llvm//tools:clang-tidy 2>/dev/null)}
 
 # Refresh compilation DB
 $(dirname $0)/make-compilation-db.sh
 
-exec bazel-bin/xls/dev_tools/run_clang_tidy_cached "$@"
+exec ${CLANG_TIDY_RUNNER} "$@"
