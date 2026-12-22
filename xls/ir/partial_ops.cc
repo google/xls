@@ -281,6 +281,12 @@ PartialInformation Decode(const PartialInformation& p, int64_t width) {
   }
 
   IntervalSet intervals(width);
+  if (Bits::MinBitCountUnsigned(width) <= p.BitCount() &&
+      p.IsCompatibleWith(Interval::Closed(UBits(width, p.BitCount()),
+                                          Bits::AllOnes(p.BitCount())))) {
+    // "Overflow" is possible, so the output could be zero.
+    intervals.AddInterval(Interval::Precise(Bits(width)));
+  }
   for (int64_t i = 0; i < width; ++i) {
     if (Bits::MinBitCountUnsigned(i) > p.BitCount()) {
       break;
@@ -289,13 +295,7 @@ PartialInformation Decode(const PartialInformation& p, int64_t width) {
       intervals.AddInterval(Interval::Precise(Bits::PowerOfTwo(i, width)));
     }
   }
-  if (Bits::MinBitCountUnsigned(width) <= p.BitCount() &&
-      p.IsCompatibleWith(Interval::Closed(UBits(width, p.BitCount()),
-                                          Bits::AllOnes(p.BitCount())))) {
-    // "Overflow" is possible, so the output could be zero.
-    intervals.AddInterval(Interval::Precise(Bits(width)));
-  }
-  intervals.Normalize();
+  CHECK(intervals.IsNormalized());
   CHECK(!intervals.IsEmpty());
 
   TernaryVector ternary = interval_ops::ExtractTernaryVector(intervals);

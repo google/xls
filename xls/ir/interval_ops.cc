@@ -870,29 +870,15 @@ IntervalSet PerformUnaryOp(Calculate calc, const IntervalSet& arg,
     return IntervalSet::Maximal(result_bit_size);
   }
 
-  std::vector<Interval> intervals;
-  intervals.reserve(arg.NumberOfIntervals() +
-                    (behavior.sign_sensitive ? 1 : 0));
-  bool already_normalized = true;
+  IntervalSet result(result_bit_size);
+  result.Reserve(arg.NumberOfIntervals() + (behavior.sign_sensitive ? 1 : 0));
   auto emit_interval = [&](const Interval& interval) {
     Bits lower = calc(interval.LowerBound());
     Bits upper = calc(interval.UpperBound());
     if (behavior.tonicity == Tonicity::Antitone) {
       std::swap(lower, upper);
     }
-    if (already_normalized) {
-      if (bits_ops::UGreaterThan(lower, upper)) {
-        already_normalized = false;
-      } else if (!intervals.empty()) {
-        const Bits& prev_upper = intervals.back().UpperBound();
-        // Intervals must be strictly ordered and non-abutting:
-        // prev_upper + 1 < lower.
-        if (bits_ops::UAtLeastPredecessor(prev_upper, lower)) {
-          already_normalized = false;
-        }
-      }
-    }
-    intervals.emplace_back(std::move(lower), std::move(upper));
+    result.AddInterval(Interval(std::move(lower), std::move(upper)));
   };
 
   auto visit_interval = [&](const Interval& interval) {
@@ -924,18 +910,7 @@ IntervalSet PerformUnaryOp(Calculate calc, const IntervalSet& arg,
     }
   }
 
-  IntervalSet result = [&]() {
-    if (already_normalized) {
-      return IntervalSet::UnsafeFromNormalized(result_bit_size,
-                                               std::move(intervals));
-    }
-    IntervalSet unnormalized(result_bit_size);
-    for (Interval& interval : intervals) {
-      unnormalized.AddInterval(std::move(interval));
-    }
-    unnormalized.Normalize();
-    return unnormalized;
-  }();
+  result.Normalize();
   if (result.NumberOfIntervals() > kMaxIntervalSegments &&
       result.NumberOfIntervals() > arg.NumberOfIntervals()) {
     return MinimizeIntervals(std::move(result), /*size=*/kMaxIntervalSegments);
@@ -1265,12 +1240,13 @@ IntervalSet ShrlByConst(const IntervalSet& a, int64_t shift) {
         bits_ops::ShiftRightLogical(a.Intervals().front().LowerBound(), shift));
   }
   IntervalSet result(bit_count);
+  result.Reserve(a.NumberOfIntervals());
   for (const Interval& i : a.Intervals()) {
     result.AddInterval(
         Interval(bits_ops::ShiftRightLogical(i.LowerBound(), shift),
                  bits_ops::ShiftRightLogical(i.UpperBound(), shift)));
   }
-  result.Normalize();
+  CHECK(result.IsNormalized());
   return result;
 }
 
@@ -1443,6 +1419,7 @@ IntervalSet Truncate(const IntervalSet& a, int64_t width) {
         a.Intervals().front().LowerBound().Slice(0, width));
   }
   IntervalSet result(width);
+  result.Reserve(a.NumberOfIntervals());
   Bits output_space = Bits::AllOnes(width);
   for (const Interval& i : a.Intervals()) {
     if (bits_ops::UGreaterThan(bits_ops::Sub(i.UpperBound(), i.LowerBound()),

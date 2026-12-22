@@ -14,6 +14,7 @@
 
 #include "xls/ir/interval_set.h"
 
+#include <array>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -366,14 +367,14 @@ TEST(IntervalTest, IsMaximal) {
 TEST(IntervalTest, ToString) {
   IntervalSet example(32);
   example.AddInterval(MakeInterval(10, 20, 32));
-  example.AddInterval(MakeInterval(15, 30, 32));  // overlapping
-  example.AddInterval(MakeInterval(31, 40, 32));  // abutting
+  example.AddInterval(MakeInterval(15, 30, 32));  // overlapping, merged
+  example.AddInterval(MakeInterval(31, 40, 32));  // abutting, merged
   example.AddInterval(MakeInterval(70, 90, 32));  // separate
-  example.AddInterval(MakeInterval(80, 85, 32));  // not sorted, landlocked
+  example.AddInterval(MakeInterval(80, 85, 32));  // subsumed, merged
   example.AddInterval(MakeInterval(50, 55, 32));  // not sorted, separate
+  example.AddInterval(MakeInterval(56, 60, 32));  // unnormalized, not merged
 
-  EXPECT_EQ(example.ToString(),
-            "[[10, 20], [15, 30], [31, 40], [70, 90], [80, 85], [50, 55]]");
+  EXPECT_EQ(example.ToString(), "[[10, 40], [70, 90], [50, 55], [56, 60]]");
 }
 
 TEST(IntervalTest, Complement) {
@@ -609,13 +610,27 @@ TEST(IntervalSetTest, PositiveIntervals) {
 TEST(IntervalSetTest, NegativeIntervals) {
   {
     IntervalSet all_negative = SignedIntervals({{-12, -8}, {-127, -18}}, 8);
-    EXPECT_EQ(Intervals({{8, 12}, {18, 127}}, 8),
-              all_negative.NegativeAbsoluteIntervals());
+    IntervalSet neg = all_negative.NegativeAbsoluteIntervals();
+    EXPECT_THAT(neg.CheckIsNormalizedForTesting(), IsOk());
+    EXPECT_EQ(Intervals({{8, 12}, {18, 127}}, 8), neg);
   }
   {
     IntervalSet pos_and_neg =
         SignedIntervals({{0, 4}, {8, 12}, {18, 127}, {-12, -1}}, 8);
-    EXPECT_EQ(Intervals({{1, 12}}, 8), pos_and_neg.NegativeAbsoluteIntervals());
+    IntervalSet neg = pos_and_neg.NegativeAbsoluteIntervals();
+    EXPECT_THAT(neg.CheckIsNormalizedForTesting(), IsOk());
+    EXPECT_EQ(Intervals({{1, 12}}, 8), neg);
+  }
+  {
+    IntervalSet all_positive = SignedIntervals({{0, 4}, {8, 127}}, 8);
+    EXPECT_EQ(Intervals({}, 8), all_positive.NegativeAbsoluteIntervals());
+  }
+  {
+    // Interval straddling INT_MAX (127) and INT_MIN (128 = -128).
+    IntervalSet straddling = Intervals({{100, 130}, {250, 255}}, 8);
+    IntervalSet neg = straddling.NegativeAbsoluteIntervals();
+    EXPECT_THAT(neg.CheckIsNormalizedForTesting(), IsOk());
+    EXPECT_EQ(Intervals({{1, 6}, {126, 128}}, 8), neg);
   }
   {
     IntervalSet tiny_range = SignedIntervals({{-1, 0}}, 1);
@@ -779,6 +794,122 @@ TEST(IntervalSetTest, NormalizeEmptyIntervalSetRemainsEmpty) {
   EXPECT_TRUE(empty.IsEmpty());
   EXPECT_TRUE(empty.IsNormalized());
 }
+
+TEST(IntervalSetTest, AddIntervalMaintainsNormalization) {
+  // Strictly increasing non-abutting intervals stay normalized.
+  IntervalSet ordered(8);
+  ordered.Reserve(3);
+  ordered.AddInterval(MakeInterval(1, 3, 8));
+  EXPECT_TRUE(ordered.IsNormalized());
+  ordered.AddInterval(MakeInterval(5, 8, 8));
+  EXPECT_TRUE(ordered.IsNormalized());
+  ordered.AddInterval(MakeInterval(200, 255, 8));
+  EXPECT_TRUE(ordered.IsNormalized());
+  EXPECT_THAT(ordered.CheckIsNormalizedForTesting(), IsOk());
+  EXPECT_EQ(ordered.Intervals(),
+            (std::vector<Interval>{MakeInterval(1, 3, 8), MakeInterval(5, 8, 8),
+                                   MakeInterval(200, 255, 8)}));
+
+  // Ordered abutting, overlapping, duplicate, and subsumed intervals merge in
+  // place while staying normalized.
+  IntervalSet merged(8);
+  merged.AddInterval(MakeInterval(0, 0, 8));
+  merged.AddInterval(MakeInterval(0, 5, 8));      // overlapping at 0
+  merged.AddInterval(MakeInterval(2, 4, 8));      // subsumed
+  merged.AddInterval(MakeInterval(6, 10, 8));     // abutting
+  merged.AddInterval(MakeInterval(8, 12, 8));     // overlapping
+  merged.AddInterval(MakeInterval(20, 255, 8));   // disjoint, reaches MAX
+  merged.AddInterval(MakeInterval(200, 255, 8));  // subsumed at MAX
+  EXPECT_TRUE(merged.IsNormalized());
+  EXPECT_THAT(merged.CheckIsNormalizedForTesting(), IsOk());
+  EXPECT_EQ(merged.Intervals(),
+            (std::vector<Interval>{MakeInterval(0, 12, 8),
+                                   MakeInterval(20, 255, 8)}));
+
+  // Out-of-order interval clears is_normalized_ (including lower == 0 after a
+  // positive lower bound).
+  IntervalSet out_of_order(8);
+  out_of_order.AddInterval(MakeInterval(5, 10, 8));
+  EXPECT_TRUE(out_of_order.IsNormalized());
+  out_of_order.AddInterval(MakeInterval(0, 3, 8));
+  EXPECT_FALSE(out_of_order.IsNormalized());
+  out_of_order.AddInterval(MakeInterval(20, 30, 8));
+  EXPECT_FALSE(out_of_order.IsNormalized());
+  out_of_order.Normalize();
+  EXPECT_TRUE(out_of_order.IsNormalized());
+  EXPECT_EQ(
+      out_of_order.Intervals(),
+      (std::vector<Interval>{MakeInterval(0, 3, 8), MakeInterval(5, 10, 8),
+                             MakeInterval(20, 30, 8)}));
+
+  // Improper interval clears is_normalized_.
+  IntervalSet improper(8);
+  improper.AddInterval(MakeInterval(10, 5, 8));
+  EXPECT_FALSE(improper.IsNormalized());
+  improper.Normalize();
+  EXPECT_TRUE(improper.IsNormalized());
+  EXPECT_EQ(
+      improper.Intervals(),
+      (std::vector<Interval>{MakeInterval(0, 5, 8), MakeInterval(10, 255, 8)}));
+
+  // Zero-bit intervals deduplicate and remain normalized.
+  IntervalSet zero_bit(0);
+  zero_bit.AddInterval(Interval::Maximal(0));
+  zero_bit.AddInterval(Interval::Maximal(0));
+  EXPECT_TRUE(zero_bit.IsNormalized());
+  EXPECT_EQ(zero_bit.Intervals(),
+            (std::vector<Interval>{Interval::Maximal(0)}));
+}
+
+TEST(IntervalSetTest, SetIntervalsMaintainsNormalization) {
+  IntervalSet set(8);
+  set.SetIntervals(
+      {MakeInterval(1, 3, 8), MakeInterval(4, 6, 8), MakeInterval(10, 12, 8)});
+  EXPECT_TRUE(set.IsNormalized());
+  EXPECT_EQ(set.Intervals(), (std::vector<Interval>{MakeInterval(1, 6, 8),
+                                                    MakeInterval(10, 12, 8)}));
+
+  set.SetIntervals({MakeInterval(10, 12, 8), MakeInterval(1, 3, 8)});
+  EXPECT_FALSE(set.IsNormalized());
+  set.Normalize();
+  EXPECT_EQ(set.Intervals(), (std::vector<Interval>{MakeInterval(1, 3, 8),
+                                                    MakeInterval(10, 12, 8)}));
+}
+
+void AddIntervalIncrementalNormalizationMatchesOracle(
+    const std::vector<std::pair<uint8_t, uint8_t>>& raw_intervals) {
+  IntervalSet set(8);
+  std::array<bool, 256> covered{};
+  for (auto [lo, hi] : raw_intervals) {
+    set.AddInterval(Interval(UBits(lo, 8), UBits(hi, 8)));
+    if (lo <= hi) {
+      for (int v = lo; v <= hi; ++v) {
+        covered[v] = true;
+      }
+    } else {
+      for (int v = 0; v <= hi; ++v) {
+        covered[v] = true;
+      }
+      for (int v = lo; v < 256; ++v) {
+        covered[v] = true;
+      }
+    }
+    if (set.IsNormalized()) {
+      EXPECT_THAT(set.CheckIsNormalizedForTesting(), IsOk());
+    }
+  }
+  set.Normalize();
+  EXPECT_THAT(set.CheckIsNormalizedForTesting(), IsOk());
+  for (int v = 0; v < 256; ++v) {
+    EXPECT_EQ(set.Covers(UBits(v, 8)), covered[v]) << "value=" << v;
+  }
+}
+
+FUZZ_TEST(IntervalFuzzTest, AddIntervalIncrementalNormalizationMatchesOracle)
+    .WithDomains(
+        fuzztest::VectorOf(fuzztest::PairOf(fuzztest::Arbitrary<uint8_t>(),
+                                            fuzztest::Arbitrary<uint8_t>()))
+            .WithMaxSize(20));
 
 }  // namespace
 }  // namespace xls

@@ -37,53 +37,85 @@
 namespace xls {
 
 IntervalSet IntervalSet::Maximal(int64_t bit_count) {
-  IntervalSet result(bit_count);
-  result.AddInterval(Interval::Maximal(bit_count));
-  result.is_normalized_ = true;
-  return result;
+  return IntervalSet(Interval::Maximal(bit_count));
 }
 
 IntervalSet IntervalSet::NonZero(int64_t bit_count) {
   CHECK_GE(bit_count, 0);
-  IntervalSet result(bit_count);
   if (bit_count == 0) {
-    result.is_normalized_ = true;
-    return result;
+    return IntervalSet(0);
   }
-  result.AddInterval(Interval(UBits(1, bit_count), Bits::AllOnes(bit_count)));
-  result.is_normalized_ = true;
-  return result;
+  return IntervalSet(Interval(UBits(1, bit_count), Bits::AllOnes(bit_count)));
 }
 
 IntervalSet IntervalSet::Precise(const Bits& bits) {
-  IntervalSet result(bits.bit_count());
-  result.AddInterval(Interval::Precise(bits));
-  result.is_normalized_ = true;
-  return result;
+  return IntervalSet(Interval::Precise(bits));
 }
 
 IntervalSet IntervalSet::Punctured(const Bits& bits) {
   IntervalSet result(bits.bit_count());
-  if (!bits.IsZero()) {
-    result.AddInterval(Interval::RightOpen(Bits(bits.bit_count()), bits));
+  if (bits.bit_count() == 0) {
+    return result;
   }
-  if (!bits.IsAllOnes()) {
-    result.AddInterval(
+  const bool is_zero = bits.IsZero();
+  const bool is_all_ones = bits.IsAllOnes();
+  result.intervals_.reserve((is_zero || is_all_ones) ? 1 : 2);
+  if (!is_zero) {
+    result.intervals_.push_back(
+        Interval::RightOpen(Bits(bits.bit_count()), bits));
+  }
+  if (!is_all_ones) {
+    result.intervals_.push_back(
         Interval::LeftOpen(bits, Bits::AllOnes(bits.bit_count())));
   }
-  result.is_normalized_ = true;
   return result;
 }
 
-void IntervalSet::SetIntervals(absl::Span<const Interval> intervals) {
+template <typename IntervalT>
+void IntervalSet::AddIntervalToNormalizedImpl(IntervalT&& interval) {
+  CHECK(is_normalized_);
+  if (interval.IsImproper()) {
+    is_normalized_ = false;
+    intervals_.push_back(std::forward<IntervalT>(interval));
+    return;
+  }
+  if (intervals_.empty()) {
+    intervals_.push_back(std::forward<IntervalT>(interval));
+    return;
+  }
+  Interval& prev = intervals_.back();
+  if (!bits_ops::UAtLeastPredecessor(prev.UpperBound(),
+                                     interval.LowerBound())) {
+    intervals_.push_back(std::forward<IntervalT>(interval));
+    return;
+  }
+  if (bits_ops::ULessThanOrEqual(prev.LowerBound(), interval.LowerBound())) {
+    if (bits_ops::UGreaterThan(interval.UpperBound(), prev.UpperBound())) {
+      prev = Interval(prev.LowerBound(), interval.UpperBound());
+    }
+    return;
+  }
   is_normalized_ = false;
+  intervals_.push_back(std::forward<IntervalT>(interval));
+}
+
+void IntervalSet::AddIntervalToNormalized(const Interval& interval) {
+  AddIntervalToNormalizedImpl(interval);
+}
+
+void IntervalSet::AddIntervalToNormalized(Interval&& interval) {
+  AddIntervalToNormalizedImpl(std::move(interval));
+}
+
+void IntervalSet::SetIntervals(absl::Span<const Interval> intervals) {
   intervals_.clear();
+  is_normalized_ = true;
   if (intervals.empty()) {
     bit_count_ = -1;
-  } else {
-    bit_count_ = intervals[0].BitCount();
+    return;
   }
-
+  bit_count_ = intervals[0].BitCount();
+  intervals_.reserve(intervals.size());
   for (const Interval& interval : intervals) {
     AddInterval(interval);
   }
@@ -226,10 +258,11 @@ std::optional<Bits> IntervalSet::UpperBound() const {
 IntervalSet IntervalSet::ZeroExtend(int64_t bit_width) const {
   CHECK_GE(bit_width, BitCount());
   IntervalSet result(bit_width);
+  result.Reserve(NumberOfIntervals());
   for (const Interval& interval : Intervals()) {
     result.AddInterval(interval.ZeroExtend(bit_width));
   }
-  result.Normalize();
+  CHECK(result.IsNormalized());
   return result;
 }
 
@@ -245,18 +278,26 @@ IntervalSet IntervalSet::PositiveIntervals(bool with_zero) const {
 
 IntervalSet IntervalSet::NegativeAbsoluteIntervals() const {
   CHECK(IsNormalized());
-  if (bit_count_ < 1) {
-    return IntervalSet(bit_count_);
-  }
-  IntervalSet segment = IntervalSet::Intersect(
-      *this, IntervalSet::Of({Interval(Bits::MinSigned(bit_count_),
-                                       SBits(-1, bit_count_))}));
   IntervalSet res(bit_count_);
-  for (const Interval& interval : segment.Intervals()) {
-    res.AddInterval(Interval(bits_ops::Negate(interval.UpperBound()),
-                             bits_ops::Negate(interval.LowerBound())));
+  if (bit_count_ < 1 || intervals_.empty() ||
+      !intervals_.back().UpperBound().msb()) {
+    return res;
   }
-  res.Normalize();
+  res.Reserve(intervals_.size());
+  for (auto it = intervals_.rbegin(); it != intervals_.rend(); ++it) {
+    if (!it->UpperBound().msb()) {
+      break;
+    }
+    if (it->LowerBound().msb()) {
+      res.intervals_.emplace_back(bits_ops::Negate(it->UpperBound()),
+                                  bits_ops::Negate(it->LowerBound()));
+    } else {
+      // Negate(MinSigned) == MinSigned in two's complement.
+      res.intervals_.emplace_back(bits_ops::Negate(it->UpperBound()),
+                                  Bits::MinSigned(bit_count_));
+      break;
+    }
+  }
   return res;
 }
 
@@ -481,6 +522,7 @@ IntervalSet IntervalSet::Intersect(const IntervalSet& lhs,
 
 /* static */ IntervalSet IntervalSet::Of(absl::Span<Interval const> intervals) {
   IntervalSet result(intervals.front().BitCount());
+  result.Reserve(intervals.size());
   for (const Interval& a : intervals) {
     result.AddInterval(a);
   }
@@ -504,6 +546,7 @@ IntervalSet IntervalSet::Complement(const IntervalSet& set) {
   }
 
   IntervalSet result(set.BitCount());
+  result.Reserve(set.NumberOfIntervals() + 1);
   Bits last_taken = Bits::AllOnes(set.BitCount());
   for (const Interval& interval : set.Intervals()) {
     // We rely on the fact that `set` is normalized if `Intervals()` was safe to
@@ -520,7 +563,7 @@ IntervalSet IntervalSet::Complement(const IntervalSet& set) {
     result.AddInterval(
         Interval::LeftOpen(last_taken, Bits::AllOnes(set.BitCount())));
   }
-  result.Normalize();
+  CHECK(result.IsNormalized());
   return result;
 }
 

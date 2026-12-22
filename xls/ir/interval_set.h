@@ -246,18 +246,27 @@ class IntervalSet {
     return bit_count_;
   }
 
+  // Reserve space for at least `size` intervals.
+  void Reserve(size_t size) { intervals_.reserve(size); }
+
   // Add an interval to this interval set.
   void AddInterval(const Interval& interval) {
-    is_normalized_ = false;
     CHECK_EQ(BitCount(), interval.BitCount());
-    intervals_.push_back(interval);
+    if (!is_normalized_) {
+      intervals_.push_back(interval);
+      return;
+    }
+    AddIntervalToNormalized(interval);
   }
 
   // Move-version of `AddInterval`.
   void AddInterval(Interval&& interval) {
-    is_normalized_ = false;
     CHECK_EQ(BitCount(), interval.BitCount());
-    intervals_.push_back(std::move(interval));
+    if (!is_normalized_) {
+      intervals_.push_back(std::move(interval));
+      return;
+    }
+    AddIntervalToNormalized(std::move(interval));
   }
 
   // Modify the set of intervals in this to be exactly the given set.
@@ -426,6 +435,21 @@ class IntervalSet {
       : is_normalized_(is_normalized),
         bit_count_(bit_count),
         intervals_(std::move(intervals)) {}
+
+  // Constructs a normalized single-interval set; `interval` must be proper.
+  explicit IntervalSet(Interval interval)
+      : is_normalized_(true), bit_count_(interval.BitCount()) {
+    intervals_.push_back(std::move(interval));
+  }
+
+  // Appends `interval` while `is_normalized_` is true, preserving
+  // normalization (including in-place tail merging for ordered abutting or
+  // overlapping intervals) when possible and clearing `is_normalized_`
+  // otherwise.
+  void AddIntervalToNormalized(const Interval& interval);
+  void AddIntervalToNormalized(Interval&& interval);
+  template <typename IntervalT>
+  void AddIntervalToNormalizedImpl(IntervalT&& interval);
 
   bool is_normalized_;
   int64_t bit_count_;
