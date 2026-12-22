@@ -3,21 +3,23 @@
 
 name: Continuous Integration
 on:
-  # Avoid triggering on pushes to /all/ open PR branches.
   push:
     branches:
       - main
-  pull_request:
-    branches:
-      - main
+      - 'test_*'
   # This lets us trigger manually from the UI.
   workflow_dispatch:
 
-# Cancel superseded runs on PRs; on main, let the running build finish and only
-# keep the latest pending run.
+permissions:
+  contents: read
+
+# Group by tree_id on test_* branches so identical-tree force-pushes queue
+# behind an in-flight build at zero runner cost, while new edits start
+# immediately in their own group. On main, let the running build finish and
+# keep only the latest pending run.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && 'main' || (github.event.head_commit.tree_id || github.sha) }}
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -26,19 +28,33 @@ jobs:
       labels: ubuntu-22.04-64core
     timeout-minutes: 120
     steps:
+      - name: Check Passing Tree Cache
+        id: tree-cache
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/test_') && github.event.head_commit.tree_id != ''
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/ci-pass
+          key: ci-pass-v1-${{ github.event.head_commit.tree_id }}
+
       - uses: actions/checkout@v2
+        if: steps.tree-cache.outputs.cache-hit != 'true'
 
       - name: Install pre-commit
+        if: steps.tree-cache.outputs.cache-hit != 'true'
         run: pip install pre-commit
 
       - name: Run pre-commit checks
+        if: steps.tree-cache.outputs.cache-hit != 'true'
         run: pre-commit run --all-files --show-diff-on-failure
 
       - name: Install dependencies via apt
+        if: steps.tree-cache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get install -y python3-dev python-is-python3 build-essential liblapack-dev libblas-dev gfortran libtinfo6
 
       - name: Restore Nightly Bazel Cache
+        if: steps.tree-cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v4
         with:
           path: "~/.cache/bazel"
@@ -46,13 +62,29 @@ jobs:
           restore-keys: bazel-cache-nightly-${{ runner.os }}-
 
       - name: Bazel Build Tools (opt)
+        if: steps.tree-cache.outputs.cache-hit != 'true'
         run: |
           bazel build --config=ci -c opt -- //xls/dslx:interpreter_main //xls/dslx/ir_convert:ir_converter_main //xls/tools:opt_main //xls/tools:codegen_main
 
       - name: Bazel Test xls/... (opt)
+        if: steps.tree-cache.outputs.cache-hit != 'true'
         run: |
           bazel test --config=ci -c opt -- //xls/... -//xls/contrib/... -//xls/dev_tools/... //docs_src/... //xls/tests:documentation_test
 
       - name: Bazel Test Including Contrib & DevTools (opt)
+        if: steps.tree-cache.outputs.cache-hit != 'true'
         run: |
           bazel test --config=ci -c opt -- //...
+
+      - name: Record passing tree_id
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/test_') && github.event.head_commit.tree_id != '' && steps.tree-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: mkdir -p /tmp/ci-pass && touch /tmp/ci-pass/ok
+
+      - name: Save passing tree_id
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/test_') && github.event.head_commit.tree_id != '' && steps.tree-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/ci-pass
+          key: ci-pass-v1-${{ github.event.head_commit.tree_id }}
