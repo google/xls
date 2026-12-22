@@ -329,21 +329,20 @@ class UntupleVisitor : public DfsVisitorWithDefault {
   }
 
   absl::Status HandleNext(Next* n) override {
-    Proc* proc = n->function_base()->AsProcOrDie();
-    StateElement* state_element = n->state_element();
-    absl::Span<StateRead* const> state_reads =
-        proc->GetStateReadsByStateElement(state_element);
-    if (state_reads.empty()) {
-      if (!CanUntuple(n->value())) {
-        return DefaultHandler(n);
-      }
-    } else if (!CanUntuple(state_reads.front())) {
+    // Check `n->value()` rather than `state_reads.front()`:
+    // `FindUntupleGroups` places all state reads and next values of
+    // `state_element` in the same equivalence class with identical type, and
+    // `n` itself keeps `n->value()->users()` non-empty. By contrast,
+    // `state_reads.front()` may be initially unused (when a later read is live)
+    // or have its last user removed earlier in topological order when
+    // `HandleNext` rewrites or removes a cross-state copy `next_value`.
+    if (!CanUntuple(n->value())) {
       return DefaultHandler(n);
     }
+    Proc* proc = n->function_base()->AsProcOrDie();
+    StateElement* state_element = n->state_element();
     VLOG(2) << "Untuple-ing next " << n;
     changed_ = true;
-    XLS_RET_CHECK(CanUntuple(n->value()))
-        << "Unable to untuple both state read and value.";
     XLS_ASSIGN_OR_RETURN(absl::Span<StateElement* const> split_elements,
                          GetOrSplitStateElement(proc, state_element));
     auto it = components_.find(n->value());
@@ -363,6 +362,8 @@ class UntupleVisitor : public DfsVisitorWithDefault {
       XLS_RETURN_IF_ERROR(
           n->ReplaceUsesWithNew<Literal>(Value::Tuple({})).status());
     }
+    absl::Span<StateRead* const> state_reads =
+        proc->GetStateReadsByStateElement(state_element);
     if (state_reads.empty()) {
       XLS_RETURN_IF_ERROR(proc->RemoveNode(n));
       if (proc->next_values(state_element).empty()) {
