@@ -15,6 +15,7 @@
 #include "xls/ir/value_test_util.h"
 
 #include <cstdint>
+#include <vector>
 
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"

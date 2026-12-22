@@ -19,6 +19,7 @@
 #include <memory>
 #include <optional>
 #include <utility>
+#include <vector>
 
 #include "xls/common/fuzzing/fuzztest.h"
 #include "absl/types/span.h"

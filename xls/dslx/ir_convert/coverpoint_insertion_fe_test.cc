@@ -22,6 +22,7 @@
 // cover-property names) and instead encode the enclosing function name, the
 // branch kind, and a `line_<N>_col_<M>` location.
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>

@@ -15,6 +15,7 @@
 #include "xls/passes/array_untuple_pass.h"
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string_view>
 #include <utility>

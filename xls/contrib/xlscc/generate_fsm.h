@@ -16,8 +16,11 @@
 #define XLS_CONTRIB_XLSCC_GENERATE_FSM_H_
 
 #include <cstdint>
+#include <list>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <tuple>
 #include <vector>
 
 #include "absl/container/btree_set.h"

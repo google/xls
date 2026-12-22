@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <iostream>
 #include <list>
 #include <memory>
 #include <optional>
@@ -24,6 +25,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <system_error>  // NOLINT(build/c++11)
 #include <utility>
 #include <vector>
 

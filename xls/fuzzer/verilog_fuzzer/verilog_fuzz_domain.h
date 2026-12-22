@@ -15,7 +15,9 @@
 #ifndef XLS_FUZZER_IR_FUZZER_VERILOG_FUZZ_DOMAIN_H_
 #define XLS_FUZZER_IR_FUZZER_VERILOG_FUZZ_DOMAIN_H_
 
+#include <memory>
 #include <string>
+#include <string_view>
 
 #include "xls/common/fuzzing/fuzztest.h"
 #include "absl/status/statusor.h"
