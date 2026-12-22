@@ -501,9 +501,12 @@ cc_test(
         "//xls/common/file:temp_directory",
         "//xls/common/status:matchers",
         "//xls/ir:bits",
+        "//xls/ir:channel",
+        "//xls/ir:channel_ops",
         "//xls/ir:function_builder",
         "//xls/ir:ir_test_base",
         "//xls/ir:value",
+        "//xls/ir:verifier",
         "//xls/passes",  # build_cleaner: keep
         "//xls/passes:pass_base",
         "//xls/scheduling:scheduling_options",
