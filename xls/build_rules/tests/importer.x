@@ -14,11 +14,7 @@
 
 import xls.build_rules.tests.generated;
 
-fn main() -> u32 {
-  generated::VALUE
-}
+fn main() -> u32 { generated::VALUE }
 
 #[test]
-fn test_imported_value() {
-  assert_eq(main(), u32:42)
-}
+fn test_imported_value() { assert_eq(main(), u32:42) }

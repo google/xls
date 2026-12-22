@@ -15,11 +15,7 @@
 import xls.build_rules.tests.a;
 import xls.build_rules.tests.d;
 
-pub fn e() -> u32 {
-  d::d() + a::CONST_A
-}
+pub fn e() -> u32 { d::d() + a::CONST_A }
 
 #[test]
-fn e_test() {
-  assert_eq(u32:6, e());
-}
+fn e_test() { assert_eq(u32:6, e()); }

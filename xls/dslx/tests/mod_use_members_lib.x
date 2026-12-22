@@ -25,6 +25,8 @@ pub struct S { x: u32 }
 
 pub struct P<N: u32> { x: uN[N] }
 
-impl P<N> { const WIDTH = N; }
+impl P<N> {
+    const WIDTH = N;
+}
 
 pub fn id(x: u32) -> u32 { x }

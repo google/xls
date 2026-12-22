@@ -13,12 +13,11 @@
 // limitations under the License.
 
 pub const TWENTYFIVE = u8:25;
+
 pub fn foo() -> u8 {
-  trace_fmt!("{}", TWENTYFIVE);
-  u8:1
+    trace_fmt!("{}", TWENTYFIVE);
+    1
 }
 
 #[test]
-fn foo_test() {
-  assert_eq(u8:1, foo());
-}
+fn foo_test() { assert_eq(u8:1, foo()); }

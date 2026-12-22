@@ -14,6 +14,4 @@
 
 pub const CONST_A = u32:1;
 
-fn a() -> u32 {
-  u32: 1
-}
+fn a() -> u32 { 1 }

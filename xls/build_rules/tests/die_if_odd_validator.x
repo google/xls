@@ -12,6 +12,4 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-pub fn validator(x: u32) -> bool {
-    !((x & u32:1) as bool)
-}
+pub fn validator(x: u32) -> bool { !((x & 1) as bool) }

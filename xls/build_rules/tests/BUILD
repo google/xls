@@ -25,6 +25,7 @@ load(
     "get_mangled_ir_symbol",
     "xls_benchmark_ir",
     "xls_dslx_cpp_type_library",
+    "xls_dslx_fmt_test",
     "xls_dslx_ir",
     "xls_dslx_library",
     "xls_dslx_opt_ir",
@@ -1190,3 +1191,8 @@ bzl_library(
 )
 
 dslx_path_test_suite(name = "dslx_path_test")
+
+[xls_dslx_fmt_test(
+    name = file.replace(".x", "_dslx_fmt_test"),
+    src = file,
+) for file in glob(["*.x"])]

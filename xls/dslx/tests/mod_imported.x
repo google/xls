@@ -14,26 +14,21 @@
 
 import std;
 
-const FALSE = bool:false;
+const FALSE = false;
 
 pub fn my_lsb_uses_const(x: u3) -> u1 {
-  // Force the function to try to use the enclosing scope by referring to FALSE
-  // here.
-  let f: bool = FALSE;
-  let y: u1 = std::lsb(x);
-  y || f
+    // Force the function to try to use the enclosing scope by referring to FALSE
+    // here.
+    let f: bool = FALSE;
+    let y: u1 = std::lsb(x);
+    y || f
 }
 
-pub fn my_lsb(x: u3) -> u1 {
-  std::lsb(x)
-}
+pub fn my_lsb(x: u3) -> u1 { std::lsb(x) }
 
-pub struct Point {
-  x: u32,
-  y: u32,
-}
+pub struct Point { x: u32, y: u32 }
 
 pub enum MyEnum : u8 {
-  FOO = 42,
-  BAR = 64,
+    FOO = 42,
+    BAR = 64,
 }

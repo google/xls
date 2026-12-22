@@ -12,6 +12,4 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-pub fn one() -> u32 {
-  u32: 1
-}
+pub fn one() -> u32 { 1 }

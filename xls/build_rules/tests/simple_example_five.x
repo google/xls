@@ -14,16 +14,12 @@
 
 import xls.build_rules.tests.simple_example_four as four;
 
-fn five() -> u32 {
-  u32: 5
-}
+fn five() -> u32 { 5 }
 
-fn main(offset: u32) -> u32 {
-  five() + four::result() + offset
-}
+fn main(offset: u32) -> u32 { five() + four::result() + offset }
 
 #[test]
 fn test_main_value() {
-  assert_eq(main(u32: 0), u32:15);
-  assert_eq(main(u32: 1), u32:16);
+    assert_eq(main(0), u32:15);
+    assert_eq(main(1), u32:16);
 }

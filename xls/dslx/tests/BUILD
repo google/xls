@@ -19,6 +19,7 @@ load("@bazel_skylib//rules:build_test.bzl", "build_test")
 load(
     "//xls/build_rules:xls_build_defs.bzl",
     "dslx_fuzz_test",
+    "xls_dslx_fmt_test",
     "xls_dslx_ir",
     "xls_dslx_library",
     "xls_dslx_opt_ir",
@@ -436,6 +437,11 @@ xls_dslx_library(
     srcs = ["parametric_import.x"],
 )
 
+xls_dslx_fmt_test(
+    name = "parametric_import_dslx_fmt_test",
+    src = "parametric_import.x",
+)
+
 dslx_lang_test(
     name = "parametric_importer",
     # No meaningful entry function to convert.
@@ -707,6 +713,11 @@ xls_dslx_library(
     srcs = ["mod_imported.x"],
 )
 
+xls_dslx_fmt_test(
+    name = "mod_imported_dslx_fmt_test",
+    src = "mod_imported.x",
+)
+
 xls_dslx_library(
     name = "mod_imported_multi_const_dslx",
     srcs = ["mod_imported_multi_const.x"],
@@ -747,6 +758,11 @@ xls_dslx_library(
     srcs = ["mod_use_members_lib.x"],
 )
 
+xls_dslx_fmt_test(
+    name = "mod_use_members_lib_dslx_fmt_test",
+    src = "mod_use_members_lib.x",
+)
+
 dslx_lang_test(
     name = "mod_use_members",
     dslx_deps = [":mod_use_members_lib_dslx"],
@@ -776,6 +792,11 @@ dslx_lang_test(
 xls_dslx_library(
     name = "mod_u16_type_alias_dslx",
     srcs = ["mod_u16_type_alias.x"],
+)
+
+xls_dslx_fmt_test(
+    name = "mod_u16_type_alias_dslx_fmt_test",
+    src = "mod_u16_type_alias.x",
 )
 
 dslx_lang_test(
@@ -1469,6 +1490,11 @@ xls_dslx_test(
 xls_dslx_library(
     name = "cannot_lower_to_ir_dslx",
     srcs = ["cannot_lower_to_ir.x"],
+)
+
+xls_dslx_fmt_test(
+    name = "cannot_lower_to_ir_dslx_fmt_test",
+    src = "cannot_lower_to_ir.x",
 )
 
 # This is a test that passes the DSLX interpreter but can't be converted to IR,

@@ -14,6 +14,7 @@
 
 load(
     "//xls/build_rules:xls_build_defs.bzl",
+    "xls_dslx_fmt_test",
     "xls_dslx_library",
     "xls_dslx_opt_ir",
     "xls_dslx_test",
@@ -32,6 +33,11 @@ package(
 xls_dslx_library(
     name = "trace_fmt_repro_dslx",
     srcs = ["trace_fmt_repro.x"],
+)
+
+xls_dslx_fmt_test(
+    name = "trace_fmt_repro_dslx_fmt_test",
+    src = "trace_fmt_repro.x",
 )
 
 xls_dslx_opt_ir(

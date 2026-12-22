@@ -15,6 +15,7 @@
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 load(
     "//xls/build_rules:xls_build_defs.bzl",
+    "xls_dslx_fmt_test",
     "xls_dslx_library",
 )
 load("build_defs.bzl", "xls_dslx_ir_wrapper")
@@ -27,6 +28,11 @@ package(
 xls_dslx_library(
     name = "test_target_library",
     srcs = ["test_target.x"],
+)
+
+xls_dslx_fmt_test(
+    name = "test_target_dslx_fmt_test",
+    src = "test_target.x",
 )
 
 xls_dslx_ir_wrapper(

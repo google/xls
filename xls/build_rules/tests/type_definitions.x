@@ -15,13 +15,9 @@
 type MyTypedef = bits[7];
 
 enum MyEnum : u3 {
-  VALUE_0 = 0,
-  VALUE_1 = 1,
-  VALUE_2 = 2,
+    VALUE_0 = 0,
+    VALUE_1 = 1,
+    VALUE_2 = 2,
 }
 
-struct MyStruct {
-  a: MyEnum,
-  b: MyTypedef,
-  c: u32,
-}
+struct MyStruct { a: MyEnum, b: MyTypedef, c: u32 }

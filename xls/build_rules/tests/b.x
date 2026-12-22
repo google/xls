@@ -14,6 +14,4 @@
 
 import xls.build_rules.tests.a;
 
-pub fn b() -> u32 {
-  u32: 1 + a::CONST_A
-}
+pub fn b() -> u32 { 1 + a::CONST_A }

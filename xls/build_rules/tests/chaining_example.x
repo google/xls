@@ -12,21 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-fn double(value: u32) -> u32 {
-  u32: 2 * value
-}
+fn double(value: u32) -> u32 { 2 * value }
 
-fn triple(value: u32) -> u32 {
-  u32: 3 * value
-}
+fn triple(value: u32) -> u32 { 3 * value }
 
-fn main(value: u32) -> u32 {
-  double(value) + triple(value)
-}
+fn main(value: u32) -> u32 { double(value) + triple(value) }
 
 #[test]
 fn test_main_value() {
-  assert_eq(double(u32: 2), u32:4);
-  assert_eq(triple(u32: 2), u32:6);
-  assert_eq(main(u32: 2), u32:10);
+    assert_eq(double(2), u32:4);
+    assert_eq(triple(2), u32:6);
+    assert_eq(main(2), u32:10);
 }

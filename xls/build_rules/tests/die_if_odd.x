@@ -13,6 +13,6 @@
 // limitations under the License.
 
 pub fn die_if_odd(x: u32) -> u32 {
-  if (x & u32:1) as bool { fail!("x_is_odd", u32:0) } else { x };
-  x
+    if (x & 1) as bool { fail!("x_is_odd", u32:0) } else { x };
+    x
 }

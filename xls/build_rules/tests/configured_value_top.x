@@ -16,11 +16,9 @@ import xls.build_rules.tests.configured_value_dep_a;
 import xls.build_rules.tests.configured_value_dep_b;
 
 pub fn compute() -> u32 {
-  let local_val = configured_value_or<u32>("shared_key", 3);
-  configured_value_dep_a::VAL + configured_value_dep_b::VAL + local_val
+    let local_val = configured_value_or<u32>("shared_key", 3);
+    configured_value_dep_a::VAL + configured_value_dep_b::VAL + local_val
 }
 
 #[test]
-fn test_configured_values_scoped_and_entry_override() {
-  assert_eq(compute(), 450);
-}
+fn test_configured_values_scoped_and_entry_override() { assert_eq(compute(), 450); }

@@ -12,11 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-pub struct Type<A:u32, B:u32> {
-  x: bits[A],
-  y: bits[B]
-}
+pub struct Type<A: u32, B: u32> { x: bits[A], y: bits[B] }
 
-pub fn zero<A:u32, B:u32>() -> Type<A, B> {
-  Type<A, B>{ x: bits[A]: 0, y: bits[B]:0 }
-}
+pub fn zero<A: u32, B: u32>() -> Type<A, B> { Type<A, B> { x: 0, y: 0 } }

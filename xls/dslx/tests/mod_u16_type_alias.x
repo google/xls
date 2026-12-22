@@ -13,4 +13,5 @@
 // limitations under the License.
 
 pub const W = s32:16;
+
 pub type T = bits[W as u32];

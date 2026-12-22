@@ -12,6 +12,4 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-pub fn three() -> u32 {
-  u32: 3
-}
+pub fn three() -> u32 { 3 }

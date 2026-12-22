@@ -14,5 +14,4 @@
 
 import xls.build_rules.tests.configured_value_dep_a;
 
-pub const VAL: u32 =
-    configured_value_dep_a::VAL + configured_value_or<u32>("shared_key", 2);
+pub const VAL: u32 = configured_value_dep_a::VAL + configured_value_or<u32>("shared_key", 2);

@@ -12,39 +12,25 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-fn trace_binary<N: u32>(v: uN[N]) {
-    trace_fmt!("{:0b}", v);
-}
+fn trace_binary<N: u32>(v: uN[N]) { trace_fmt!("{:0b}", v); }
 
-fn trace_binary_s<N: u32>(v: sN[N]) {
-    trace_fmt!("{:0b}", v);
-}
+fn trace_binary_s<N: u32>(v: sN[N]) { trace_fmt!("{:0b}", v); }
 
 // Unsigned 16-bits
-fn trace_u16(v: u16) {
-    trace_binary(v);
-}
+fn trace_u16(v: u16) { trace_binary(v); }
 
 // Unsigned 21-bits
-fn trace_u21(v: u21) {
-    trace_binary(v);
-}
+fn trace_u21(v: u21) { trace_binary(v); }
 
 // Signed 32-bits
-fn trace_s32(v: s32) {
-    trace_binary_s(v);
+fn trace_s32(v: s32) { trace_binary_s(v); }
+
+enum foo : u21 {
+    BAR = 12345,
 }
 
-enum foo: u21 {BAR=12345,}
+fn trace_enum() { trace_u21(foo::BAR as u21); }
 
-fn trace_enum() {
-    trace_u21(foo::BAR as u21);
-}
+fn trace_u16_hex(v: u16) { trace_fmt!("{:0x}", v); }
 
-fn trace_u16_hex(v: u16) {
-    trace_fmt!("{:0x}", v);
-}
-
-fn trace_u21_hex(v: u21) {
-    trace_fmt!("{:0x}", v);
-}
+fn trace_u21_hex(v: u21) { trace_fmt!("{:0x}", v); }
