@@ -15,12 +15,16 @@
 #include "xls/passes/bitwise_simplification_pass.h"
 
 #include <cstdint>
+#include <utility>
 
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
+#include "xls/common/fuzzing/fuzztest.h"
 #include "absl/status/statusor.h"
 #include "xls/common/status/matchers.h"
 #include "xls/common/status/status_macros.h"
+#include "xls/fuzzer/ir_fuzzer/ir_fuzz_domain.h"
+#include "xls/fuzzer/ir_fuzzer/ir_fuzz_test_library.h"
 #include "xls/ir/bits.h"
 #include "xls/ir/function.h"
 #include "xls/ir/function_builder.h"
@@ -610,6 +614,13 @@ TEST_F(BitwiseSimplificationPassTest, XorWithPartiallyKnownOperandZero) {
               m::Concat(m::BitSlice(/*start=*/1, /*width=*/1),
                         m::Literal(UBits(1, 1))));
 }
+
+void IrFuzzBitwiseSimplification(FuzzPackageWithArgs fuzz_package_with_args) {
+  BitwiseSimplificationPass pass;
+  OptimizationPassChangesOutputs(std::move(fuzz_package_with_args), pass);
+}
+FUZZ_TEST(IrFuzzTest, IrFuzzBitwiseSimplification)
+    .WithDomains(IrFuzzDomainWithArgs(/*arg_set_count=*/10));
 
 }  // namespace
 }  // namespace xls

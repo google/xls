@@ -2044,5 +2044,13 @@ void IrFuzzSelectSimplification(FuzzPackageWithArgs fuzz_package_with_args) {
 FUZZ_TEST(IrFuzzTest, IrFuzzSelectSimplification)
     .WithDomains(IrFuzzDomainWithArgs(/*arg_set_count=*/10));
 
+void IrFuzzSelectRangeSimplification(
+    FuzzPackageWithArgs fuzz_package_with_args) {
+  SelectRangeSimplificationPass pass;
+  OptimizationPassChangesOutputs(std::move(fuzz_package_with_args), pass);
+}
+FUZZ_TEST(IrFuzzTest, IrFuzzSelectRangeSimplification)
+    .WithDomains(IrFuzzDomainWithArgs(/*arg_set_count=*/10));
+
 }  // namespace
 }  // namespace xls
