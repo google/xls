@@ -198,8 +198,9 @@ std::optional<Node*> CheckArrayIndexLiftable(
   return ApplicabilityGuardForArrayIndex(cases, default_case);
 }
 
-// Returns true if the operation has a registered identity literal.
-bool HasIdentityLiteral(Op op) {
+// Returns true if the operation has a registered identity literal of the given
+// bit width.
+bool HasIdentityLiteral(Op op, int64_t bit_count) {
   switch (op) {
     case Op::kAdd:
     case Op::kSub:
@@ -209,9 +210,12 @@ bool HasIdentityLiteral(Op op) {
     case Op::kShrl:
     case Op::kShra:
     case Op::kAnd:
-    case Op::kUMul:
-    case Op::kSMul:
       return true;
+    case Op::kUMul:
+      return bit_count >= 1;
+    case Op::kSMul:
+      // Signed +1 requires at least 2 bits (1 in 1-bit two's complement is -1).
+      return bit_count >= 2;
     default:
       return false;
   }
@@ -228,6 +232,11 @@ absl::StatusOr<Node*> GetIdentityLiteral(Op op, Type* type,
         "Identity literal requested for non-Bits type.");
   }
   int64_t bit_count = type->GetFlatBitCount();
+  if (!HasIdentityLiteral(op, bit_count)) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Operation %s has no identity literal of width %d.",
+                        OpToString(op), bit_count));
+  }
   Value identity_value;
   switch (op) {
     case Op::kAdd:
@@ -243,8 +252,10 @@ absl::StatusOr<Node*> GetIdentityLiteral(Op op, Type* type,
       identity_value = Value(Bits::AllOnes(bit_count));
       break;
     case Op::kUMul:
-    case Op::kSMul:
       identity_value = Value(UBits(1, bit_count));
+      break;
+    case Op::kSMul:
+      identity_value = Value(SBits(1, bit_count));
       break;
     default:
       return absl::InvalidArgumentError(absl::StrCat(
@@ -361,10 +372,10 @@ std::optional<LiftedOpInfo> GetLiftableOperationInfoForOp(
   }
 
   if ((!identity_case_indices.empty() || default_is_identity) &&
-      !HasIdentityLiteral(test_op)) {
+      !HasIdentityLiteral(test_op, other_operand_bitwidth)) {
     VLOG(3) << "Cannot lift: operation " << OpToString(test_op)
-            << " does not have a registered identity literal, but identity "
-               "cases are present.";
+            << " does not have a registered identity literal of width "
+            << other_operand_bitwidth << ", but identity cases are present.";
     return std::nullopt;
   }
 
