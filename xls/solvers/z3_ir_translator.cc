@@ -128,7 +128,6 @@ Z3_ast GetAsFormattedArrayIndex(Z3_context ctx, Z3_ast index,
 absl::StatusOr<std::unique_ptr<IrTranslator>> IrTranslator::CreateAndTranslate(
     FunctionBase* source, bool allow_unsupported) {
   Z3_config config = Z3_mk_config();
-  Z3_set_param_value(config, "proof", "true");
   auto translator = absl::WrapUnique(new IrTranslator(config, source));
   translator->allow_unsupported_ = allow_unsupported;
   if (source != nullptr) {

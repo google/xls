@@ -14,6 +14,7 @@
 
 #include "xls/scheduling/mutual_exclusion_pass.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -627,40 +628,123 @@ TEST_P(MutualExclusionPassTest, MassiveNumberOfChannelsNoChange) {
   EXPECT_EQ(NumberOfOp(proc, Op::kSend), kNumChannels);
 }
 
+absl::StatusOr<solvers::ProverResult> TryProveExclusiveWithRlimit(
+    solvers::Solver& solver, Function* f, Node* lhs, Node* rhs,
+    int64_t rlimit) {
+  XLS_ASSIGN_OR_RETURN(auto instance, solver.CreateSolverInstance(
+                                          f, /*allow_unsupported=*/true));
+  solvers::SolverLimit limit;
+  limit.deterministic_limit = rlimit;
+  instance->SetLimit(limit);
+  return instance->TryProve(lhs, solvers::Predicate::IsExclusiveWith(rhs));
+}
+
+struct PairProbeResult {
+  bool ab_ok;
+  bool ba_ok;
+};
+
+absl::StatusOr<PairProbeResult> ProbeExclusivePairAtRlimit(
+    solvers::Solver& solver, Function* f, Node* pa, Node* pb, int64_t rlimit) {
+  absl::StatusOr<solvers::ProverResult> res_ab =
+      TryProveExclusiveWithRlimit(solver, f, pa, pb, rlimit);
+  bool ok_ab = res_ab.status().code() != absl::StatusCode::kDeadlineExceeded;
+  if (ok_ab) {
+    XLS_RETURN_IF_ERROR(res_ab.status());
+    if (!std::holds_alternative<solvers::ProvenTrue>(*res_ab)) {
+      return absl::InternalError("Expected ProvenTrue for (pa, pb)");
+    }
+  }
+  absl::StatusOr<solvers::ProverResult> res_ba =
+      TryProveExclusiveWithRlimit(solver, f, pb, pa, rlimit);
+  bool ok_ba = res_ba.status().code() != absl::StatusCode::kDeadlineExceeded;
+  if (ok_ba) {
+    XLS_RETURN_IF_ERROR(res_ba.status());
+    if (!std::holds_alternative<solvers::ProvenTrue>(*res_ba)) {
+      return absl::InternalError("Expected ProvenTrue for (pb, pa)");
+    }
+  }
+  return PairProbeResult{.ab_ok = ok_ab, .ba_ok = ok_ba};
+}
+
+struct OrderSensitiveRlimit {
+  int64_t rlimit;
+  bool ab_faster;
+};
+
+// Finds a deterministic rlimit at which proving mutual exclusion in one
+// argument order succeeds while the reversed order exceeds the limit.
+absl::StatusOr<OrderSensitiveRlimit> FindOrderSensitiveRlimit(
+    solvers::Solver& solver, Function* f, Node* pa, Node* pb) {
+  constexpr int64_t kMaxRlimit = 1000000;
+  int64_t lo = 1;
+  int64_t hi = 1;
+  while (true) {
+    XLS_ASSIGN_OR_RETURN(PairProbeResult probe,
+                         ProbeExclusivePairAtRlimit(solver, f, pa, pb, hi));
+    if (probe.ab_ok != probe.ba_ok) {
+      return OrderSensitiveRlimit{.rlimit = hi, .ab_faster = probe.ab_ok};
+    }
+    if (probe.ab_ok && probe.ba_ok) {
+      break;
+    }
+    if (hi >= kMaxRlimit) {
+      return absl::DeadlineExceededError(
+          "Could not prove exclusivity within kMaxRlimit");
+    }
+    lo = hi + 1;
+    hi = std::min(hi * 2, kMaxRlimit);
+  }
+  while (lo < hi) {
+    int64_t mid = lo + (hi - lo) / 2;
+    XLS_ASSIGN_OR_RETURN(PairProbeResult probe,
+                         ProbeExclusivePairAtRlimit(solver, f, pa, pb, mid));
+    if (probe.ab_ok != probe.ba_ok) {
+      return OrderSensitiveRlimit{.rlimit = mid, .ab_faster = probe.ab_ok};
+    }
+    if (!probe.ab_ok) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return absl::NotFoundError(
+      "Could not find an order-sensitive rlimit threshold");
+}
+
 TEST_P(MutualExclusionPassTest, NonOrderRequestsCauseNonDeterministicResults) {
   auto p = std::make_unique<Package>("p");
   FunctionBuilder fb("f", p.get());
-  BValue c = fb.Param("c", p->GetBitsType(1));
-  BValue x = fb.Param("x", p->GetBitsType(16));
-  BValue y = fb.Param("y", p->GetBitsType(16));
+  BValue x = fb.Param("x", p->GetBitsType(7));
+  BValue y = fb.Param("y", p->GetBitsType(7));
+  BValue z = fb.Param("z", p->GetBitsType(7));
 
-  BValue mul = fb.UMul(x, y);
-  BValue hard = fb.Eq(mul, fb.Literal(UBits(0x5555, 16)));
-  BValue c_is_1 = fb.Eq(c, fb.Literal(UBits(1, 1)));
-  BValue pa = fb.And(c_is_1, hard);
-  BValue pb = fb.Eq(c, fb.Literal(UBits(0, 1)));
+  // Mathematically (x + y) == (x ^ y) + ((x & y) << 1), so pa and pb are
+  // mutually exclusive, but structurally asymmetric so Z3 consumes different
+  // deterministic rlimits depending on argument order across Z3 versions.
+  BValue sum = fb.Add(x, y);
+  BValue carry_sum =
+      fb.Add(fb.Xor(x, y), fb.Shll(fb.And(x, y), fb.Literal(UBits(1, 7))));
+  BValue pa = fb.Eq(fb.UMul(sum, z), fb.Literal(UBits(0x2a, 7)));
+  BValue pb = fb.Eq(fb.UMul(carry_sum, z), fb.Literal(UBits(0x2b, 7)));
 
   XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
   XLS_ASSERT_OK_AND_ASSIGN(auto solver,
                            solvers::CreateSolver(solvers::SolverKind::kZ3));
 
-  // At rlimit = 484, proving mutual exclusion in order (pa, pb) succeeds within
-  // the deterministic resource limit (taking 483 steps), but in reverse order
-  // (pb, pa) it exhausts the resource limit (requiring 485 steps).
-  solvers::SolverLimit limit;
-  limit.deterministic_limit = 484;
+  XLS_ASSERT_OK_AND_ASSIGN(
+      OrderSensitiveRlimit split,
+      FindOrderSensitiveRlimit(*solver, f, pa.node(), pb.node()));
+  Node* fast_lhs = split.ab_faster ? pa.node() : pb.node();
+  Node* fast_rhs = split.ab_faster ? pb.node() : pa.node();
 
-  auto i1 = solver->CreateSolverInstance(f, /*allow_unsupported=*/true).value();
-  i1->SetLimit(limit);
   auto res1 =
-      i1->TryProve(pa.node(), solvers::Predicate::IsExclusiveWith(pb.node()));
+      TryProveExclusiveWithRlimit(*solver, f, fast_lhs, fast_rhs, split.rlimit);
   ASSERT_THAT(res1, absl_testing::IsOk());
   EXPECT_TRUE(std::holds_alternative<solvers::ProvenTrue>(*res1));
 
-  auto i2 = solver->CreateSolverInstance(f, /*allow_unsupported=*/true).value();
-  i2->SetLimit(limit);
   auto res2 =
-      i2->TryProve(pb.node(), solvers::Predicate::IsExclusiveWith(pa.node()));
+      TryProveExclusiveWithRlimit(*solver, f, fast_rhs, fast_lhs, split.rlimit);
   EXPECT_THAT(res2.status(),
               absl_testing::StatusIs(absl::StatusCode::kDeadlineExceeded));
 }
