@@ -98,7 +98,7 @@ class IntervalSet {
 
   std::vector<Interval> Intervals() && {
     CHECK(is_normalized_);
-    return intervals_;
+    return std::move(intervals_);
   }
 
   class SignedIntervalIterator {
@@ -425,7 +425,7 @@ class IntervalSet {
               std::vector<Interval> intervals)
       : is_normalized_(is_normalized),
         bit_count_(bit_count),
-        intervals_(intervals) {}
+        intervals_(std::move(intervals)) {}
 
   bool is_normalized_;
   int64_t bit_count_;
