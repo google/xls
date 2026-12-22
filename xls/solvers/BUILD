@@ -527,6 +527,7 @@ cc_library(
     hdrs = ["z3_utils.h"],
     deps = [
         "//xls/common:source_location",
+        "//xls/common/status:ret_check",
         "//xls/common/status:status_macros",
         "//xls/ir:bits",
         "//xls/ir:bits_ops",
