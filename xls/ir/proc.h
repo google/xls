@@ -54,21 +54,14 @@ namespace xls {
 class Proc : public FunctionBase {
  public:
   // Creates a proc with no state elements.
-  Proc(std::string_view name, Package* package)
-      : FunctionBase(name, package), is_new_style_proc_(false) {}
+  Proc(std::string_view name, Package* package);
 
   // Creates a new-style proc which supports proc-scoped channels.
   Proc(std::string_view name,
        absl::Span<std::unique_ptr<ChannelInterface>> interface,
-       Package* package)
-      : FunctionBase(name, package), is_new_style_proc_(true) {
-    for (std::unique_ptr<ChannelInterface>& channel_interface : interface) {
-      channel_interfaces_.push_back(std::move(channel_interface));
-      interface_.push_back(channel_interfaces_.back().get());
-    }
-  }
+       Package* package);
 
-  ~Proc() override = default;
+  ~Proc() override;
 
   void MoveFrom(Proc& other);
 
@@ -431,7 +424,15 @@ class Proc : public FunctionBase {
   absl::Status InternalRebuildSideTables() final;
 
  private:
+  friend class Package;
+
+  void DetachFromPackage() { registered_package_ = nullptr; }
+
   bool is_new_style_proc_;
+
+  // Package with which this proc is registered in `Package::live_procs_`, or
+  // nullptr if constructed without a package or detached during `~Package()`.
+  Package* registered_package_ = nullptr;
 
   NameUniquer state_name_uniquer_ =
       NameUniquer(/*separator=*/"__", GetIrReservedWords());

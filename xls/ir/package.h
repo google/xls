@@ -484,7 +484,18 @@ class Package {
   // Adds the given channel to the package.
   absl::Status AddChannel(std::unique_ptr<Channel> channel, Proc* proc);
 
+  // Allocates a fresh non-negative channel ID, falling back to scanning for
+  // the lowest unused ID if `next_channel_id_` has saturated at INT64_MAX.
+  absl::StatusOr<int64_t> AllocateChannelId(Proc* proc);
+
+  void RegisterLiveProc(Proc* proc);
+  void UnregisterLiveProc(Proc* proc);
+  void AdvanceNextChannelId(int64_t id);
+  void NoteProcChannelAdded(int64_t id);
+  void InvalidateProcChannelIdCache();
+
   friend class FunctionBuilder;
+  friend class Proc;
 
   std::optional<FunctionBase*> top_;
 
@@ -504,6 +515,10 @@ class Package {
   // The largest `Fileno` used in this `Package`.
   std::optional<Fileno> maximum_fileno_;
 
+  // Monotonic cursor for lowest unused non-negative `Fileno` when
+  // `maximum_fileno_` reaches INT32_MAX (reset in `ClearFiles()`).
+  int32_t next_fallback_fileno_ = 0;
+
   // Mapping of Fileno ids to string filenames, and vice-versa for reverse
   // lookups. These two data structures must be updated together for consistency
   // and should always contain the same number of entries.
@@ -520,6 +535,21 @@ class Package {
 
   // The next channel ID to assign.
   int64_t next_channel_id_ = 0;
+
+  // All live `Proc` instances constructed with `package() == this` (including
+  // procs in `procs_`, `ScheduledBlock::source()` procs in `blocks_`, and
+  // unbuilt `ProcBuilder`s). Maintained by `Proc` ctor/dtor and detached in
+  // `~Package()`.
+  absl::flat_hash_set<Proc*> live_procs_;
+
+  // Lazily populated cache of used proc-scoped channel IDs across all new-style
+  // procs in `live_procs_` and a monotonic fallback cursor, used only when
+  // `next_channel_id_` saturates at INT64_MAX.
+  struct ProcChannelIdCache {
+    absl::flat_hash_set<int64_t> used_ids;
+    int64_t next_fallback_id = 0;
+  };
+  std::optional<ProcChannelIdCache> proc_channel_id_cache_;
 
   // Metrics which record the total number of transformations to the package.
   TransformMetrics transform_metrics_ = {0};

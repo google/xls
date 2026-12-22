@@ -15,8 +15,11 @@
 #include "xls/ir/package.h"
 
 #include <cstdint>
+#include <limits>
+#include <memory>
 #include <optional>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "gmock/gmock.h"
@@ -25,15 +28,19 @@
 #include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
 #include "absl/strings/str_cat.h"
+#include "absl/types/span.h"
 #include "xls/common/status/matchers.h"
 #include "xls/ir/bits.h"
+#include "xls/ir/block.h"
 #include "xls/ir/channel.h"
 #include "xls/ir/channel_ops.h"
+#include "xls/ir/fileno.h"
 #include "xls/ir/function_builder.h"
 #include "xls/ir/ir_matcher.h"
 #include "xls/ir/ir_test_base.h"
 #include "xls/ir/name_uniquer.h"
 #include "xls/ir/nodes.h"
+#include "xls/ir/proc.h"
 #include "xls/ir/type.h"
 #include "xls/ir/value.h"
 #include "xls/ir/xls_type.pb.h"
@@ -406,6 +413,973 @@ TEST_F(PackageTest, CloneSingleValueChannelSamePackage) {
   EXPECT_THAT(ch1, op_matchers::ChannelWithType("bits[32]"));
   EXPECT_NE(ch0->id(), ch1->id());
   EXPECT_EQ(ch0->supported_ops(), ch1->supported_ops());
+}
+
+TEST_F(PackageTest, CreateChannelDuplicateIdFailsWithoutZombieEntry) {
+  Package p(TestName());
+  constexpr int64_t kMaxId = std::numeric_limits<int64_t>::max();
+  XLS_ASSERT_OK(p.CreateSingleValueChannel("ch_max", ChannelOps::kSendOnly,
+                                           p.GetBitsType(32), kMaxId)
+                    .status());
+
+  EXPECT_THAT(p.CreateSingleValueChannel("ch_dup", ChannelOps::kSendOnly,
+                                         p.GetBitsType(32), kMaxId),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("already exists")));
+  EXPECT_FALSE(p.HasChannelWithName("ch_dup"));
+  EXPECT_EQ(p.channels().size(), 1);
+}
+
+TEST_F(PackageTest, CreateChannelInvalidNameFailsWithoutZombieEntry) {
+  Package p(TestName());
+
+  EXPECT_THAT(p.CreateSingleValueChannel("123invalid", ChannelOps::kSendOnly,
+                                         p.GetBitsType(32)),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Invalid channel name")));
+  EXPECT_FALSE(p.HasChannelWithName("123invalid"));
+  EXPECT_TRUE(p.channels().empty());
+}
+
+TEST_F(PackageTest, CreateChannelAutoAllocatesAfterMaxInt64WithoutOverflow) {
+  Package p(TestName());
+  constexpr int64_t kMaxId = std::numeric_limits<int64_t>::max();
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch0, p.CreateSingleValueChannel("ch0", ChannelOps::kSendOnly,
+                                                p.GetBitsType(32), /*id=*/0));
+  XLS_ASSERT_OK(p.CreateSingleValueChannel("ch_max", ChannelOps::kSendOnly,
+                                           p.GetBitsType(32), kMaxId)
+                    .status());
+
+  XLS_ASSERT_OK_AND_ASSIGN(Channel * ch1, p.CloneChannel(ch0, "ch1"));
+  XLS_ASSERT_OK_AND_ASSIGN(Channel * ch2, p.CloneChannel(ch0, "ch2"));
+
+  EXPECT_EQ(ch1->id(), 1);
+  EXPECT_EQ(ch2->id(), 2);
+}
+
+TEST_F(PackageTest, RemoveChannelAtMaxInt64AllowsAutoAllocationReuse) {
+  Package p(TestName());
+  constexpr int64_t kMaxId = std::numeric_limits<int64_t>::max();
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch0, p.CreateSingleValueChannel("ch0", ChannelOps::kSendOnly,
+                                                p.GetBitsType(32), /*id=*/0));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_max,
+      p.CreateSingleValueChannel("ch_max", ChannelOps::kSendOnly,
+                                 p.GetBitsType(32), kMaxId));
+  XLS_ASSERT_OK(p.CloneChannel(ch0, "ch1").status());
+  XLS_ASSERT_OK(p.CloneChannel(ch0, "ch2").status());
+
+  XLS_ASSERT_OK(p.RemoveChannel(ch_max));
+  XLS_ASSERT_OK_AND_ASSIGN(Channel * ch_max2, p.CloneChannel(ch0, "ch_max2"));
+  XLS_ASSERT_OK_AND_ASSIGN(Channel * ch3, p.CloneChannel(ch0, "ch3"));
+
+  EXPECT_EQ(ch_max2->id(), kMaxId);
+  EXPECT_EQ(ch3->id(), 3);
+}
+
+TEST_F(PackageTest, CreateChannelInProcDuplicateIdFailsWithoutZombieEntry) {
+  Package p(TestName());
+  constexpr int64_t kMaxId = std::numeric_limits<int64_t>::max();
+  ProcBuilder pb_a(NewStyleProc(), "proc_a", &p);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc_a, pb_a.Build());
+  XLS_ASSERT_OK(
+      p.CreateSingleValueChannelInProc("ch_max", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), proc_a, kMaxId)
+          .status());
+
+  EXPECT_THAT(
+      p.CreateSingleValueChannelInProc("ch_dup", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), proc_a, kMaxId),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("already exists")));
+  EXPECT_FALSE(proc_a->HasChannelWithName("ch_dup"));
+  EXPECT_EQ(proc_a->channels().size(), 1);
+}
+
+TEST_F(PackageTest, CreateChannelInProcInvalidNameFailsWithoutZombieEntry) {
+  Package p(TestName());
+  ProcBuilder pb_a(NewStyleProc(), "proc_a", &p);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc_a, pb_a.Build());
+
+  EXPECT_THAT(
+      p.CreateSingleValueChannelInProc("123invalid", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), proc_a),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Invalid channel name")));
+  EXPECT_FALSE(proc_a->HasChannelWithName("123invalid"));
+  EXPECT_TRUE(proc_a->channels().empty());
+}
+
+TEST_F(PackageTest, CreateChannelInProcAutoAllocatesAcrossProcsAfterMaxInt64) {
+  Package p(TestName());
+  constexpr int64_t kMaxId = std::numeric_limits<int64_t>::max();
+  ProcBuilder pb_a(NewStyleProc(), "proc_a", &p);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc_a, pb_a.Build());
+  ProcBuilder pb_b(NewStyleProc(), "proc_b", &p);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc_b, pb_b.Build());
+  XLS_ASSERT_OK(
+      p.CreateSingleValueChannelInProc("ch_max", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), proc_a, kMaxId)
+          .status());
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_b0,
+      p.CreateSingleValueChannelInProc("ch_b0", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), proc_b));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_b1,
+      p.CreateSingleValueChannelInProc("ch_b1", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), proc_b));
+
+  EXPECT_EQ(ch_b0->id(), 0);
+  EXPECT_EQ(ch_b1->id(), 1);
+}
+
+TEST_F(PackageTest, ProcRemoveChannelNotOwnedReturnsError) {
+  Package p(TestName());
+  ProcBuilder pb_a(NewStyleProc(), "proc_a", &p);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc_a, pb_a.Build());
+  ProcBuilder pb_b(NewStyleProc(), "proc_b", &p);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc_b, pb_b.Build());
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_b0,
+      p.CreateSingleValueChannelInProc("ch_b0", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), proc_b));
+
+  EXPECT_THAT(proc_a->RemoveChannel(ch_b0),
+              StatusIs(absl::StatusCode::kInternal));
+  EXPECT_EQ(proc_b->channels().size(), 1);
+}
+
+TEST_F(PackageTest, ProcRemoveChannelNullReturnsError) {
+  Package p(TestName());
+  ProcBuilder pb_a(NewStyleProc(), "proc_a", &p);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc_a, pb_a.Build());
+
+  EXPECT_THAT(proc_a->RemoveChannel(nullptr),
+              StatusIs(absl::StatusCode::kInternal));
+}
+
+TEST_F(PackageTest, ProcRemoveChannelAlreadyRemovedReturnsError) {
+  Package p(TestName());
+  ProcBuilder pb_a(NewStyleProc(), "proc_a", &p);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc_a, pb_a.Build());
+  XLS_ASSERT_OK_AND_ASSIGN(Channel * ch, p.CreateSingleValueChannelInProc(
+                                             "ch", ChannelOps::kSendReceive,
+                                             p.GetBitsType(32), proc_a));
+  XLS_ASSERT_OK(proc_a->RemoveChannel(ch));
+
+  EXPECT_THAT(proc_a->RemoveChannel(ch), StatusIs(absl::StatusCode::kInternal));
+}
+
+TEST_F(PackageTest, CreateChannelInProcCollidingWithInterfaceReturnsError) {
+  Package p(TestName());
+  ProcBuilder pb_a(NewStyleProc(), "proc_a", &p);
+  pb_a.AddInputChannel("shared", p.GetBitsType(32));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc_a, pb_a.Build());
+
+  EXPECT_THAT(
+      p.CreateSingleValueChannelInProc("shared", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), proc_a),
+      StatusIs(absl::StatusCode::kInvalidArgument, HasSubstr("interface")));
+  EXPECT_TRUE(proc_a->channels().empty());
+  EXPECT_EQ(proc_a->interface().size(), 1);
+}
+
+TEST_F(PackageTest, ProcRemoveChannelRemovesFromChannelVector) {
+  Package p(TestName());
+  ProcBuilder pb_a(NewStyleProc(), "proc_a", &p);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc_a, pb_a.Build());
+  XLS_ASSERT_OK_AND_ASSIGN(Channel * ch, p.CreateSingleValueChannelInProc(
+                                             "ch", ChannelOps::kSendReceive,
+                                             p.GetBitsType(32), proc_a));
+
+  XLS_ASSERT_OK(proc_a->RemoveChannel(ch));
+
+  EXPECT_FALSE(proc_a->HasChannelWithName("ch"));
+  EXPECT_TRUE(proc_a->channels().empty());
+}
+
+TEST_F(PackageTest, ProcRemoveChannelInvalidatesFallbackChannelIdCache) {
+  Package p(TestName());
+  constexpr int64_t kMaxId = std::numeric_limits<int64_t>::max();
+  ProcBuilder pb_a(NewStyleProc(), "proc_a", &p);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc_a, pb_a.Build());
+  ProcBuilder pb_b(NewStyleProc(), "proc_b", &p);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc_b, pb_b.Build());
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_max,
+      p.CreateSingleValueChannelInProc("ch_max", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), proc_a, kMaxId));
+  // Populate the fallback ID cache ({INT64_MAX, 0, 1}).
+  XLS_ASSERT_OK(p.CreateSingleValueChannelInProc("ch_b0",
+                                                 ChannelOps::kSendReceive,
+                                                 p.GetBitsType(32), proc_b)
+                    .status());
+  XLS_ASSERT_OK(p.CreateSingleValueChannelInProc("ch_b1",
+                                                 ChannelOps::kSendReceive,
+                                                 p.GetBitsType(32), proc_b)
+                    .status());
+
+  XLS_ASSERT_OK(proc_a->RemoveChannel(ch_max));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_a_max2,
+      p.CreateSingleValueChannelInProc("ch_a_max2", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), proc_a));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_a2,
+      p.CreateSingleValueChannelInProc("ch_a2", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), proc_a));
+
+  EXPECT_EQ(ch_a_max2->id(), kMaxId);
+  EXPECT_EQ(ch_a2->id(), 2);
+}
+
+TEST_F(PackageTest,
+       ProcRemoveAllChannelsAndInterfacesInvalidatesFallbackChannelIdCache) {
+  Package p(TestName());
+  constexpr int64_t kMaxId = std::numeric_limits<int64_t>::max();
+  ProcBuilder pb_a(NewStyleProc(), "proc_a", &p);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc_a, pb_a.Build());
+  ProcBuilder pb_b(NewStyleProc(), "proc_b", &p);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc_b, pb_b.Build());
+  XLS_ASSERT_OK(
+      p.CreateSingleValueChannelInProc("ch_max", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), proc_a, kMaxId)
+          .status());
+  XLS_ASSERT_OK(
+      p.CreateSingleValueChannelInProc("ch_a1", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), proc_a, /*id=*/1)
+          .status());
+  // Populate the fallback ID cache ({INT64_MAX, 0, 1}).
+  XLS_ASSERT_OK(p.CreateSingleValueChannelInProc("ch_b0",
+                                                 ChannelOps::kSendReceive,
+                                                 p.GetBitsType(32), proc_b)
+                    .status());
+
+  XLS_ASSERT_OK(proc_a->RemoveAllChannelsAndInterfaces());
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_a_max2,
+      p.CreateSingleValueChannelInProc("ch_a_max2", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), proc_a));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_a1_reused,
+      p.CreateSingleValueChannelInProc("ch_a1_reused", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), proc_a));
+
+  EXPECT_EQ(ch_a_max2->id(), kMaxId);
+  EXPECT_EQ(ch_a1_reused->id(), 1);
+}
+
+TEST_F(PackageTest, CreateChannelInProcRejectsOldStyleProc) {
+  Package p(TestName());
+  ProcBuilder pb_old("old_proc", &p);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * old_proc, pb_old.Build());
+
+  EXPECT_THAT(
+      p.CreateSingleValueChannelInProc("bad_ch", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), old_proc),
+      StatusIs(absl::StatusCode::kInternal));
+}
+
+TEST_F(PackageTest, CreateChannelInProcRejectsOldStyleProcAfterMaxInt64) {
+  Package p(TestName());
+  constexpr int64_t kMaxId = std::numeric_limits<int64_t>::max();
+  ProcBuilder pb_a(NewStyleProc(), "proc_a", &p);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc_a, pb_a.Build());
+  ProcBuilder pb_old("old_proc", &p);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * old_proc, pb_old.Build());
+  XLS_ASSERT_OK(
+      p.CreateSingleValueChannelInProc("ch_max", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), proc_a, kMaxId)
+          .status());
+
+  EXPECT_THAT(
+      p.CreateSingleValueChannelInProc("bad_ch", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), old_proc),
+      StatusIs(absl::StatusCode::kInternal));
+}
+
+TEST_F(PackageTest, CreateChannelInProcRejectsProcFromDifferentPackage) {
+  Package p1("p1");
+  Package p2("p2");
+  ProcBuilder pb2(NewStyleProc(), "proc2", &p2);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc2, pb2.Build());
+
+  EXPECT_THAT(
+      p1.CreateSingleValueChannelInProc("bad_ch", ChannelOps::kSendReceive,
+                                        p1.GetBitsType(32), proc2),
+      StatusIs(absl::StatusCode::kInternal));
+}
+
+TEST_F(PackageTest, CreateStreamingChannelAutoAllocatesAfterMaxInt64) {
+  Package p(TestName());
+  constexpr int64_t kMaxId = std::numeric_limits<int64_t>::max();
+  XLS_ASSERT_OK(p.CreateStreamingChannel(
+                     "ch0", ChannelOps::kSendReceive, p.GetBitsType(32), {},
+                     ChannelConfig(), FlowControl::kReadyValid,
+                     ChannelStrictness::kProvenMutuallyExclusive,
+                     /*id=*/0)
+                    .status());
+  XLS_ASSERT_OK(p.CreateStreamingChannel(
+                     "ch_max", ChannelOps::kSendReceive, p.GetBitsType(32), {},
+                     ChannelConfig(), FlowControl::kReadyValid,
+                     ChannelStrictness::kProvenMutuallyExclusive, kMaxId)
+                    .status());
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      StreamingChannel * ch_auto,
+      p.CreateStreamingChannel("ch_auto", ChannelOps::kSendReceive,
+                               p.GetBitsType(32)));
+
+  EXPECT_EQ(ch_auto->id(), 1);
+}
+
+TEST_F(PackageTest, CreateStreamingChannelInProcAutoAllocatesAfterMaxInt64) {
+  Package p(TestName());
+  constexpr int64_t kMaxId = std::numeric_limits<int64_t>::max();
+  ProcBuilder pb_a(NewStyleProc(), "proc_a", &p);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc_a, pb_a.Build());
+  ProcBuilder pb_b(NewStyleProc(), "proc_b", &p);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc_b, pb_b.Build());
+  XLS_ASSERT_OK(p.CreateStreamingChannelInProc(
+                     "ch0", ChannelOps::kSendReceive, p.GetBitsType(32), proc_a,
+                     {}, ChannelConfig(), FlowControl::kReadyValid,
+                     ChannelStrictness::kProvenMutuallyExclusive, /*id=*/0)
+                    .status());
+  XLS_ASSERT_OK(p.CreateStreamingChannelInProc(
+                     "ch_max", ChannelOps::kSendReceive, p.GetBitsType(32),
+                     proc_a, {}, ChannelConfig(), FlowControl::kReadyValid,
+                     ChannelStrictness::kProvenMutuallyExclusive, kMaxId)
+                    .status());
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      StreamingChannel * ch_auto,
+      p.CreateStreamingChannelInProc("ch_auto", ChannelOps::kSendReceive,
+                                     p.GetBitsType(32), proc_b));
+
+  EXPECT_EQ(ch_auto->id(), 1);
+}
+
+TEST_F(PackageTest, CreateChannelInProcSkipsOldStyleProcDuringFallbackScan) {
+  Package p(TestName());
+  constexpr int64_t kMaxId = std::numeric_limits<int64_t>::max();
+  ProcBuilder pb_a(NewStyleProc(), "proc_a", &p);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc_a, pb_a.Build());
+  ProcBuilder pb_b(NewStyleProc(), "proc_b", &p);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc_b, pb_b.Build());
+  ProcBuilder pb_old("old_proc", &p);
+  XLS_ASSERT_OK(pb_old.Build().status());
+  XLS_ASSERT_OK(
+      p.CreateSingleValueChannelInProc("ch_max", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), proc_a, kMaxId)
+          .status());
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_b0,
+      p.CreateSingleValueChannelInProc("ch_b0", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), proc_b));
+
+  EXPECT_EQ(ch_b0->id(), 0);
+}
+
+TEST_F(PackageTest, CreateChannelInProcAfterConvertToNewStyleAvoidsCollisions) {
+  Package p(TestName());
+  constexpr int64_t kMaxId = std::numeric_limits<int64_t>::max();
+  ProcBuilder pb_a(NewStyleProc(), "proc_a", &p);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc_a, pb_a.Build());
+  ProcBuilder pb_b(NewStyleProc(), "proc_b", &p);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc_b, pb_b.Build());
+  ProcBuilder pb_old("old_proc", &p);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * old_proc, pb_old.Build());
+  XLS_ASSERT_OK(
+      p.CreateSingleValueChannelInProc("ch_max", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), proc_a, kMaxId)
+          .status());
+  // Populate the fallback ID cache ({INT64_MAX, 0}) while `old_proc` is still
+  // old-style.
+  XLS_ASSERT_OK(p.CreateSingleValueChannelInProc("ch_b0",
+                                                 ChannelOps::kSendReceive,
+                                                 p.GetBitsType(32), proc_b)
+                    .status());
+
+  XLS_ASSERT_OK(old_proc->ConvertToNewStyle());
+  XLS_ASSERT_OK(
+      p.CreateSingleValueChannelInProc("old_ch1", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), old_proc, /*id=*/1)
+          .status());
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_b2,
+      p.CreateSingleValueChannelInProc("ch_b2", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), proc_b));
+
+  EXPECT_EQ(ch_b2->id(), 2);
+}
+
+TEST_F(PackageTest, RemoveProcInvalidatesFallbackChannelIdCache) {
+  Package p(TestName());
+  constexpr int64_t kMaxId = std::numeric_limits<int64_t>::max();
+  ProcBuilder pb_a(NewStyleProc(), "proc_a", &p);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc_a, pb_a.Build());
+  ProcBuilder pb_b(NewStyleProc(), "proc_b", &p);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc_b, pb_b.Build());
+  XLS_ASSERT_OK(
+      p.CreateSingleValueChannelInProc("ch_max", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), proc_a, kMaxId)
+          .status());
+  XLS_ASSERT_OK(
+      p.CreateSingleValueChannelInProc("ch_a1", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), proc_a, /*id=*/1)
+          .status());
+  // Populate the fallback ID cache ({INT64_MAX, 0, 1}).
+  XLS_ASSERT_OK(p.CreateSingleValueChannelInProc("ch_b0",
+                                                 ChannelOps::kSendReceive,
+                                                 p.GetBitsType(32), proc_b)
+                    .status());
+
+  XLS_ASSERT_OK(p.RemoveProc(proc_a));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_b_max,
+      p.CreateSingleValueChannelInProc("ch_b_max", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), proc_b));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_b1_reused,
+      p.CreateSingleValueChannelInProc("ch_b1_reused", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), proc_b));
+
+  EXPECT_EQ(ch_b_max->id(), kMaxId);
+  EXPECT_EQ(ch_b1_reused->id(), 1);
+}
+
+TEST_F(PackageTest,
+       UnbuiltProcBuilderAutoAllocationAvoidsCachedAndOwnExplicitIds) {
+  Package p(TestName());
+  constexpr int64_t kMaxId = std::numeric_limits<int64_t>::max();
+  ProcBuilder pb_a(NewStyleProc(), "proc_a", &p);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc_a, pb_a.Build());
+
+  // Add an explicit ID to an unbuilt ProcBuilder before the cache is populated.
+  ProcBuilder pb_b(NewStyleProc(), "proc_b", &p, /*should_verify=*/false);
+  XLS_ASSERT_OK(p.CreateSingleValueChannelInProc("ch_b_explicit",
+                                                 ChannelOps::kSendReceive,
+                                                 p.GetBitsType(32), pb_b.proc(),
+                                                 /*id=*/1)
+                    .status());
+
+  // Saturate next_channel_id_ and populate the cache via proc_a ({INT64_MAX,
+  // 0}).
+  XLS_ASSERT_OK(
+      p.CreateSingleValueChannelInProc("ch_a_max", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), proc_a, kMaxId)
+          .status());
+  XLS_ASSERT_OK(p.CreateSingleValueChannelInProc("ch_a0",
+                                                 ChannelOps::kSendReceive,
+                                                 p.GetBitsType(32), proc_a)
+                    .status());
+
+  pb_b.AddChannel("ch_b_auto", p.GetBitsType(32), ChannelKind::kSingleValue);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc_b, pb_b.Build());
+  XLS_ASSERT_OK_AND_ASSIGN(Channel * ch_b_auto,
+                           proc_b->GetChannel("ch_b_auto"));
+
+  EXPECT_EQ(ch_b_auto->id(), 2);
+}
+
+TEST_F(PackageTest, AddProcRecordsExistingChannelsInPopulatedFallbackCache) {
+  Package p(TestName());
+  constexpr int64_t kMaxId = std::numeric_limits<int64_t>::max();
+  ProcBuilder pb_a(NewStyleProc(), "proc_a", &p);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc_a, pb_a.Build());
+
+  // Add an explicit ID to an unbuilt ProcBuilder before the cache is populated.
+  ProcBuilder pb_b(NewStyleProc(), "proc_b", &p, /*should_verify=*/false);
+  XLS_ASSERT_OK(p.CreateSingleValueChannelInProc("ch_b_explicit",
+                                                 ChannelOps::kSendReceive,
+                                                 p.GetBitsType(32), pb_b.proc(),
+                                                 /*id=*/1)
+                    .status());
+
+  // Saturate next_channel_id_ and populate the cache via proc_a ({INT64_MAX,
+  // 0}).
+  XLS_ASSERT_OK(
+      p.CreateSingleValueChannelInProc("ch_a_max", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), proc_a, kMaxId)
+          .status());
+  XLS_ASSERT_OK(p.CreateSingleValueChannelInProc("ch_a0",
+                                                 ChannelOps::kSendReceive,
+                                                 p.GetBitsType(32), proc_a)
+                    .status());
+
+  // Build() registers proc_b via Package::AddProc, updating the populated cache
+  // so proc_a avoids proc_b's pre-existing channel ID 1.
+  XLS_ASSERT_OK(pb_b.Build().status());
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_a2,
+      p.CreateSingleValueChannelInProc("ch_a2", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), proc_a));
+
+  EXPECT_EQ(ch_a2->id(), 2);
+}
+
+TEST_F(
+    PackageTest,
+    UnbuiltProcBuilderOwningMaxInt64AvoidsCollisionAfterFailedCachePopulate) {
+  Package p(TestName());
+  constexpr int64_t kMaxId = std::numeric_limits<int64_t>::max();
+  ProcBuilder pb_a(NewStyleProc(), "proc_a", &p);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc_a, pb_a.Build());
+
+  ProcBuilder pb_b(NewStyleProc(), "proc_b", &p, /*should_verify=*/false);
+  XLS_ASSERT_OK(
+      p.CreateSingleValueChannelInProc("ch_b_max", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), pb_b.proc(), kMaxId)
+          .status());
+  // Trigger a failing allocation on proc_a to populate an empty cache before
+  // pb_b auto-allocates.
+  ASSERT_THAT(
+      p.CreateSingleValueChannelInProc("123invalid", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), proc_a),
+      StatusIs(absl::StatusCode::kInvalidArgument));
+
+  pb_b.AddChannel("ch_b_auto", p.GetBitsType(32), ChannelKind::kSingleValue);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc_b, pb_b.Build());
+  XLS_ASSERT_OK_AND_ASSIGN(Channel * ch_b_auto,
+                           proc_b->GetChannel("ch_b_auto"));
+
+  EXPECT_EQ(ch_b_auto->id(), 0);
+}
+
+TEST_F(PackageTest, UnbuiltProcBuildersRecordAutoAllocatedIdsBeforeBuild) {
+  Package p(TestName());
+  constexpr int64_t kMaxId = std::numeric_limits<int64_t>::max();
+  ProcBuilder pb_a(NewStyleProc(), "proc_a", &p);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc_a, pb_a.Build());
+  XLS_ASSERT_OK(
+      p.CreateSingleValueChannelInProc("ch_a_max", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), proc_a, kMaxId)
+          .status());
+  // Populate the fallback cache ({INT64_MAX, 0}).
+  XLS_ASSERT_OK(p.CreateSingleValueChannelInProc("ch_a0",
+                                                 ChannelOps::kSendReceive,
+                                                 p.GetBitsType(32), proc_a)
+                    .status());
+
+  ProcBuilder pb_b(NewStyleProc(), "proc_b", &p, /*should_verify=*/false);
+  ProcBuilder pb_c(NewStyleProc(), "proc_c", &p, /*should_verify=*/false);
+  pb_b.AddChannel("ch_b1", p.GetBitsType(32), ChannelKind::kSingleValue);
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_a2,
+      p.CreateSingleValueChannelInProc("ch_a2", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), proc_a));
+  pb_c.AddChannel("ch_c3", p.GetBitsType(32), ChannelKind::kSingleValue);
+  pb_b.AddChannel("ch_b4", p.GetBitsType(32), ChannelKind::kSingleValue);
+
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc_b, pb_b.Build());
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc_c, pb_c.Build());
+  XLS_ASSERT_OK_AND_ASSIGN(Channel * ch_b1, proc_b->GetChannel("ch_b1"));
+  XLS_ASSERT_OK_AND_ASSIGN(Channel * ch_c3, proc_c->GetChannel("ch_c3"));
+  XLS_ASSERT_OK_AND_ASSIGN(Channel * ch_b4, proc_b->GetChannel("ch_b4"));
+
+  EXPECT_EQ(ch_b1->id(), 1);
+  EXPECT_EQ(ch_a2->id(), 2);
+  EXPECT_EQ(ch_c3->id(), 3);
+  EXPECT_EQ(ch_b4->id(), 4);
+}
+
+TEST_F(PackageTest, UnbuiltProcBuilderChannelIdsSeenBeforeLazyCachePopulate) {
+  Package p(TestName());
+  constexpr int64_t kMaxId = std::numeric_limits<int64_t>::max();
+  ProcBuilder pb_a(NewStyleProc(), "proc_a", &p);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc_a, pb_a.Build());
+
+  // Register kMaxId and 0 on an unbuilt ProcBuilder before the cache exists.
+  ProcBuilder pb_b(NewStyleProc(), "proc_b", &p, /*should_verify=*/false);
+  XLS_ASSERT_OK(
+      p.CreateSingleValueChannelInProc("ch_b_max", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), pb_b.proc(), kMaxId)
+          .status());
+  XLS_ASSERT_OK(p.CreateSingleValueChannelInProc("ch_b0",
+                                                 ChannelOps::kSendReceive,
+                                                 p.GetBitsType(32), pb_b.proc(),
+                                                 /*id=*/0)
+                    .status());
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_a1,
+      p.CreateSingleValueChannelInProc("ch_a1", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), proc_a));
+
+  EXPECT_EQ(ch_a1->id(), 1);
+}
+
+TEST_F(PackageTest, UnbuiltProcBuilderChannelIdsSurviveCacheInvalidation) {
+  Package p(TestName());
+  constexpr int64_t kMaxId = std::numeric_limits<int64_t>::max();
+  ProcBuilder pb_a(NewStyleProc(), "proc_a", &p);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc_a, pb_a.Build());
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_a_max,
+      p.CreateSingleValueChannelInProc("ch_a_max", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), proc_a, kMaxId));
+  // Populate the fallback cache ({INT64_MAX, 0}).
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_a0,
+      p.CreateSingleValueChannelInProc("ch_a0", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), proc_a));
+  ASSERT_EQ(ch_a0->id(), 0);
+
+  // Allocate ID 1 on an unbuilt ProcBuilder while the cache is populated.
+  ProcBuilder pb_b(NewStyleProc(), "proc_b", &p, /*should_verify=*/false);
+  pb_b.AddChannel("ch_b1", p.GetBitsType(32), ChannelKind::kSingleValue);
+
+  // Invalidate the cache via RemoveChannel before pb_b is built, then
+  // re-occupy kMaxId and allocate another channel on proc_a.
+  XLS_ASSERT_OK(proc_a->RemoveChannel(ch_a_max));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_a_max2,
+      p.CreateSingleValueChannelInProc("ch_a_max2", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), proc_a));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_a2,
+      p.CreateSingleValueChannelInProc("ch_a2", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), proc_a));
+
+  EXPECT_EQ(ch_a_max2->id(), kMaxId);
+  EXPECT_EQ(ch_a2->id(), 2);
+}
+
+TEST_F(PackageTest, AbandonedProcBuilderFreesChannelIdsInFallbackCache) {
+  Package p(TestName());
+  constexpr int64_t kMaxId = std::numeric_limits<int64_t>::max();
+  ProcBuilder pb_a(NewStyleProc(), "proc_a", &p);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc_a, pb_a.Build());
+
+  {
+    ProcBuilder pb_abandoned(NewStyleProc(), "proc_abandoned", &p,
+                             /*should_verify=*/false);
+    XLS_ASSERT_OK(p.CreateSingleValueChannelInProc(
+                       "ch_abandoned_max", ChannelOps::kSendReceive,
+                       p.GetBitsType(32), pb_abandoned.proc(), kMaxId)
+                      .status());
+    XLS_ASSERT_OK(p.CreateSingleValueChannelInProc(
+                       "ch_abandoned_1", ChannelOps::kSendReceive,
+                       p.GetBitsType(32), pb_abandoned.proc(), /*id=*/1)
+                      .status());
+    // Populate the fallback cache ({INT64_MAX, 0, 1}).
+    XLS_ASSERT_OK(p.CreateSingleValueChannelInProc("ch_a0",
+                                                   ChannelOps::kSendReceive,
+                                                   p.GetBitsType(32), proc_a)
+                      .status());
+  }
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_a_max,
+      p.CreateSingleValueChannelInProc("ch_a_max", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), proc_a));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_a1,
+      p.CreateSingleValueChannelInProc("ch_a1", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), proc_a));
+
+  EXPECT_EQ(ch_a_max->id(), kMaxId);
+  EXPECT_EQ(ch_a1->id(), 1);
+}
+
+TEST_F(PackageTest,
+       ScheduledBlockSourceProcChannelIdsAvoidCollisionAfterMaxInt64) {
+  Package p(TestName());
+  constexpr int64_t kMaxId = std::numeric_limits<int64_t>::max();
+  ProcBuilder pb_a(NewStyleProc(), "proc_a", &p);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc_a, pb_a.Build());
+
+  auto source_proc = std::make_unique<Proc>(
+      "source_proc", absl::Span<std::unique_ptr<ChannelInterface>>{}, &p);
+  XLS_ASSERT_OK(p.CreateSingleValueChannelInProc(
+                     "ch_src_max", ChannelOps::kSendReceive, p.GetBitsType(32),
+                     source_proc.get(), kMaxId)
+                    .status());
+  XLS_ASSERT_OK(p.CreateSingleValueChannelInProc(
+                     "ch_src0", ChannelOps::kSendReceive, p.GetBitsType(32),
+                     source_proc.get(), /*id=*/0)
+                    .status());
+  auto scheduled_block = std::make_unique<ScheduledBlock>("blk", &p);
+  scheduled_block->SetSource(std::move(source_proc));
+  p.AddBlock(std::move(scheduled_block));
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_a1,
+      p.CreateSingleValueChannelInProc("ch_a1", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), proc_a));
+
+  EXPECT_EQ(ch_a1->id(), 1);
+}
+
+TEST_F(PackageTest, RemoveBlockWithScheduledBlockSourceProcFreesChannelIds) {
+  Package p(TestName());
+  constexpr int64_t kMaxId = std::numeric_limits<int64_t>::max();
+  ProcBuilder pb_a(NewStyleProc(), "proc_a", &p);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc_a, pb_a.Build());
+
+  auto source_proc = std::make_unique<Proc>(
+      "source_proc", absl::Span<std::unique_ptr<ChannelInterface>>{}, &p);
+  XLS_ASSERT_OK(p.CreateSingleValueChannelInProc(
+                     "ch_src_max", ChannelOps::kSendReceive, p.GetBitsType(32),
+                     source_proc.get(), kMaxId)
+                    .status());
+  XLS_ASSERT_OK(p.CreateSingleValueChannelInProc(
+                     "ch_src1", ChannelOps::kSendReceive, p.GetBitsType(32),
+                     source_proc.get(), /*id=*/1)
+                    .status());
+  auto scheduled_block = std::make_unique<ScheduledBlock>("blk", &p);
+  scheduled_block->SetSource(std::move(source_proc));
+  Block* block_ptr = p.AddBlock(std::move(scheduled_block));
+  // Populate the fallback cache ({INT64_MAX, 0, 1}).
+  XLS_ASSERT_OK(p.CreateSingleValueChannelInProc("ch_a0",
+                                                 ChannelOps::kSendReceive,
+                                                 p.GetBitsType(32), proc_a)
+                    .status());
+
+  XLS_ASSERT_OK(p.RemoveBlock(block_ptr));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_a_max,
+      p.CreateSingleValueChannelInProc("ch_a_max", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), proc_a));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_a1,
+      p.CreateSingleValueChannelInProc("ch_a1", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), proc_a));
+
+  EXPECT_EQ(ch_a_max->id(), kMaxId);
+  EXPECT_EQ(ch_a1->id(), 1);
+}
+
+TEST_F(PackageTest, ScheduledBlockSetSourceFreesReplacedProcChannelIds) {
+  Package p(TestName());
+  constexpr int64_t kMaxId = std::numeric_limits<int64_t>::max();
+  ProcBuilder pb_a(NewStyleProc(), "proc_a", &p);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc_a, pb_a.Build());
+
+  auto source_proc = std::make_unique<Proc>(
+      "source_proc", absl::Span<std::unique_ptr<ChannelInterface>>{}, &p);
+  XLS_ASSERT_OK(p.CreateSingleValueChannelInProc(
+                     "ch_src_max", ChannelOps::kSendReceive, p.GetBitsType(32),
+                     source_proc.get(), kMaxId)
+                    .status());
+  auto scheduled_block = std::make_unique<ScheduledBlock>("blk", &p);
+  ScheduledBlock* sb_ptr = scheduled_block.get();
+  scheduled_block->SetSource(std::move(source_proc));
+  p.AddBlock(std::move(scheduled_block));
+  // Populate the fallback cache ({INT64_MAX, 0}).
+  XLS_ASSERT_OK(p.CreateSingleValueChannelInProc("ch_a0",
+                                                 ChannelOps::kSendReceive,
+                                                 p.GetBitsType(32), proc_a)
+                    .status());
+
+  sb_ptr->SetSource(nullptr);
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_a_max,
+      p.CreateSingleValueChannelInProc("ch_a_max", ChannelOps::kSendReceive,
+                                       p.GetBitsType(32), proc_a));
+
+  EXPECT_EQ(ch_a_max->id(), kMaxId);
+}
+
+TEST_F(PackageTest, DetachedProcOutlivingPackageDestroysSafely) {
+  std::unique_ptr<Proc> detached_proc;
+  {
+    Package p(TestName());
+    detached_proc = std::make_unique<Proc>(
+        "detached", absl::Span<std::unique_ptr<ChannelInterface>>{}, &p);
+    XLS_ASSERT_OK(p.CreateSingleValueChannelInProc(
+                       "ch0", ChannelOps::kSendReceive, p.GetBitsType(32),
+                       detached_proc.get(), /*id=*/0)
+                      .status());
+  }
+
+  detached_proc.reset();
+}
+
+TEST_F(PackageTest, ProcCloneAdvancesNextChannelId) {
+  Package src("src");
+  ProcBuilder pb(NewStyleProc(), "proc_src", &src);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc_src, pb.Build());
+  XLS_ASSERT_OK(src.CreateSingleValueChannelInProc(
+                       "ch0", ChannelOps::kSendReceive, src.GetBitsType(32),
+                       proc_src, /*id=*/0)
+                    .status());
+
+  Package dst("dst");
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc_dst, proc_src->Clone("proc_dst", &dst));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_auto,
+      dst.CreateSingleValueChannelInProc("ch_auto", ChannelOps::kSendReceive,
+                                         dst.GetBitsType(32), proc_dst));
+
+  EXPECT_EQ(ch_auto->id(), 1);
+}
+
+TEST_F(PackageTest, ProcCloneWithMaxInt64ChannelTriggersFallbackScan) {
+  constexpr int64_t kMaxId = std::numeric_limits<int64_t>::max();
+  Package src("src_max");
+  ProcBuilder pb(NewStyleProc(), "proc_src", &src);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc_src, pb.Build());
+  XLS_ASSERT_OK(src.CreateSingleValueChannelInProc(
+                       "ch0", ChannelOps::kSendReceive, src.GetBitsType(32),
+                       proc_src, /*id=*/0)
+                    .status());
+  XLS_ASSERT_OK(
+      src.CreateSingleValueChannelInProc("ch_max", ChannelOps::kSendReceive,
+                                         src.GetBitsType(32), proc_src, kMaxId)
+          .status());
+
+  Package dst("dst_max");
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc_dst, proc_src->Clone("proc_dst", &dst));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_auto,
+      dst.CreateSingleValueChannelInProc("ch_auto", ChannelOps::kSendReceive,
+                                         dst.GetBitsType(32), proc_dst));
+
+  EXPECT_EQ(ch_auto->id(), 1);
+}
+
+TEST_F(PackageTest, ProcMoveNonLogicFromInvalidatesSourceAndTargetCaches) {
+  constexpr int64_t kMaxId = std::numeric_limits<int64_t>::max();
+
+  // Declare p2 before p1 so p2's TypeManager outlives channels moved into p1.
+  Package p2("p2");
+  ProcBuilder pb2_src(NewStyleProc(), "proc2_src", &p2);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc2_src, pb2_src.Build());
+  ProcBuilder pb2_other(NewStyleProc(), "proc2_other", &p2);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc2_other, pb2_other.Build());
+
+  XLS_ASSERT_OK(
+      p2.CreateSingleValueChannelInProc("ch2_max", ChannelOps::kSendReceive,
+                                        p2.GetBitsType(32), proc2_src, kMaxId)
+          .status());
+  XLS_ASSERT_OK(
+      p2.CreateSingleValueChannelInProc("ch2_1", ChannelOps::kSendReceive,
+                                        p2.GetBitsType(32), proc2_src, /*id=*/1)
+          .status());
+  // Populate p2's fallback channel ID cache ({INT64_MAX, 0, 1}).
+  XLS_ASSERT_OK(
+      p2.CreateSingleValueChannelInProc("ch2_0", ChannelOps::kSendReceive,
+                                        p2.GetBitsType(32), proc2_other)
+          .status());
+
+  Package p1("p1");
+  ProcBuilder pb1_a(NewStyleProc(), "proc1_a", &p1);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc1_a, pb1_a.Build());
+  ProcBuilder pb1_target(NewStyleProc(), "proc1_target", &p1);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc1_target, pb1_target.Build());
+
+  XLS_ASSERT_OK(
+      p1.CreateSingleValueChannelInProc("ch1_max", ChannelOps::kSendReceive,
+                                        p1.GetBitsType(32), proc1_a, kMaxId)
+          .status());
+  // Give proc1_target an existing channel so MoveNonLogicFrom overwrites a
+  // non-empty channel map/vector while leaving proc2_src empty.
+  XLS_ASSERT_OK(p1.CreateSingleValueChannelInProc(
+                      "ch1_target_old", ChannelOps::kSendReceive,
+                      p1.GetBitsType(32), proc1_target, /*id=*/2)
+                    .status());
+  // Populate p1's fallback channel ID cache ({INT64_MAX, 0, 2}).
+  XLS_ASSERT_OK(p1.CreateSingleValueChannelInProc("ch1_0",
+                                                  ChannelOps::kSendReceive,
+                                                  p1.GetBitsType(32), proc1_a)
+                    .status());
+
+  // Move proc2_src's channels (INT64_MAX, 1) into proc1_target.
+  proc1_target->MoveNonLogicFrom(*proc2_src);
+
+  // p1 avoids moved channel ID 1 and reuses overwritten ID 2; p2 reuses
+  // moved-out IDs (INT64_MAX, 1).
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch1_next,
+      p1.CreateSingleValueChannelInProc("ch1_next", ChannelOps::kSendReceive,
+                                        p1.GetBitsType(32), proc1_target));
+  XLS_ASSERT_OK_AND_ASSIGN(Channel * ch2_reused_max,
+                           p2.CreateSingleValueChannelInProc(
+                               "ch2_reused_max", ChannelOps::kSendReceive,
+                               p2.GetBitsType(32), proc2_other));
+  XLS_ASSERT_OK_AND_ASSIGN(Channel * ch2_reused_1,
+                           p2.CreateSingleValueChannelInProc(
+                               "ch2_reused_1", ChannelOps::kSendReceive,
+                               p2.GetBitsType(32), proc2_other));
+
+  EXPECT_TRUE(proc2_src->channels().empty());
+  EXPECT_EQ(ch1_next->id(), 2);
+  EXPECT_EQ(ch2_reused_max->id(), kMaxId);
+  EXPECT_EQ(ch2_reused_1->id(), 1);
+}
+
+TEST_F(PackageTest, ProcMoveNonLogicFromFreshPackageAdvancesNextChannelId) {
+  // Declare src before dst so src's TypeManager outlives moved channels.
+  Package src("src");
+  ProcBuilder pb_src(NewStyleProc(), "proc_src", &src);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc_src, pb_src.Build());
+  XLS_ASSERT_OK(src.CreateSingleValueChannelInProc(
+                       "ch0", ChannelOps::kSendReceive, src.GetBitsType(32),
+                       proc_src, /*id=*/0)
+                    .status());
+  XLS_ASSERT_OK(src.CreateSingleValueChannelInProc(
+                       "ch1", ChannelOps::kSendReceive, src.GetBitsType(32),
+                       proc_src, /*id=*/1)
+                    .status());
+
+  Package dst("dst");
+  ProcBuilder pb_dst(NewStyleProc(), "proc_dst", &dst);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc_dst, pb_dst.Build());
+
+  proc_dst->MoveNonLogicFrom(*proc_src);
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch_next,
+      dst.CreateSingleValueChannelInProc("ch_next", ChannelOps::kSendReceive,
+                                         dst.GetBitsType(32), proc_dst));
+
+  EXPECT_EQ(ch_next->id(), 2);
+}
+
+TEST_F(PackageTest, GetOrCreateFilenoAfterMaxInt32ScansForUnusedNonNegativeId) {
+  Package p(TestName());
+  constexpr int32_t kMaxFileno = std::numeric_limits<int32_t>::max();
+  p.SetFileno(Fileno(0), "zero.x");
+  p.SetFileno(Fileno(kMaxFileno), "max.x");
+
+  Fileno next0 = p.GetOrCreateFileno("a.x");
+  p.SetFileno(Fileno(2), "two.x");
+  Fileno next1 = p.GetOrCreateFileno("b.x");
+
+  EXPECT_EQ(next0, Fileno(1));
+  EXPECT_EQ(next1, Fileno(3));
+  EXPECT_EQ(p.GetFilename(Fileno(0)), "zero.x");
+  EXPECT_EQ(p.GetFilename(Fileno(kMaxFileno)), "max.x");
+  EXPECT_EQ(p.GetFilename(next0), "a.x");
+  EXPECT_EQ(p.GetFilename(Fileno(2)), "two.x");
+  EXPECT_EQ(p.GetFilename(next1), "b.x");
+}
+
+TEST_F(PackageTest, ClearFilesResetsFallbackFilenoCursor) {
+  Package p(TestName());
+  constexpr int32_t kMaxFileno = std::numeric_limits<int32_t>::max();
+  p.SetFileno(Fileno(0), "zero.x");
+  p.SetFileno(Fileno(kMaxFileno), "max.x");
+  // Advance the fallback cursor past 1 before clearing.
+  ASSERT_EQ(p.GetOrCreateFileno("a.x"), Fileno(1));
+
+  XLS_ASSERT_OK(p.ClearFiles());
+  p.SetFileno(Fileno(kMaxFileno), "max2.x");
+  Fileno fresh = p.GetOrCreateFileno("fresh.x");
+
+  EXPECT_EQ(fresh, Fileno(0));
+}
+
+TEST_F(PackageTest, GetOrCreateFilenoIgnoresNegativeFilenos) {
+  Package p(TestName());
+  p.SetFileno(Fileno(-5), "neg.x");
+
+  EXPECT_EQ(p.GetOrCreateFileno("nonneg.x"), Fileno(0));
 }
 
 TEST_F(PackageTest, CloneSingleValueChannelSetParams) {

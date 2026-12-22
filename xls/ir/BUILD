@@ -1051,6 +1051,7 @@ cc_test(
         ":ir_matcher",
         ":ir_test_base",
         ":name_uniquer",
+        ":source_location",
         ":type",
         ":value",
         ":xls_type_cc_proto",
@@ -1060,6 +1061,7 @@ cc_test(
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:status_matchers",
         "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/types:span",
         "@googletest//:gtest",
     ],
 )

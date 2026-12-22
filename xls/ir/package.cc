@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <deque>
+#include <limits>
 #include <list>
 #include <memory>
 #include <optional>
@@ -59,7 +60,14 @@ namespace xls {
 
 Package::Package(std::string_view name) : name_(name) {}
 
-Package::~Package() = default;
+Package::~Package() {
+  // Detach all tracked procs before destroying members so neither owned procs
+  // nor any proc that outlives this `Package` dereferences `this` in `~Proc()`.
+  for (Proc* proc : live_procs_) {
+    proc->DetachFromPackage();
+  }
+  live_procs_.clear();
+}
 
 std::optional<FunctionBase*> Package::GetTop() const { return top_; }
 
@@ -509,13 +517,33 @@ Fileno Package::GetOrCreateFileno(std::string_view filename) {
       it != filename_to_fileno_.end()) {
     return it->second;
   }
-  Fileno this_fileno =
-      maximum_fileno_.has_value()
-          ? Fileno(static_cast<int32_t>(maximum_fileno_.value()) + 1)
-          : Fileno(0);
+  Fileno this_fileno(0);
+  if (maximum_fileno_.has_value()) {
+    int32_t max_val = static_cast<int32_t>(maximum_fileno_.value());
+    if (max_val < std::numeric_limits<int32_t>::max()) {
+      this_fileno = Fileno(max_val < 0 ? 0 : max_val + 1);
+    } else {
+      // Avoid signed int32_t overflow when INT32_MAX is already registered by
+      // advancing a monotonic cursor to the lowest unused non-negative Fileno.
+      while (next_fallback_fileno_ < std::numeric_limits<int32_t>::max() &&
+             fileno_to_filename_.contains(Fileno(next_fallback_fileno_))) {
+        ++next_fallback_fileno_;
+      }
+      CHECK(!fileno_to_filename_.contains(Fileno(next_fallback_fileno_)))
+          << "Exhausted available Fileno values.";
+      this_fileno = Fileno(next_fallback_fileno_);
+      if (next_fallback_fileno_ < std::numeric_limits<int32_t>::max()) {
+        ++next_fallback_fileno_;
+      }
+    }
+  }
   filename_to_fileno_.emplace(std::string(filename), this_fileno);
   fileno_to_filename_.emplace(this_fileno, std::string(filename));
-  maximum_fileno_ = this_fileno;
+  maximum_fileno_ =
+      maximum_fileno_.has_value()
+          ? Fileno(std::max(static_cast<int32_t>(maximum_fileno_.value()),
+                            static_cast<int32_t>(this_fileno)))
+          : this_fileno;
 
   return this_fileno;
 }
@@ -688,7 +716,12 @@ absl::StatusOr<StreamingChannel*> Package::CreateStreamingChannelInProc(
     FlowControl flow_control, ChannelStrictness strictness,
     std::optional<int64_t> id) {
   XLS_RETURN_IF_ERROR(VerifyValuesAreType(initial_values, type));
-  int64_t actual_id = id.has_value() ? id.value() : next_channel_id_;
+  int64_t actual_id;
+  if (id.has_value()) {
+    actual_id = id.value();
+  } else {
+    XLS_ASSIGN_OR_RETURN(actual_id, AllocateChannelId(proc));
+  }
   auto channel = std::make_unique<StreamingChannel>(
       name, actual_id, supported_ops, type, initial_values, channel_config,
       flow_control, strictness);
@@ -707,7 +740,12 @@ absl::StatusOr<SingleValueChannel*> Package::CreateSingleValueChannel(
 absl::StatusOr<SingleValueChannel*> Package::CreateSingleValueChannelInProc(
     std::string_view name, ChannelOps supported_ops, Type* type, Proc* proc,
     std::optional<int64_t> id) {
-  int64_t actual_id = id.has_value() ? id.value() : next_channel_id_;
+  int64_t actual_id;
+  if (id.has_value()) {
+    actual_id = id.value();
+  } else {
+    XLS_ASSIGN_OR_RETURN(actual_id, AllocateChannelId(proc));
+  }
   auto channel = std::make_unique<SingleValueChannel>(name, actual_id,
                                                       supported_ops, type);
   SingleValueChannel* channel_ptr = channel.get();
@@ -715,10 +753,88 @@ absl::StatusOr<SingleValueChannel*> Package::CreateSingleValueChannelInProc(
   return channel_ptr;
 }
 
+absl::StatusOr<int64_t> Package::AllocateChannelId(Proc* proc) {
+  constexpr int64_t kMaxId = std::numeric_limits<int64_t>::max();
+  if (proc != nullptr) {
+    XLS_RET_CHECK_EQ(proc->package(), this);
+    XLS_RET_CHECK(proc->is_new_style_proc());
+  }
+  if (next_channel_id_ < kMaxId) {
+    return next_channel_id_;
+  }
+  if (proc == nullptr) {
+    if (channel_vec_.empty() || channel_vec_.back()->id() != kMaxId) {
+      return kMaxId;
+    }
+    int64_t candidate = 0;
+    for (Channel* ch : channel_vec_) {
+      if (ch->id() < candidate) {
+        continue;
+      }
+      if (ch->id() == candidate) {
+        if (candidate == kMaxId) {
+          return absl::ResourceExhaustedError("No available channel IDs.");
+        }
+        ++candidate;
+      } else {
+        break;
+      }
+    }
+    return candidate;
+  }
+  if (!proc_channel_id_cache_.has_value()) {
+    ProcChannelIdCache& cache = proc_channel_id_cache_.emplace();
+    for (const Proc* p : live_procs_) {
+      if (!p->is_new_style_proc()) {
+        continue;
+      }
+      for (Channel* ch : p->channels()) {
+        cache.used_ids.insert(ch->id());
+      }
+    }
+  }
+  ProcChannelIdCache& cache = *proc_channel_id_cache_;
+  if (!cache.used_ids.contains(kMaxId)) {
+    return kMaxId;
+  }
+  while (cache.next_fallback_id < kMaxId &&
+         cache.used_ids.contains(cache.next_fallback_id)) {
+    ++cache.next_fallback_id;
+  }
+  if (cache.used_ids.contains(cache.next_fallback_id)) {
+    return absl::ResourceExhaustedError("No available channel IDs.");
+  }
+  return cache.next_fallback_id;
+}
+
+void Package::RegisterLiveProc(Proc* proc) { live_procs_.insert(proc); }
+
+void Package::UnregisterLiveProc(Proc* proc) {
+  live_procs_.erase(proc);
+  if (proc->is_new_style_proc() && !proc->channels().empty()) {
+    InvalidateProcChannelIdCache();
+  }
+}
+
+void Package::AdvanceNextChannelId(int64_t id) {
+  constexpr int64_t kMaxId = std::numeric_limits<int64_t>::max();
+  next_channel_id_ = id == kMaxId ? kMaxId : std::max(next_channel_id_, id + 1);
+}
+
+void Package::NoteProcChannelAdded(int64_t id) {
+  AdvanceNextChannelId(id);
+  if (proc_channel_id_cache_.has_value()) {
+    proc_channel_id_cache_->used_ids.insert(id);
+  }
+}
+
+void Package::InvalidateProcChannelIdCache() { proc_channel_id_cache_.reset(); }
+
 absl::Status Package::ClearFiles() {
   fileno_to_filename_.clear();
   filename_to_fileno_.clear();
   maximum_fileno_.reset();
+  next_fallback_fileno_ = 0;
   return absl::OkStatus();
 }
 
@@ -759,30 +875,32 @@ absl::Status Package::RemoveChannel(Channel* channel) {
 
 absl::Status Package::AddChannel(std::unique_ptr<Channel> channel, Proc* proc) {
   if (proc != nullptr) {
-    next_channel_id_ = std::max(next_channel_id_, channel->id() + 1);
+    XLS_RET_CHECK_EQ(proc->package(), this);
     return proc->AddChannel(std::move(channel)).status();
   }
   std::string name{channel->name()};
-  auto [channel_it, inserted] = channels_.insert({name, std::move(channel)});
-  if (!inserted) {
+  if (channels_.contains(name)) {
     return absl::InternalError(
         absl::StrFormat("Channel already exists with name `%s`.", name));
   }
-  Channel* channel_ptr = channel_it->second.get();
 
   // Verify the channel id is unique.
   for (Channel* ch : channel_vec_) {
-    if (ch->id() == channel_ptr->id()) {
+    if (ch->id() == channel->id()) {
       return absl::InvalidArgumentError(
           absl::StrFormat("Channel already exists with id %d", ch->id()));
     }
   }
 
   // The channel name and all data element names must be valid identifiers.
-  if (!NameUniquer::IsValidIdentifier(channel_ptr->name())) {
+  if (!NameUniquer::IsValidIdentifier(channel->name())) {
     return absl::InvalidArgumentError(
-        absl::StrFormat("Invalid channel name: \"%s\"", channel_ptr->name()));
+        absl::StrFormat("Invalid channel name: \"%s\"", channel->name()));
   }
+
+  auto [channel_it, inserted] = channels_.insert({name, std::move(channel)});
+  XLS_RET_CHECK(inserted);
+  Channel* channel_ptr = channel_it->second.get();
 
   // Add pointer to newly added channel to the channel vector and resort it by
   // ID.
@@ -790,7 +908,7 @@ absl::Status Package::AddChannel(std::unique_ptr<Channel> channel, Proc* proc) {
   std::sort(channel_vec_.begin(), channel_vec_.end(),
             [](Channel* a, Channel* b) { return a->id() < b->id(); });
 
-  next_channel_id_ = std::max(next_channel_id_, channel_ptr->id() + 1);
+  AdvanceNextChannelId(channel_ptr->id());
   return absl::OkStatus();
 }
 

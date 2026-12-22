@@ -59,6 +59,36 @@
 
 namespace xls {
 
+Proc::Proc(std::string_view name, Package* package)
+    : FunctionBase(name, package),
+      is_new_style_proc_(false),
+      registered_package_(package) {
+  if (registered_package_ != nullptr) {
+    registered_package_->RegisterLiveProc(this);
+  }
+}
+
+Proc::Proc(std::string_view name,
+           absl::Span<std::unique_ptr<ChannelInterface>> interface,
+           Package* package)
+    : FunctionBase(name, package),
+      is_new_style_proc_(true),
+      registered_package_(package) {
+  for (std::unique_ptr<ChannelInterface>& channel_interface : interface) {
+    channel_interfaces_.push_back(std::move(channel_interface));
+    interface_.push_back(channel_interfaces_.back().get());
+  }
+  if (registered_package_ != nullptr) {
+    registered_package_->RegisterLiveProc(this);
+  }
+}
+
+Proc::~Proc() {
+  if (registered_package_ != nullptr) {
+    registered_package_->UnregisterLiveProc(this);
+  }
+}
+
 std::string Proc::DumpIr(const IrAnnotator& annotate) const {
   std::string res = DumpAttributes();
   absl::StrAppendFormat(&res, "%s%sproc %s", IsTop() ? "top " : "",
@@ -646,28 +676,38 @@ absl::StatusOr<ChannelWithInterfaces> Proc::AddChannel(
     std::unique_ptr<Channel> channel) {
   XLS_RET_CHECK(is_new_style_proc());
   std::string channel_name{channel->name()};
-  auto [channel_it, inserted] =
-      channels_.insert({channel_name, std::move(channel)});
-  if (!inserted) {
+  if (channels_.contains(channel_name)) {
     return absl::InternalError(
         absl::StrFormat("Channel already exists with name `%s` on proc `%s`.",
                         channel_name, name()));
   }
-  Channel* channel_ptr = channel_it->second.get();
+  for (const ChannelInterface* channel_interface : interface_) {
+    if (channel_interface->name() == channel_name) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "Cannot add channel `%s` to proc `%s`. Already an interface channel "
+          "of same name on the proc.",
+          channel_name, name()));
+    }
+  }
 
   // Verify the channel id is unique.
   for (Channel* ch : channel_vec_) {
-    if (ch->id() == channel_ptr->id()) {
+    if (ch->id() == channel->id()) {
       return absl::InvalidArgumentError(absl::StrFormat(
           "Channel already exists with id %d on proc `%s`", ch->id(), name()));
     }
   }
 
   // The channel name must be a valid identifier.
-  if (!NameUniquer::IsValidIdentifier(channel_ptr->name())) {
+  if (!NameUniquer::IsValidIdentifier(channel->name())) {
     return absl::InvalidArgumentError(
-        absl::StrFormat("Invalid channel name: \"%s\"", channel_ptr->name()));
+        absl::StrFormat("Invalid channel name: \"%s\"", channel->name()));
   }
+
+  auto [channel_it, inserted] =
+      channels_.insert({channel_name, std::move(channel)});
+  XLS_RET_CHECK(inserted);
+  Channel* channel_ptr = channel_it->second.get();
 
   channel_vec_.push_back(channel_ptr);
   std::optional<ChannelStrictness> strictness;
@@ -693,15 +733,24 @@ absl::StatusOr<ChannelWithInterfaces> Proc::AddChannel(
       .receive_interface = receive_channel_interface.get()};
   channel_interfaces_.push_back(std::move(send_channel_interface));
   channel_interfaces_.push_back(std::move(receive_channel_interface));
+  if (registered_package_ != nullptr) {
+    registered_package_->NoteProcChannelAdded(channel_ptr->id());
+  }
   return channel_interfaces;
 }
 
 absl::Status Proc::RemoveChannel(Channel* channel) {
   XLS_RET_CHECK(is_new_style_proc());
+  XLS_RET_CHECK(channel != nullptr)
+      << "Channel is null in proc `" << name() << "`.";
+  auto vec_it = std::find(channel_vec_.begin(), channel_vec_.end(), channel);
+  XLS_RET_CHECK(vec_it != channel_vec_.end())
+      << "Channel is not owned by proc `" << name() << "`.";
+
   auto chan_it = channels_.find(channel->name());
-  XLS_RET_CHECK(chan_it->second.get() == channel)
-      << "Channel with name `" << channel->name() << "` in proc `" << name()
-      << "` is not the same channel provided.";
+  XLS_RET_CHECK(chan_it != channels_.end() && chan_it->second.get() == channel)
+      << "Channel `" << channel->name() << "` not found in proc `" << name()
+      << "` channel map.";
 
   XLS_ASSIGN_OR_RETURN(
       ChannelInterface * send_interface,
@@ -714,7 +763,11 @@ absl::Status Proc::RemoveChannel(Channel* channel) {
         return ref.get() == send_interface || ref.get() == receive_interface;
       });
 
+  channel_vec_.erase(vec_it);
   channels_.erase(chan_it);
+  if (registered_package_ != nullptr) {
+    registered_package_->InvalidateProcChannelIdCache();
+  }
   return absl::OkStatus();
 }
 
@@ -724,6 +777,9 @@ absl::Status Proc::RemoveAllChannelsAndInterfaces() {
   channels_.clear();
   channel_vec_.clear();
   interface_.clear();
+  if (registered_package_ != nullptr) {
+    registered_package_->InvalidateProcChannelIdCache();
+  }
   return absl::OkStatus();
 }
 
@@ -1088,6 +1144,18 @@ void Proc::MoveNonLogicFrom(Proc& other) {
   proc_instantiations_ = std::move(other.proc_instantiations_);
   channels_ = std::move(other.channels_);
   channel_vec_ = std::move(other.channel_vec_);
+  other.channels_.clear();
+  other.channel_vec_.clear();
+  if (registered_package_ != nullptr) {
+    for (Channel* ch : channel_vec_) {
+      registered_package_->AdvanceNextChannelId(ch->id());
+    }
+    registered_package_->InvalidateProcChannelIdCache();
+  }
+  if (other.registered_package_ != nullptr &&
+      other.registered_package_ != registered_package_) {
+    other.registered_package_->InvalidateProcChannelIdCache();
+  }
 }
 
 absl::Status Proc::RemoveNode(Node* n) {
