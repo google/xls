@@ -62,6 +62,9 @@ xls_dslx_opt_ir(
 xls_benchmark_ir(
     name = "crc32_benchmark_ir",
     src = ":crc32.ir",
+    benchmark_ir_args = {
+        "delay_model": "asap7",
+    },
     tags = ["optonly"],
 )
 

@@ -19,12 +19,13 @@ load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 load("@rules_hdl//gds_write:build_defs.bzl", "gds_write")
 load("@rules_hdl//place_and_route:build_defs.bzl", "place_and_route")
-load("@rules_hdl//synthesis:build_defs.bzl", "benchmark_synth", "synthesize_rtl")
+load("@rules_hdl//synthesis:build_defs.bzl", "synthesize_rtl")
 load("@rules_hdl//verilog:providers.bzl", "verilog_library")
 load(
     "//xls/build_rules:xls_build_defs.bzl",
     "cc_xls_ir_wrapper",
     "xls_benchmark_ir",
+    "xls_benchmark_synth",
     "xls_dslx_fmt_test",
     "xls_dslx_ir",
     "xls_dslx_library",
@@ -285,10 +286,13 @@ synthesize_rtl(
     deps = [":riscv_simple_verilog"],
 )
 
-benchmark_synth(
+xls_benchmark_synth(
     name = "riscv_simple_benchmark_synth_asap7",
+    standard_cells = "@org_theopenroadproject_asap7sc7p5t_27//:asap7-sc7p5t_rev27_rvt_4x",
     synth_target = ":riscv_simple_verilog_synth_asap7",
     tags = ["manual"],
+    top_module = "run_instruction",
+    deps = [":riscv_simple_verilog"],
 )
 
 place_and_route(
@@ -344,10 +348,12 @@ synthesize_rtl(
     deps = [":riscv_simple_verilog_sky130"],
 )
 
-benchmark_synth(
+xls_benchmark_synth(
     name = "riscv_simple_benchmark_synth_sky130",
     synth_target = ":riscv_simple_verilog_synth_sky130",
     tags = ["manual"],
+    top_module = "run_instruction",
+    deps = [":riscv_simple_verilog_sky130"],
 )
 
 place_and_route(
@@ -367,6 +373,9 @@ place_and_route(
 xls_benchmark_ir(
     name = "riscv_simple_benchmark_ir",
     src = ":riscv_simple.ir",
+    benchmark_ir_args = {
+        "delay_model": "asap7",
+    },
     tags = ["optonly"],
 )
 
@@ -916,18 +925,13 @@ verilog_library(
     tags = ["DSLX"],
 )
 
-synthesize_rtl(
-    name = "delay_verilog_synth",
+xls_benchmark_synth(
+    name = "delay_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_27//:asap7-sc7p5t_rev27_rvt_4x",
+    synth_name = "delay_verilog_synth",
     tags = ["manual"],
     top_module = "delay_top",
     deps = [":delay"],
-)
-
-benchmark_synth(
-    name = "delay_benchmark_synth",
-    synth_target = ":delay_verilog_synth",
-    tags = ["manual"],
 )
 
 xls_dslx_library(
@@ -1287,18 +1291,13 @@ verilog_library(
     tags = ["DSLX"],
 )
 
-synthesize_rtl(
-    name = "serialized_decomposer_verilog_synth",
+xls_benchmark_synth(
+    name = "serialized_decomposer_benchmark_synth",
     standard_cells = "@org_theopenroadproject_asap7sc7p5t_27//:asap7-sc7p5t_rev27_rvt_4x",
+    synth_name = "serialized_decomposer_verilog_synth",
     tags = ["manual"],
     top_module = "serialized_decomposer_top",
     deps = [":serialized_decomposer"],
-)
-
-benchmark_synth(
-    name = "serialized_decomposer_benchmark_synth",
-    synth_target = ":serialized_decomposer_verilog_synth",
-    tags = ["manual"],
 )
 
 filegroup(

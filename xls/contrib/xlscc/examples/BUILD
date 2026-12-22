@@ -13,11 +13,11 @@
 # limitations under the License.
 
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
-load("@rules_hdl//synthesis:build_defs.bzl", "benchmark_synth", "synthesize_rtl")
 load("@rules_hdl//verilog:providers.bzl", "verilog_library")
 load(
     "//xls/build_rules:xls_build_defs.bzl",
     "proto_data",
+    "xls_benchmark_synth",
     "xls_ir_opt_ir",
     "xls_ir_verilog",
 )
@@ -219,19 +219,15 @@ xls_ir_opt_ir(
             name = "mem_iterated_read_{iterations}".format(iterations = read_iterations),
             srcs = [":mem_iterated_read_{iterations}.v".format(iterations = read_iterations)],
         ),
-        synthesize_rtl(
-            name = "mem_iterated_read_{iterations}_synth_asap7".format(iterations = read_iterations),
+        xls_benchmark_synth(
+            name = "mem_iterated_read_{iterations}_benchmark_synth_asap7".format(iterations = read_iterations),
             standard_cells = "@org_theopenroadproject_asap7sc7p5t_27//:asap7-sc7p5t_rev27_rvt_4x",
+            synth_name = "mem_iterated_read_{iterations}_synth_asap7".format(iterations = read_iterations),
             tags = ["manual"],
             top_module = "mem_iterated_read",
             deps = [
                 ":mem_iterated_read_{iterations}".format(iterations = read_iterations),
             ],
-        ),
-        benchmark_synth(
-            name = "mem_iterated_read_{iterations}_benchmark_synth_asap7".format(iterations = read_iterations),
-            synth_target = ":mem_iterated_read_{iterations}_synth_asap7".format(iterations = read_iterations),
-            tags = ["manual"],
         ),
     )
     for read_iterations in [
