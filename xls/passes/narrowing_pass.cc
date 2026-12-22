@@ -774,9 +774,19 @@ class NarrowVisitor final : public DfsVisitorWithDefault {
   // zeros, or redundant leading sign bits when the retained sign bit is at or
   // above the shift saturation width.
   absl::StatusOr<Node*> MaybeNarrowShiftAmount(Node* shift) {
-    Node* shift_value = shift->operand(0);
-    Node* shift_amnt = shift->operand(1);
-    int64_t narrowed_width = UnsignedNarrowedWidth(shift_amnt, shift);
+    return MaybeNarrowShiftAmount(shift->operand(0), shift->operand(1), shift);
+  }
+
+  // Overload accepting the shift value, shift amount, and `context_user`
+  // separately so callers can narrow a replacement shift amount before creating
+  // the new shift node (e.g., using an already-sliced `shift_value` for the
+  // saturation width while querying context-sensitive bounds and borrowing
+  // source location from the original `context_user`). Returns `shift_amnt`
+  // unchanged if no bits can be dropped.
+  absl::StatusOr<Node*> MaybeNarrowShiftAmount(Node* shift_value,
+                                               Node* shift_amnt,
+                                               Node* context_user) {
+    int64_t narrowed_width = UnsignedNarrowedWidth(shift_amnt, context_user);
 
     // If the shift amount has redundant leading sign bits, dropping them
     // preserves non-negative values unchanged. Negative values still have
@@ -786,15 +796,254 @@ class NarrowVisitor final : public DfsVisitorWithDefault {
       int64_t min_saturating_width =
           static_cast<int64_t>(CeilOfLog2(shift_value->BitCountOrDie())) + 1;
       int64_t sign_narrowed_width = std::max(
-          SignedNarrowedWidth(shift_amnt, shift), min_saturating_width);
+          SignedNarrowedWidth(shift_amnt, context_user), min_saturating_width);
       narrowed_width = std::min(narrowed_width, sign_narrowed_width);
     }
 
     if (narrowed_width < shift_amnt->BitCountOrDie()) {
-      return shift->function_base()->MakeNode<BitSlice>(
-          shift->loc(), shift_amnt, /*start=*/0, /*width=*/narrowed_width);
+      return context_user->function_base()->MakeNode<BitSlice>(
+          context_user->loc(), shift_amnt, /*start=*/0,
+          /*width=*/narrowed_width);
     }
     return shift_amnt;
+  }
+
+  // A non-wrapping `const_offset + var_op` (or `var_op + const_offset`)
+  // decomposition of a shift amount produced by `MatchNonWrappingAddOffset`.
+  struct AddShiftOffset {
+    // Strictly positive constant summand (nonzero, non-empty).
+    Bits const_offset;
+    // The remaining summand node (may still be statically zero).
+    Node* var_op;
+  };
+
+  // Matches a shift amount of the form `C + v` or `v + C` where `C > 0` and the
+  // unsigned sum cannot wrap modulo `2^add_width`. Returns `std::nullopt` if
+  // the amount is not a non-wrapping add with a nonzero constant operand.
+  //
+  // Note: `CanonicalizePass` already converts `sub(v, C)` into `add(v, -C)`, so
+  // e.g. `sub(v, -1)` is handled here as `add(v, 1)`. `max_var + C` is checked
+  // in `add_width + 1` bits to handle arbitrary bit widths without overflow.
+  std::optional<AddShiftOffset> MatchNonWrappingAddOffset(Node* shift) const {
+    Node* amnt = shift->operand(1);
+    if (amnt->op() != Op::kAdd) {
+      return std::nullopt;
+    }
+    Node* lhs = amnt->operand(0);
+    Node* rhs = amnt->operand(1);
+    std::optional<Bits> lhs_const =
+        QueryEngineForNodeAndUser(lhs, shift).KnownValueAsBits(lhs);
+    std::optional<Bits> rhs_const =
+        QueryEngineForNodeAndUser(rhs, shift).KnownValueAsBits(rhs);
+
+    Node* var_op = nullptr;
+    Bits const_offset;
+    if (lhs_const.has_value() && !lhs_const->IsZero()) {
+      const_offset = *std::move(lhs_const);
+      var_op = rhs;
+    } else if (rhs_const.has_value() && !rhs_const->IsZero()) {
+      const_offset = *std::move(rhs_const);
+      var_op = lhs;
+    } else {
+      return std::nullopt;
+    }
+
+    const QueryEngine& var_qe = QueryEngineForNodeAndUser(var_op, shift);
+    int64_t add_width = amnt->BitCountOrDie();
+    Bits max_sum = bits_ops::Add(
+        bits_ops::ZeroExtend(var_qe.MaxUnsignedValue(var_op), add_width + 1),
+        bits_ops::ZeroExtend(const_offset, add_width + 1));
+    if (max_sum.msb()) {
+      return std::nullopt;
+    }
+    return AddShiftOffset{.const_offset = std::move(const_offset),
+                          .var_op = var_op};
+  }
+
+  // Returns the bitmask of bits in `node` provably equal to 1 according to
+  // `qe`. Because `node` and `~mask` have disjoint 1-bits, `node == mask +
+  // (node & ~mask)` with no unsigned wrap.
+  static Bits KnownOneBitsMask(Node* node, const QueryEngine& qe) {
+    int64_t width = node->BitCountOrDie();
+    InlineBitmap known_ones(width);
+    for (int64_t i = 0; i < width; ++i) {
+      if (qe.IsOne(TreeBitLocation(node, i))) {
+        known_ones.Set(i, true);
+      }
+    }
+    return Bits::FromBitmap(std::move(known_ones));
+  }
+
+  // Materializes `amnt & ~known_ones` (with `known_ones` strictly smaller than
+  // `~0`), dropping leading cleared bits via a `BitSlice` and only emitting an
+  // `And` when interior or trailing bits also need to be cleared:
+  //   amnt = concat(0b111, v:u2), known_ones = 0b11100
+  //     -> bit_slice(amnt, start=0, width=2)
+  //   amnt = concat(0b1, v:u2, 0b1), known_ones = 0b1001
+  //     -> and(bit_slice(amnt, start=0, width=3), 0b110)
+  //   amnt = or(v:u4, 0b0001), known_ones = 0b0001
+  //     -> and(amnt, 0b1110)
+  static absl::StatusOr<Node*> ClearKnownOneBits(Node* amnt,
+                                                 const Bits& known_ones,
+                                                 const SourceInfo& loc) {
+    FunctionBase* fb = amnt->function_base();
+    Bits mask = bits_ops::Not(known_ones);
+    int64_t active_width = mask.bit_count() - mask.CountLeadingZeros();
+    Node* base = amnt;
+    if (active_width < amnt->BitCountOrDie()) {
+      XLS_ASSIGN_OR_RETURN(
+          base, fb->MakeNode<BitSlice>(loc, amnt, /*start=*/0, active_width));
+      mask = mask.Slice(/*start=*/0, active_width);
+    }
+    if (mask.IsAllOnes()) {
+      return base;
+    }
+    XLS_ASSIGN_OR_RETURN(Node * mask_lit,
+                         fb->MakeNode<Literal>(loc, Value(mask)));
+    return fb->MakeNode<NaryOp>(loc, std::vector<Node*>{base, mask_lit},
+                                Op::kAnd);
+  }
+
+  // Replaces `shift` with its fully saturated result (for shift amount >= W):
+  //   shll(x:u8, >= 8) -> u8:0
+  //   shrl(x:u8, >= 8) -> u8:0
+  //   shra(x:u8, >= 8) -> sign_ext(x[7], 8)
+  static absl::StatusOr<Node*> ReplaceWithSaturatedShift(Node* shift) {
+    Node* shift_value = shift->operand(0);
+    int64_t value_width = shift_value->BitCountOrDie();
+    if (shift->op() == Op::kShra) {
+      XLS_ASSIGN_OR_RETURN(Node * sign_bit,
+                           shift->function_base()->MakeNodeWithName<BitSlice>(
+                               shift_value->loc(), shift_value, value_width - 1,
+                               1, NodeNameFormat("%s_sign_bit", shift_value)));
+      return shift->ReplaceUsesWithNew<ExtendOp>(sign_bit, value_width,
+                                                 Op::kSignExt);
+    }
+    return shift->ReplaceUsesWithNew<Literal>(Value(UBits(0, value_width)));
+  }
+
+  // Extracts a strictly positive constant offset `C` from `shift`'s shift
+  // amount whenever subtracting `C` is free (no `sub` introduced), folding `C`
+  // into static slicing/padding and narrowing the remaining dynamic shift from
+  // width `W` to `W - C`:
+  //   shll(x, C + v) -> concat(shll(x[0 : W - C], v), u{C}:0)
+  //   shrl(x, C + v) -> zero_ext(shrl(x[C : W], v), W)
+  //   shra(x, C + v) -> sign_ext(shra(x[C : W], v), W)
+  //
+  // Examples:
+  //   // Non-wrapping add (checked via `MaxUnsignedValue`):
+  //   shll(x:u12, add(u4:3, zero_ext(v:u3, 4)))
+  //     -> concat(shll(x[0:9], v), u3:0)
+  //   shra(x:u12, add(zero_ext(v:u3, 4), u4:3))
+  //     -> sign_ext(shra(x[3:12], v), 12)
+  //
+  //   // Saturation when `C >= W`:
+  //   shll(x:u8, add(u5:8, zero_ext(v:u3, 5))) -> u8:0
+  //   shra(x:u8, add(u5:8, zero_ext(v:u3, 5))) -> sign_ext(x[7], 8)
+  //
+  //   // Leading known-1 prefix (e.g., `concat(0b111, v)` -> offset 28):
+  //   shll(x:u32, concat(u3:0b111, v:u2))
+  //     -> concat(shll(x[0:4], bit_slice(amnt, 0, 2)), u28:0)
+  //
+  //   // Interior/trailing known-1 bits (e.g., `or(v, C)` or disjoint
+  //   `concat`): shll(x:u16, concat(u1:1, v:u2, u1:1))
+  //     -> concat(shll(x[0:7], and(bit_slice(amnt, 0, 3), u3:0b110)), u9:0)
+  //
+  //   // Fully known non-literal amount (remaining dynamic shift is 0):
+  //   shll(x:u16, concat(u2:0b01, u2:0b10)) -> concat(x[0:10], u6:0)
+  //
+  // Ordering & exclusions:
+  // - Checks `kAdd` before known-1 bits so `add(v, C)` eliminates the entire
+  //   `add` rather than peeling only known-1 bits of the sum (which could
+  //   mask `add` and leave the remaining offset behind).
+  // - Skips pure `Literal` shift amounts (left to `ArithSimplificationPass`).
+  // - Does not rewrite arbitrary ranges `[min_s, max_s]` to `sub(amnt, min_s)`
+  //   to avoid inserting a new `sub` on the shift-amount control path (see
+  //   `TODO(allight)` above `MaybeNarrowShiftRight`).
+  absl::StatusOr<std::optional<Node*>> MaybeExtractConstantShiftOffset(
+      Node* shift) {
+    XLS_RET_CHECK(shift->OpIn({Op::kShll, Op::kShrl, Op::kShra})) << shift;
+    Node* shift_value = shift->operand(0);
+    int64_t value_width = shift_value->BitCountOrDie();
+    if (value_width == 0) {
+      return std::nullopt;
+    }
+
+    Node* amnt = shift->operand(1);
+    std::optional<AddShiftOffset> add_match = MatchNonWrappingAddOffset(shift);
+    Bits const_offset;
+    if (add_match.has_value()) {
+      const_offset = add_match->const_offset;
+    } else if (!amnt->Is<Literal>()) {
+      Bits known_ones =
+          KnownOneBitsMask(amnt, QueryEngineForNodeAndUser(amnt, shift));
+      if (!known_ones.IsZero()) {
+        const_offset = std::move(known_ones);
+      }
+    }
+    if (const_offset.bit_count() == 0) {
+      return std::nullopt;
+    }
+
+    // Check saturation before creating any replacement shift-amount nodes.
+    if (!const_offset.FitsInNBitsUnsigned(63) ||
+        static_cast<int64_t>(*const_offset.ToUint64()) >= value_width) {
+      return ReplaceWithSaturatedShift(shift);
+    }
+
+    // Slice off the `offset` bits shifted out of `shift_value`.
+    FunctionBase* fb = shift->function_base();
+    int64_t offset = static_cast<int64_t>(*const_offset.ToUint64());
+    int64_t narrowed_width = value_width - offset;
+    Node* sliced_value = nullptr;
+    if (shift->op() == Op::kShll) {
+      XLS_ASSIGN_OR_RETURN(
+          sliced_value,
+          fb->MakeNodeWithName<BitSlice>(
+              shift->loc(), shift_value, /*start=*/0, narrowed_width,
+              NodeNameFormat("%s_shift_bits", shift_value)));
+    } else {
+      XLS_ASSIGN_OR_RETURN(sliced_value, ExtractMostSignificantBits(
+                                             shift_value, narrowed_width));
+    }
+
+    // Determine the remaining dynamic shift amount (`nullptr` if zero).
+    Node* remaining_amnt = nullptr;
+    if (add_match.has_value()) {
+      const QueryEngine& var_qe =
+          QueryEngineForNodeAndUser(add_match->var_op, shift);
+      if (!var_qe.IsAllZeros(add_match->var_op)) {
+        XLS_ASSIGN_OR_RETURN(
+            remaining_amnt,
+            MaybeNarrowShiftAmount(sliced_value, add_match->var_op, shift));
+      }
+    } else if (!QueryEngineForNodeAndUser(amnt, shift).IsFullyKnown(amnt) &&
+               !const_offset.IsAllOnes()) {
+      XLS_ASSIGN_OR_RETURN(remaining_amnt,
+                           ClearKnownOneBits(amnt, const_offset, shift->loc()));
+    }
+
+    Node* narrowed_shift = sliced_value;
+    if (remaining_amnt != nullptr) {
+      XLS_ASSIGN_OR_RETURN(
+          narrowed_shift,
+          fb->MakeNodeWithName<BinOp>(shift->loc(), sliced_value,
+                                      remaining_amnt, shift->op(),
+                                      NodeNameFormat("%s_narrowed", shift)));
+    }
+
+    // Re-pad the narrowed shift result back to `value_width`.
+    if (shift->op() == Op::kShll) {
+      XLS_ASSIGN_OR_RETURN(Node * zeros,
+                           fb->MakeNodeWithName<Literal>(
+                               shift->loc(), Value(UBits(0, offset)),
+                               NodeNameFormat("%s_trailing_zeros", shift)));
+      return shift->ReplaceUsesWithNew<Concat>(
+          absl::Span<Node* const>{narrowed_shift, zeros});
+    }
+    return shift->ReplaceUsesWithNew<ExtendOp>(
+        narrowed_shift, value_width,
+        shift->op() == Op::kShra ? Op::kSignExt : Op::kZeroExt);
   }
 
   // If leading bits are known of the shift-value we can remove any where the
@@ -810,6 +1059,11 @@ class NarrowVisitor final : public DfsVisitorWithDefault {
       // Shift amount is zero. Replace with (slice of) input operand of shift.
       XLS_RETURN_IF_ERROR(shll->ReplaceUsesWith(shift_value));
       return Change();
+    }
+    XLS_ASSIGN_OR_RETURN(std::optional<Node*> offset_narrowed,
+                         MaybeExtractConstantShiftOffset(shll));
+    if (offset_narrowed.has_value()) {
+      return Change(shll, *offset_narrowed);
     }
     // NB Shifting all the bits off the end unconditionally would be caught by
     // earlier checks for constant results.
@@ -966,6 +1220,11 @@ class NarrowVisitor final : public DfsVisitorWithDefault {
       // Shift amount is zero. Replace with (slice of) input operand of shift.
       XLS_RETURN_IF_ERROR(shift->ReplaceUsesWith(shift_value));
       return Change();
+    }
+    XLS_ASSIGN_OR_RETURN(std::optional<Node*> offset_narrowed,
+                         MaybeExtractConstantShiftOffset(shift));
+    if (offset_narrowed.has_value()) {
+      return Change(shift, *offset_narrowed);
     }
     int64_t leading_bit_cnt =
         is_arithmetic ? CountLeadingKnownSignBits(shift_value, shift)
