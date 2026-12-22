@@ -119,8 +119,23 @@ class LazyQueryEngine : public internal::CacheableQueryEngine {
     // This is likely to render some parts of the query engine obsolete. Just
     // mark a GC as requested.
     void NodeDeleted(Node* node) override {
+      owner_->OnNodeDeleted(node);
       owner_->MarkGcNeeded();
       LazyNodeInfo<Info>::NodeDeleted(node);
+    }
+
+    void FunctionBaseDeleted(FunctionBase* fb) override {
+      owner_->OnFunctionBaseChanged();
+      LazyNodeInfo<Info>::FunctionBaseDeleted(fb);
+    }
+
+    absl::StatusOr<ReachedFixpoint> AttachWithGivens(
+        FunctionBase* f,
+        absl::flat_hash_map<Node*, LeafTypeTree<Info>> givens) override {
+      if (this->bound_function() != f && this->bound_function() != nullptr) {
+        owner_->OnFunctionBaseChanged();
+      }
+      return LazyNodeInfo<Info>::AttachWithGivens(f, std::move(givens));
     }
 
     // This is likely to render some parts of the query engine obsolete. Just
@@ -249,6 +264,14 @@ class LazyQueryEngine : public internal::CacheableQueryEngine {
       absl::Span<const LeafTypeTree<Info>* const> operand_infos) const = 0;
 
   virtual absl::Status MergeWithGiven(Info& info, const Info& given) const = 0;
+
+  // Called when `node` is deleted from the attached FunctionBase so subclasses
+  // can prune any per-node state.
+  virtual void OnNodeDeleted(Node* node) {}
+
+  // Called when the attached FunctionBase is deleted or replaced by a different
+  // FunctionBase.
+  virtual void OnFunctionBaseChanged() {}
 
   // Actually perform GC and remove unneeded data and minimize memory use as
   // appropriate for the query engine. By default does nothing. This is only
