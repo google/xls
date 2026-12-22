@@ -165,10 +165,10 @@ class StateDependencyVisitor : public DataflowVisitor<InlineBitmap> {
   }
 
   absl::Status HandleStateRead(StateRead* state_read) override {
-    // A state read is only dependent upon itself.
+    // A state read depends on its state element and any predicate operand.
     XLS_ASSIGN_OR_RETURN(int64_t index, proc_->GetStateElementIndex(
                                             state_read->state_element()));
-    InlineBitmap bitmap(proc_->GetStateElementCount());
+    InlineBitmap bitmap = FlattenOperandBitmaps(state_read);
     bitmap.Set(index, true);
     return SetUnifiedValue(state_read, std::move(bitmap));
   }
@@ -283,6 +283,11 @@ absl::StatusOr<bool> RemoveUnobservableStateElements(
       proc->GetStateElementCount(), InlineBitmap(proc->GetStateElementCount()));
   for (auto [elem, adj] :
        iter::zip(proc->StateElements(), state_dependencies_matrix)) {
+    for (StateRead* state_read : proc->GetStateReadsByStateElement(elem)) {
+      if (state_read->predicate().has_value()) {
+        adj.Union(state_dependencies.at(*state_read->predicate()));
+      }
+    }
     for (Next* next : proc->next_values(elem)) {
       adj.Union(state_dependencies.at(next->value()));
       if (next->predicate().has_value()) {
