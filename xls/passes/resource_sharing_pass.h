@@ -431,7 +431,8 @@ class ResourceSharingPass : public OptimizationFunctionBasePass {
                         NodeToMappings mappings, const Config& config);
 
   // Legalizes a sequence of folding actions by removing or modifying actions
-  // that conflict.
+  // that conflict, and recomputes source visibilities for decomposed folds
+  // whose destination already absorbed sources from earlier undecomposed folds.
   //
   // Returns a pair where the first element is the legalized sequence of
   // actions and the second element is a boolean that is true if the input
@@ -445,7 +446,8 @@ class ResourceSharingPass : public OptimizationFunctionBasePass {
           mutual_exclusivity,
       const NodeBackwardDependencyAnalysis& nda,
       absl::optional_ref<const AreaEstimator> area_estimator,
-      const ResourceSharingPass::Config& config);
+      const ResourceSharingPass::Config& config,
+      const VisibilityAnalyses& visibility);
 
   // Groups selected binary folding actions by destination into n-ary folding
   // actions, sorts them by node area and topological index, and legalizes the
