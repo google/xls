@@ -221,7 +221,14 @@ absl::StatusOr<NodeRepresentation> EmitOpOverride(
           [&](const OpOverrideAssignment& override) {
             return EmitOpOverrideAssignment(override, node, name, inputs, mb);
           },
-          [&](const OpOverrideGateAssignment& override) {
+          [&](const OpOverrideGateAssignment& override)
+              -> absl::StatusOr<NodeRepresentation> {
+            if (node->GetType()->IsArray()) {
+              return absl::UnimplementedError(absl::StrFormat(
+                  "Gate format override is not supported for array types, has "
+                  "type: %s",
+                  node->GetType()->ToString()));
+            }
             return EmitOpOverrideAssignment(override, node, name, inputs, mb);
           },
           [&](const OpOverrideAssertion& override) {
