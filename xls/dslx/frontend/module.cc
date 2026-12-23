@@ -57,13 +57,19 @@ Module::~Module() {
 }
 
 std::string Module::ToString() const {
-  // Don't print Proc functions, as they'll be printed as part of the procs
-  // themselves.
+  // Don't print Proc functions (printed as part of the procs themselves) or
+  // compiler-generated structs (synthesized by the parser from attributes).
   std::vector<ModuleMember> print_top;
   for (const auto& member : top_) {
     if (std::holds_alternative<Function*>(member) &&
         std::get<Function*>(member)->proc().has_value()) {
       continue;
+    }
+    if (std::holds_alternative<StructDef*>(member)) {
+      const StructDef* sd = std::get<StructDef*>(member);
+      if (sd->is_synthetic() || sd->is_domain_struct()) {
+        continue;
+      }
     }
     print_top.push_back(member);
   }

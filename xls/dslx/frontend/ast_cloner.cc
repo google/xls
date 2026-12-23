@@ -1101,6 +1101,7 @@ class AstCloner : public AstNodeVisitor {
           new_struct_def->set_extern_type_name(*n->extern_type_name());
         }
         new_struct_def->set_is_domain_struct(n->is_domain_struct());
+        new_struct_def->set_is_synthetic(n->is_synthetic());
         if (n->is_domain_struct()) {
           // Generated domains refer back to the struct whose members determine
           // the domain. It may appear later in the module's member order.
@@ -1557,6 +1558,8 @@ class AstCloner : public AstNodeVisitor {
     return old_to_new_;
   }
 
+  absl::Status CloneRoot(const AstNode* root) { return ReplaceOrVisit(root); }
+
  private:
   // Visits all the children of the given node, skipping those that have
   // already been processed.
@@ -1752,17 +1755,8 @@ CloneAstAndGetAllPairs(const AstNode* root,
   if (root->kind() == AstNodeKind::kModule) {
     return absl::InvalidArgumentError("Clone a module via 'CloneModule'.");
   }
-  Module* new_module =
-      target_module.has_value() ? *target_module : root->owner();
-  absl::flat_hash_map<const AstNode*, AstNode*> empty_old_to_new;
-  XLS_ASSIGN_OR_RETURN(std::optional<AstNode*> root_replacement,
-                       replacer(root, new_module, empty_old_to_new));
-  if (root_replacement.has_value()) {
-    return absl::flat_hash_map<const AstNode*, AstNode*>{
-        {root, *root_replacement}};
-  }
   AstCloner cloner(target_module, std::move(replacer));
-  XLS_RETURN_IF_ERROR(root->Accept(&cloner));
+  XLS_RETURN_IF_ERROR(cloner.CloneRoot(root));
   return cloner.old_to_new();
 }
 

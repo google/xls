@@ -42,6 +42,7 @@
 #include "xls/dslx/frontend/ast_utils.h"
 #include "xls/dslx/frontend/module.h"
 #include "xls/dslx/frontend/pos.h"
+#include "xls/dslx/frontend/tabulate_utils.h"
 #include "xls/dslx/parse_and_typecheck.h"
 #include "xls/dslx/virtualizable_file_system.h"
 
@@ -3364,6 +3365,45 @@ pub fn f(x: u32, flag: bool) -> u32 {
   EXPECT_EQ((*cloned_f->tabulate_domains())->parent(), nullptr);
   XLS_ASSERT_OK(VerifyClone(*f->tabulate_domains(),
                             *cloned_f->tabulate_domains(), file_table));
+}
+
+TEST(AstClonerTest, TabulateFunctionWithRowMdFnAndSyntheticStruct) {
+  constexpr std::string_view kProgram =
+      R"(#[tabulate(row_md_fn = fmt_add, headers = "A | B | Sum")]
+pub fn add(a: u3, b: u3) -> u3 {
+    a + b
+}
+
+fn fmt_add(args: AddArgs, result: u3) {
+    emit_cells!(args.a, args.b, result);
+})";
+
+  FileTable file_table;
+  XLS_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<Module> module,
+      ParseModule(kProgram, "fake_path.x", "the_module", file_table));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * fmt_add,
+                           module->GetMemberOrError<Function>("fmt_add"));
+  fmt_add->AddAttribute(module->Make<Attribute>(
+      Span::None(), Span::None(),
+      AttributeData(AttributeKind::kTabulateRowMdFn, {})));
+
+  XLS_ASSERT_OK_AND_ASSIGN(std::unique_ptr<Module> clone, CloneModule(*module));
+  XLS_ASSERT_OK(VerifyClone(module.get(), clone.get(), file_table));
+
+  XLS_ASSERT_OK_AND_ASSIGN(Function * cloned_add,
+                           clone->GetMemberOrError<Function>("add"));
+  EXPECT_EQ(GetTabulateRowMdFn(*cloned_add), "fmt_add");
+  EXPECT_EQ(GetTabulateHeaders(*cloned_add), "A | B | Sum");
+
+  XLS_ASSERT_OK_AND_ASSIGN(Function * cloned_fmt_add,
+                           clone->GetMemberOrError<Function>("fmt_add"));
+  EXPECT_TRUE(GetAttribute(cloned_fmt_add, AttributeKind::kTabulateRowMdFn)
+                  .has_value());
+
+  XLS_ASSERT_OK_AND_ASSIGN(StructDef * cloned_args,
+                           clone->GetMemberOrError<StructDef>("AddArgs"));
+  EXPECT_TRUE(cloned_args->is_synthetic());
 }
 
 }  // namespace

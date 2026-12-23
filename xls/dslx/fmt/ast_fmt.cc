@@ -3938,15 +3938,15 @@ absl::StatusOr<DocRef> Formatter::FormatModule(const Module& n) {
     pieces.push_back(arena_.hard_line());
   }
 
-  for (size_t i = 0; i < n.top().size(); ++i) {
-    const ModuleMember& member = n.top()[i];
-
+  std::vector<ModuleMember> formatted_members;
+  formatted_members.reserve(n.top().size());
+  for (const ModuleMember& member : n.top()) {
     const AstNode* node = ToAstNode(member);
-
     if (const StructDef* sd = dynamic_cast<const StructDef*>(node);
-        sd != nullptr && sd->is_domain_struct()) {
-      // Skip derived domain structs; they shouldn't be formatted, even
-      // though they're in the AST.
+        sd != nullptr && (sd->is_domain_struct() || sd->is_synthetic())) {
+      // Skip compiler-generated structs (derived domain structs and
+      // #[tabulate] args structs); they shouldn't be formatted, even though
+      // they're in the AST.
       continue;
     }
 
@@ -3959,10 +3959,17 @@ absl::StatusOr<DocRef> Formatter::FormatModule(const Module& n) {
       continue;
     }
 
+    formatted_members.push_back(member);
+  }
+
+  for (size_t i = 0; i < formatted_members.size(); ++i) {
+    const ModuleMember& member = formatted_members[i];
+    const AstNode* node = ToAstNode(member);
+
     if (const VerbatimNode* v = dynamic_cast<const VerbatimNode*>(node);
         v != nullptr && v->IsEmpty()) {
-      if (i < n.top().size() - 1 &&
-          !AreSameTypes<VerbatimNode>(member, n.top()[i + 1])) {
+      if (i < formatted_members.size() - 1 &&
+          !AreSameTypes<VerbatimNode>(member, formatted_members[i + 1])) {
         // Add a newline after this node if the next one is not a verbatim node.
         // There's no way to know if the contents of the verbatim node should
         // be part of the previous group or not, so we separate it with a
@@ -4019,7 +4026,7 @@ absl::StatusOr<DocRef> Formatter::FormatModule(const Module& n) {
         member_limit, std::holds_alternative<VerbatimNode*>(member), pieces,
         last_comment_span);
 
-    int num_hard_lines = NumHardLinesAfter(node, member, n.top(), i);
+    int num_hard_lines = NumHardLinesAfter(node, member, formatted_members, i);
     for (int i = 0; i < num_hard_lines; ++i) {
       pieces.push_back(arena_.hard_line());
     }

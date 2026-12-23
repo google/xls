@@ -383,5 +383,51 @@ pub const RESULT: u32 = dep_mod::DEP_VAL + ENTRY_VAL;
   EXPECT_EQ(result_val, InterpValue::MakeU32(42));
 }
 
+TEST(ParseAndTypecheckTest,
+     TabulateWithRowMdFnSurvivesTestFunctionTransformer) {
+  ImportData import_data = MakeFakeImportData({});
+
+  // Includes a proc-spawning #[test] function so that TestFunctionTransformer
+  // rewrites and re-parses the module during TypecheckModule.
+  constexpr std::string_view kEntryProgram = R"(
+#[tabulate(row_md_fn=row_md_for_add)]
+pub fn add(a: u3, b: u3) -> u3 {
+  a + b
+}
+
+fn row_md_for_add(args: AddArgs, result: u3) {
+  emit_cells!(args.a, args.b, result);
+}
+
+proc Counter {
+  out_ch: chan<u32> out;
+  init { () }
+  config(out_ch: chan<u32> out) { (out_ch,) }
+  next(state: ()) {
+    let tok = send(join(), out_ch, u32:1);
+  }
+}
+
+#[test]
+fn test_proc_spawning() {
+  let (s, r) = chan<u32>("ch");
+  spawn Counter(s);
+  let (tok, v) = recv(join(), r);
+  assert_eq(v, u32:1);
+}
+)";
+
+  XLS_ASSERT_OK_AND_ASSIGN(TypecheckedModule tm,
+                           ParseAndTypecheck(kEntryProgram, "entry_mod.x",
+                                             "entry_mod", &import_data));
+  EXPECT_EQ(tm.module->ToString().find("struct AddArgs"), std::string::npos);
+  EXPECT_THAT(tm.module->ToString(),
+              HasSubstr("#[tabulate(row_md_fn = row_md_for_add)]"));
+  XLS_ASSERT_OK_AND_ASSIGN(StructDef * add_args,
+                           tm.module->GetMemberOrError<StructDef>("AddArgs"));
+  EXPECT_TRUE(add_args->is_synthetic());
+  EXPECT_EQ(add_args->members().size(), 2);
+}
+
 }  // namespace
 }  // namespace xls::dslx

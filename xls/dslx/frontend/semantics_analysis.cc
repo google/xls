@@ -40,6 +40,7 @@
 #include "xls/common/status/status_macros.h"
 #include "xls/dslx/errors.h"
 #include "xls/dslx/frontend/ast.h"
+#include "xls/dslx/frontend/ast_cloner.h"
 #include "xls/dslx/frontend/ast_node.h"
 #include "xls/dslx/frontend/ast_node_visitor_with_default.h"
 #include "xls/dslx/frontend/ast_utils.h"
@@ -300,6 +301,50 @@ absl::Status ValidateAndMarkTabulateAttribute(const Function& f, Module& module,
   return absl::OkStatus();
 }
 
+// Populates the empty synthetic `<PascalCaseFnName>Args` stub struct created by
+// the parser for a `#[tabulate(row_md_fn=...)]` function with fields matching
+// `fn`'s parameters.
+absl::Status PopulateTabulateArgsStruct(const Function& fn, Module& module) {
+  if (!GetTabulateRowMdFn(fn).has_value() || fn.IsParametric() ||
+      fn.params().empty()) {
+    return absl::OkStatus();
+  }
+  XLS_ASSIGN_OR_RETURN(StructDef * args_struct,
+                       module.GetMemberOrError<StructDef>(
+                           TabulateArgsStructName(fn.identifier())));
+  XLS_RET_CHECK(args_struct->is_synthetic());
+  if (!args_struct->members().empty()) {
+    return absl::OkStatus();
+  }
+  for (const Param* param : fn.params()) {
+    XLS_ASSIGN_OR_RETURN(
+        TypeAnnotation * cloned_type,
+        CloneNode(param->type_annotation(), &PreserveTypeDefinitionsReplacer));
+    NameDef* member_name_def = module.Make<NameDef>(
+        param->name_def()->span(), param->identifier(), /*definer=*/nullptr);
+    StructMemberNode* member = module.Make<StructMemberNode>(
+        param->span(), member_name_def, param->span(), cloned_type);
+    member_name_def->set_definer(member);
+    args_struct->AddMember(member);
+  }
+  args_struct->SetParentage();
+  return absl::OkStatus();
+}
+
+class PopulateTabulateArgsStructsVisitor : public AstNodeRecursiveVisitor {
+ public:
+  explicit PopulateTabulateArgsStructsVisitor(Module& module)
+      : module_(module) {}
+
+  absl::Status HandleFunction(const Function* node) override {
+    XLS_RETURN_IF_ERROR(PopulateTabulateArgsStruct(*node, module_));
+    return DefaultHandler(node);
+  }
+
+ private:
+  Module& module_;
+};
+
 class ValidateTabulateAttributesVisitor : public AstNodeRecursiveVisitor {
  public:
   ValidateTabulateAttributesVisitor(Module& module, const FileTable& file_table)
@@ -559,11 +604,14 @@ class PreTypecheckPass : public AstNodeRecursiveVisitor {
   }
 
   absl::Status HandleStructDef(const StructDef* node) override {
-    for (const auto* member : node->members()) {
-      WarnOnInappropriateMemberName(member->name(), member->name_def()->span(),
-                                    *node->owner(), warning_collector_);
-      WarnOnSystemVerilogKeywordStructMemberName(
-          member->name(), member->name_def()->span(), warning_collector_);
+    if (!node->is_synthetic()) {
+      for (const auto* member : node->members()) {
+        WarnOnInappropriateMemberName(member->name(),
+                                      member->name_def()->span(),
+                                      *node->owner(), warning_collector_);
+        WarnOnSystemVerilogKeywordStructMemberName(
+            member->name(), member->name_def()->span(), warning_collector_);
+      }
     }
     return DefaultHandler(node);
   }
@@ -990,6 +1038,8 @@ absl::Status SemanticsAnalysis::RunPreTypeCheckPass(
                                               import_data.file_table());
     XLS_RETURN_IF_ERROR(module.Accept(&match_patterns));
   }
+  PopulateTabulateArgsStructsVisitor populate_tabulate_args(module);
+  XLS_RETURN_IF_ERROR(module.Accept(&populate_tabulate_args));
   XLS_RETURN_IF_ERROR(RewriteLambdas(module, import_data));
   XLS_RETURN_IF_ERROR(RewriteDomainStructs(module, import_data));
 

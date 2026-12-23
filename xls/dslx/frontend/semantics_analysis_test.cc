@@ -151,5 +151,66 @@ impl Counter {
           .ok());
 }
 
+TEST(SemanticsAnalysisTest, PopulatesTabulateArgsStructMembers) {
+  constexpr std::string_view kProgram = R"(
+#[tabulate(row_md_fn=row_md_for_add)]
+pub fn add(a: u3, b: u3) -> u3 {
+    a + b
+}
+
+fn row_md_for_add(args: AddArgs, result: u3) {
+    emit_cells!(args.a, args.b, result);
+}
+
+#[tabulate(row_md_fn=fmt_routing)]
+fn gen_routing(src: u2, dest: u2) -> u3 {
+    (src as u3) + (dest as u3)
+}
+
+fn fmt_routing(args: GenRoutingArgs, result: u3) {
+    emit_cells!(args.src, args.dest, result);
+}
+)";
+  auto import_data = CreateImportDataForTest();
+  XLS_ASSERT_OK_AND_ASSIGN(std::unique_ptr<Module> module,
+                           ParseModule(kProgram, "fake_path.x", "the_module",
+                                       import_data.file_table()));
+
+  XLS_ASSERT_OK_AND_ASSIGN(StructDef * add_args,
+                           module->GetMemberOrError<StructDef>("AddArgs"));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      StructDef * routing_args,
+      module->GetMemberOrError<StructDef>("GenRoutingArgs"));
+  EXPECT_TRUE(add_args->members().empty());
+  EXPECT_TRUE(routing_args->members().empty());
+
+  WarningCollector warnings(import_data.enabled_warnings());
+  auto dummy_typecheck =
+      [](std::unique_ptr<Module>,
+         std::filesystem::path) -> absl::StatusOr<std::unique_ptr<ModuleInfo>> {
+    return absl::InternalError("Dummy typecheck should not be called");
+  };
+  SemanticsAnalysis semantics_analysis;
+  XLS_ASSERT_OK(semantics_analysis.RunPreTypeCheckPass(
+      *module, warnings, import_data, dummy_typecheck));
+  // Running the pass again must not duplicate populated members.
+  XLS_ASSERT_OK(semantics_analysis.RunPreTypeCheckPass(
+      *module, warnings, import_data, dummy_typecheck));
+
+  EXPECT_TRUE(add_args->is_synthetic());
+  EXPECT_TRUE(add_args->is_public());
+  ASSERT_EQ(add_args->members().size(), 2);
+  EXPECT_EQ(add_args->members()[0]->name(), "a");
+  EXPECT_EQ(add_args->members()[0]->type()->ToString(), "u3");
+  EXPECT_EQ(add_args->members()[1]->name(), "b");
+  EXPECT_EQ(add_args->members()[1]->type()->ToString(), "u3");
+
+  EXPECT_TRUE(routing_args->is_synthetic());
+  EXPECT_FALSE(routing_args->is_public());
+  ASSERT_EQ(routing_args->members().size(), 2);
+  EXPECT_EQ(routing_args->members()[0]->name(), "src");
+  EXPECT_EQ(routing_args->members()[1]->name(), "dest");
+}
+
 }  // namespace
 }  // namespace xls::dslx
