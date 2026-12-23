@@ -62,7 +62,7 @@ TEST(DeduceUtilsTest, ValidateNumber) {
                       "Value '256' does not fit in the bitwidth of a uN[8]")));
 }
 
-TEST(DeduceUtilsTest, RejectsSemanticSumNestedInFormattedTuple) {
+TEST(DeduceUtilsTest, FormattingChecksForNestedSumValues) {
   const Span kFakeSpan = Span::Fake();
   FileTable file_table;
   Module module("test_module", /*fs_path=*/std::nullopt, file_table);
@@ -82,11 +82,29 @@ TEST(DeduceUtilsTest, RejectsSemanticSumNestedInFormattedTuple) {
       std::make_unique<SumType>(*sum_def, std::move(variants)));
   TupleType nested_sum(std::move(tuple_members));
 
-  EXPECT_THAT(ValidateFormatMacroArgument(nested_sum, kFakeSpan, file_table),
-              absl_testing::StatusIs(
-                  absl::StatusCode::kInvalidArgument,
-                  testing::HasSubstr(
-                      "Formatting semantic sum values is not supported")));
+  auto validate = [&](const Type& type) {
+    return ValidateFormatMacroArgument(type, kFakeSpan, file_table);
+  };
+  const auto unsupported_sum = absl_testing::StatusIs(
+      absl::StatusCode::kInvalidArgument,
+      testing::HasSubstr("Formatting semantic sum values is not supported"));
+  EXPECT_THAT(validate(nested_sum), unsupported_sum);
+
+  auto tuple_with_array = [](std::unique_ptr<Type> element) {
+    return TupleType::Create2(
+        BitsType::MakeU8(),
+        std::make_unique<ArrayType>(std::move(element), TypeDim::CreateU32(1)));
+  };
+  const Type& sum = nested_sum.GetMemberType(0);
+  EXPECT_THAT(validate(*tuple_with_array(sum.CloneToUnique())),
+              unsupported_sum);
+  XLS_EXPECT_OK(validate(*tuple_with_array(BitsType::MakeU8())));
+
+  EXPECT_THAT(
+      validate(MetaType(sum.CloneToUnique())),
+      absl_testing::StatusIs(
+          absl::StatusCode::kInvalidArgument,
+          testing::HasSubstr("Cannot format an expression with meta type")));
 }
 
 TEST(ProcConfigIrConverterTest, ResolveProcNameRef) {
