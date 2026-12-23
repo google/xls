@@ -924,12 +924,16 @@ DocRef Formatter::FormatBinop(const Binop& n) {
 //
 // Since we don't record the limit column number for each line to query here, we
 // just use an absurdly large number (int32_t max).
+Pos AdjustExclusiveLineLimit(const Pos& limit) {
+  CHECK_EQ(limit.colno(), 0);
+  CHECK_GT(limit.lineno(), 0);
+  return Pos(limit.fileno(), limit.lineno() - 1,
+             std::numeric_limits<int32_t>::max());
+}
+
 Pos AdjustCommentLimit(const Span& comment_span, DocArena& arena_,
                        DocRef comment_doc) {
-  CHECK_EQ(comment_span.limit().colno(), 0);
-  CHECK_GT(comment_span.limit().lineno(), 0);
-  return Pos(comment_span.start().fileno(), comment_span.limit().lineno() - 1,
-             std::numeric_limits<int32_t>::max());
+  return AdjustExclusiveLineLimit(comment_span.limit());
 }
 
 // Looks for inline comments after the `prev_limit` and adds relevant `DocRef`
@@ -952,6 +956,18 @@ Pos Formatter::FormatCollectInlineComments(
                               comments_doc.value());
   }
   return last_entity_pos;
+}
+
+Pos Formatter::AdvanceAfterItem(const Pos& item_limit, bool is_verbatim,
+                                std::vector<DocRef>& pieces,
+                                std::optional<Span> last_comment_span) {
+  // A newline-terminated VerbatimNode ends at column 0 of the next line;
+  // avoid treating full-line comments on that line as inline comments.
+  if (is_verbatim && item_limit.colno() == 0 && item_limit.lineno() > 0) {
+    return AdjustExclusiveLineLimit(item_limit);
+  }
+  return FormatCollectInlineComments(item_limit, item_limit, pieces,
+                                     last_comment_span);
 }
 
 DocRef Formatter::FormatSingleStatementBlockInline(const StatementBlock& n,
@@ -1027,11 +1043,10 @@ DocRef Formatter::FormatBlock(const StatementBlock& n,
     statements.push_back(arena_.hard_line());
   }
 
-  bool last_stmt_was_verbatim = false;
   for (int i = actual_start_idx; i < actual_end_idx; ++i) {
     std::vector<DocRef> stmt_pieces;
     const Statement* stmt = n.statements()[i];
-    last_stmt_was_verbatim =
+    const bool is_verbatim =
         std::holds_alternative<VerbatimNode*>(stmt->wrapped());
 
     // Get the start position for the statement.
@@ -1085,23 +1100,16 @@ DocRef Formatter::FormatBlock(const StatementBlock& n,
                      !append_statements.empty() || force_trailing_semi;
     std::vector<DocRef> stmt_semi = {FormatStatement(*stmt, need_semi)};
 
-    // Now we reflect the emission of the statement.
-    last_entity_pos = stmt_limit;
-
     stmt_pieces.push_back(ConcatNGroup(arena_, stmt_semi));
     statements.push_back(ConcatN(arena_, stmt_pieces));
 
-    last_entity_pos = FormatCollectInlineComments(
-        stmt_limit, last_entity_pos, statements, last_comment_span);
+    last_entity_pos = AdvanceAfterItem(stmt_limit, is_verbatim, statements,
+                                       last_comment_span);
 
     if (!last_stmt || !append_statements.empty()) {
       statements.push_back(arena_.hard_line());
     }
   }
-
-  // If the last statement was a verbatim, it already included a hard line,
-  // so we don't need one right now.
-  bool needs_hardline = !last_stmt_was_verbatim;
 
   // See if there are any comments to emit after the last statement to the end
   // of the block.
@@ -1117,19 +1125,12 @@ DocRef Formatter::FormatBlock(const StatementBlock& n,
       statements.push_back(arena_.hard_line());
     }
 
-    if (!last_stmt_was_verbatim) {
-      // Skip the hard line before the last comment if the last one was a
-      // verbatim, because it already included one.
-      statements.push_back(arena_.hard_line());
-    }
+    statements.push_back(arena_.hard_line());
 
     statements.push_back(comments_doc.value());
     if (!append_statements.empty()) {
       statements.push_back(arena_.hard_line());
     }
-
-    // We always need a hard line after the last comment.
-    needs_hardline = true;
   }
 
   for (size_t i = 0; i < append_statements.size(); ++i) {
@@ -1145,9 +1146,7 @@ DocRef Formatter::FormatBlock(const StatementBlock& n,
     top.push_back(ConcatN(arena_, statements));
   }
   if (add_curls) {
-    if (needs_hardline || !append_statements.empty()) {
-      top.push_back(arena_.hard_line());
-    }
+    top.push_back(arena_.hard_line());
     top.push_back(arena_.ccurl());
   } else {
     // If we're not putting hard lines in we want to at least check that we'll
@@ -2349,11 +2348,16 @@ DocRef Formatter::FormatConstAssert(const ConstAssert& n) {
                               });
 }
 
-DocRef Formatter::FormatVerbatimNode(const VerbatimNode& n) {
-  if (n.text().empty()) {
+DocRef Formatter::FormatVerbatimNode(const VerbatimNode& n,
+                                     bool strip_trailing_newline) {
+  std::string text = n.text();
+  if (strip_trailing_newline && !text.empty() && text.back() == '\n') {
+    text.pop_back();
+  }
+  if (text.empty()) {
     return arena_.empty();
   }
-  return arena_.MakeZeroIndent(arena_.MakeText(std::string(n.text())));
+  return arena_.MakeZeroIndent(arena_.MakeText(std::move(text)));
 }
 
 DocRef Formatter::FormatStatement(const Statement& n, bool trailing_semi) {
@@ -2365,7 +2369,9 @@ DocRef Formatter::FormatStatement(const Statement& n, bool trailing_semi) {
   };
   return absl::visit(
       Visitor{
-          [&](const VerbatimNode* n) { return FormatVerbatimNode(*n); },
+          [&](const VerbatimNode* n) {
+            return FormatVerbatimNode(*n, /*strip_trailing_newline=*/true);
+          },
           [&](const Expr* n) { return maybe_concat_semi(FormatExpr(*n)); },
           [&](const TypeAlias* n) {
             return maybe_concat_semi(FormatTypeAlias(*n));
@@ -3041,7 +3047,9 @@ DocRef Formatter::FormatImplMember(const ImplMember& n) {
           [&](const TypeAlias* n) {
             return arena_.MakeConcat(FormatTypeAlias(*n), arena_.semi());
           },
-          [&](const VerbatimNode* n) { return FormatVerbatimNode(*n); },
+          [&](const VerbatimNode* n) {
+            return FormatVerbatimNode(*n, /*strip_trailing_newline=*/true);
+          },
       },
       n);
 }
@@ -3068,7 +3076,12 @@ DocRef Formatter::FormatImplOrTrait(const T& n, Keyword keyword,
   bool last_was_func = false;
   for (int i = 0; i < n.members().size(); i++) {
     const ImplMember member = n.members().at(i);
-    if (i > 0 && (last_was_func || std::holds_alternative<Function*>(member))) {
+    if (std::holds_alternative<VerbatimNode*>(member) &&
+        std::get<VerbatimNode*>(member)->IsEmpty()) {
+      continue;
+    }
+    if (!body_pieces.empty() &&
+        (last_was_func || std::holds_alternative<Function*>(member))) {
       body_pieces.push_back(arena_.hard_line());
     }
     last_was_func = std::holds_alternative<Function*>(member);
@@ -3083,14 +3096,22 @@ DocRef Formatter::FormatImplOrTrait(const T& n, Keyword keyword,
       body_pieces.push_back(arena_.hard_line());
     }
     body_pieces.push_back(FormatImplMember(member));
-    last_member_pos = member_span.limit();
-
-    last_member_pos = FormatCollectInlineComments(
-        member_span.limit(), last_member_pos, body_pieces, last_comment_span);
+    last_member_pos = AdvanceAfterItem(
+        member_span.limit(), std::holds_alternative<VerbatimNode*>(member),
+        body_pieces, last_comment_span);
 
     body_pieces.push_back(arena_.hard_line());
   }
   if (!body_pieces.empty()) {
+    std::optional<Span> last_comment_span;
+    if (std::optional<DocRef> comments_doc = FormatCommentsBetween(
+            last_member_pos, n.span().limit(), &last_comment_span)) {
+      if (last_member_pos.lineno() + 1 < last_comment_span->start().lineno()) {
+        body_pieces.push_back(arena_.hard_line());
+      }
+      body_pieces.push_back(comments_doc.value());
+      body_pieces.push_back(arena_.hard_line());
+    }
     // Remove last line break.
     body_pieces.pop_back();
     pieces.push_back(arena_.MakeNest(ConcatN(arena_, body_pieces)));
@@ -3994,12 +4015,9 @@ absl::StatusOr<DocRef> Formatter::FormatModule(const Module& n) {
     // Here we actually emit the formatted member.
     pieces.push_back(FormatModuleMember(member));
 
-    // Now we reflect the emission of the member.
-    last_entity_pos = member_span->limit();
-
-    // See if there are inline comments after the statement.
-    last_entity_pos = FormatCollectInlineComments(
-        member_limit, last_entity_pos.value(), pieces, last_comment_span);
+    last_entity_pos = AdvanceAfterItem(
+        member_limit, std::holds_alternative<VerbatimNode*>(member), pieces,
+        last_comment_span);
 
     int num_hard_lines = NumHardLinesAfter(node, member, n.top(), i);
     for (int i = 0; i < num_hard_lines; ++i) {

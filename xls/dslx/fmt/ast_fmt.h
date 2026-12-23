@@ -73,7 +73,8 @@ class Formatter {
   virtual DocRef FormatLet(const Let& n, bool trailing_semi);
   virtual DocRef FormatStatement(const Statement& n, bool trailing_semi);
   virtual DocRef FormatTypeAnnotation(const TypeAnnotation& n);
-  virtual DocRef FormatVerbatimNode(const VerbatimNode& n);
+  virtual DocRef FormatVerbatimNode(const VerbatimNode& n,
+                                    bool strip_trailing_newline = false);
   virtual absl::StatusOr<DocRef> FormatModule(const Module& n);
   // keep-sorted end
 
@@ -204,6 +205,9 @@ class Formatter {
       absl::Span<const ExprOrType> parametrics);
   // keep-sorted end
 
+  Pos AdvanceAfterItem(const Pos& item_limit, bool is_verbatim,
+                       std::vector<DocRef>& pieces,
+                       std::optional<Span> last_comment_span);
   DocRef Format(const Expr* n);
   DocRef Format(const TypeAnnotation* n);
   DocRef FormatBreakBody(const Array& n);

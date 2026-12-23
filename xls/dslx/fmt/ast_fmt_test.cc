@@ -2479,7 +2479,6 @@ fn my_function() -> u32 {
 u32:3
 }
 // dslx-fmt::on
-
 }
 )");
 }
@@ -2494,8 +2493,52 @@ impl MyStruct {
 // Do something important.
 u32:3
 // dslx-fmt::on
-
     }
+}
+)");
+}
+
+TEST_F(ModuleFmtTest, ImplWithMultipleDisabledFmtMembers) {
+  DoFmt(
+      R"(struct MyStruct {}
+
+impl MyStruct {
+    // dslx-fmt::off
+fn first() -> u32 { u32:1 }
+fn second() -> u32 { u32:2 }
+// dslx-fmt::on
+}
+)");
+}
+
+TEST_F(ModuleFmtTest, ImplWithDisabledFmtThenBlankLineAndTrailingComment) {
+  DoFmt(
+      R"(struct MyStruct {}
+
+impl MyStruct {
+    // dslx-fmt::off
+const A = u32:1;
+// dslx-fmt::on
+
+    // trailing comment after blank line
+}
+)");
+}
+
+TEST_F(ModuleFmtTest, ImplWithDisabledFmtThenComment) {
+  DoFmt(
+      R"(struct MyStruct {}
+
+impl MyStruct {
+    // dslx-fmt::off
+const A = u32:1;
+// dslx-fmt::on
+    // comment before next member
+    const B = u32:2;
+    // dslx-fmt::off
+const C = u32:3;
+// dslx-fmt::on
+    // trailing comment before close brace
 }
 )");
 }
@@ -3929,8 +3972,96 @@ let x =
          (x ,   y)
 
           // dslx-fmt::on
+}
+)");
+}
+
+TEST_F(ModuleFmtTest, FnBodyWithFmtDisabledBeforeCloseBrace) {
+  const std::string kExpected = R"(fn f() -> u32 {
+    // dslx-fmt::off
+    u32:1
+    // dslx-fmt::on
+}
+)";
+  DoFmt(kExpected);
+  DoFmt(R"(fn f() -> u32 {
+    // dslx-fmt::off
+    u32:1
+    // dslx-fmt::on
 
 }
+)",
+        kExpected);
+}
+
+TEST_F(ModuleFmtTest, NestedBlockWithFmtDisabledBeforeCloseBrace) {
+  DoFmt(R"(fn f() -> u32 {
+    let x = {
+        // dslx-fmt::off
+        u32:1
+        // dslx-fmt::on
+    };
+    x
+}
+)");
+}
+
+TEST_F(ModuleFmtTest, ConditionalAndForWithFmtDisabledBeforeCloseBrace) {
+  DoFmt(R"(fn f(c: bool) -> u32 {
+    let x = if c {
+        // dslx-fmt::off
+        u32:1
+        // dslx-fmt::on
+    } else {
+        // dslx-fmt::off
+        u32:2
+        // dslx-fmt::on
+    };
+    for (i, acc): (u32, u32) in u32:0..u32:4 {
+        // dslx-fmt::off
+        acc + i
+        // dslx-fmt::on
+    }(x)
+}
+)");
+}
+
+TEST_F(ModuleFmtTest, FmtDisabledFollowedByStatementAndComment) {
+  DoFmt(R"(fn f() -> u32 {
+    // dslx-fmt::off
+    let x = u32:1;
+    // dslx-fmt::on
+    // comment immediately after on
+    let y = x + u32:1;
+    // dslx-fmt::off
+    let z = y + u32:1;
+    // dslx-fmt::on
+    let w = z + u32:1;
+    // dslx-fmt::off
+    let k = w + u32:1;
+    // dslx-fmt::on
+
+    // comment after blank line
+    k
+}
+)");
+}
+
+TEST_F(ModuleFmtTest, FnBodyWithFmtDisabledThenTrailingComment) {
+  DoFmt(R"(fn f() -> u32 {
+    // dslx-fmt::off
+    u32:1
+    // dslx-fmt::on
+    // trailing comment before close brace
+}
+)");
+}
+
+TEST_F(ModuleFmtTest, TopLevelFmtDisabledThenTrailingComment) {
+  DoFmt(R"(// dslx-fmt::off
+const X = u32:1;
+// dslx-fmt::on
+// trailing comment at EOF
 )");
 }
 
