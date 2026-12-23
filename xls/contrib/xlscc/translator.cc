@@ -21,6 +21,7 @@
 #include <cstring>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <list>
 #include <map>
 #include <memory>
@@ -31,6 +32,7 @@
 #include <string_view>
 #include <typeinfo>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "absl/algorithm/container.h"
@@ -95,6 +97,7 @@
 #include "xls/ir/function.h"
 #include "xls/ir/function_builder.h"
 #include "xls/ir/ir_parser.h"
+#include "xls/ir/node.h"
 #include "xls/ir/nodes.h"
 #include "xls/ir/op.h"
 #include "xls/ir/package.h"
@@ -138,6 +141,57 @@ bool InNonPropagatingSubcontext(
     if (!it->propagate_up) {
       return true;
     }
+  }
+  return false;
+}
+
+template <typename T>
+class ScopedVectorPush {
+ public:
+  ScopedVectorPush() = default;
+  ~ScopedVectorPush() {
+    if (vec_ != nullptr) {
+      vec_->pop_back();
+    }
+  }
+  ScopedVectorPush(const ScopedVectorPush&) = delete;
+  ScopedVectorPush& operator=(const ScopedVectorPush&) = delete;
+
+  void Push(std::vector<T>& vec, T value) {
+    CHECK_EQ(vec_, nullptr);
+    vec.push_back(std::move(value));
+    vec_ = &vec;
+  }
+
+ private:
+  std::vector<T>* vec_ = nullptr;
+};
+
+std::string FormatParamLabel(const clang::ParmVarDecl* param, int64_t index) {
+  std::string name = param->getNameAsString();
+  if (!name.empty()) {
+    return absl::StrFormat("'%s'", name);
+  }
+  return absl::StrFormat("#%d", index + 1);
+}
+
+std::optional<uint64_t> TryAddUint64(uint64_t a, uint64_t b) {
+  if (b > std::numeric_limits<uint64_t>::max() - a) {
+    return std::nullopt;
+  }
+  return a + b;
+}
+
+bool ArrayRangesDisjoint(uint64_t a_start, uint64_t a_length, uint64_t b_start,
+                         uint64_t b_length) {
+  if (a_length == 0 || b_length == 0) {
+    return true;
+  }
+  if (a_start < b_start) {
+    return b_start - a_start >= a_length;
+  }
+  if (b_start < a_start) {
+    return a_start - b_start >= b_length;
   }
   return false;
 }
@@ -2322,10 +2376,10 @@ absl::StatusOr<CValue> Translator::PrepareRValueWithSelect(
   return rvalue_to_use;
 }
 
-absl::Status Translator::Assign(const clang::NamedDecl* lvalue,
-                                const CValue& rvalue,
-                                const xls::SourceInfo& loc,
-                                bool force_no_lvalue_assign) {
+absl::Status Translator::Assign(
+    const clang::NamedDecl* lvalue, const CValue& rvalue,
+    const xls::SourceInfo& loc, bool force_no_lvalue_assign,
+    absl::optional_ref<AssignPathRecorder> recorder) {
   context().any_side_effects_requested = true;
   if (context().mask_side_effects || context().mask_assignments) {
     return absl::OkStatus();
@@ -2351,7 +2405,7 @@ absl::Status Translator::Assign(const clang::NamedDecl* lvalue,
 
   if (found.type()->Is<CReferenceType>()) {
     XLSCC_CHECK_NE(found.lvalue(), nullptr, loc);
-    return Assign(found.lvalue(), rvalue, loc);
+    return Assign(found.lvalue(), rvalue, loc, recorder);
   }
 
   if (found.type()->Is<CPointerType>()) {
@@ -2374,7 +2428,7 @@ absl::Status Translator::Assign(const clang::NamedDecl* lvalue,
         return absl::UnimplementedError(ErrorMessage(
             loc, "Pointer is uninitialized (no lvalue associated)"));
       }
-      return Assign(found.lvalue(), rvalue, loc);
+      return Assign(found.lvalue(), rvalue, loc, recorder);
     }
   } else {
     // Not a pointer assignment
@@ -2403,6 +2457,15 @@ absl::Status Translator::Assign(const clang::NamedDecl* lvalue,
     XLS_RETURN_IF_ERROR(ValidateLValue(rvalue.lvalue(), loc));
 
     context().variables.at(lvalue) = rvalue;
+  }
+
+  if (recorder.has_value()) {
+    recorder->paths.push_back(AssignPath{
+        .root = lvalue,
+        .steps = std::vector<AssignPathStep>(recorder->reversed_steps.rbegin(),
+                                             recorder->reversed_steps.rend()),
+        .select_conditions = recorder->select_conditions,
+    });
   }
 
   return absl::OkStatus();
@@ -2511,25 +2574,38 @@ absl::StatusOr<TrackedBValue> Translator::UpdateArraySlice(
   return updated_array_dynamic;
 }
 
-absl::Status Translator::Assign(std::shared_ptr<LValue> lvalue,
-                                const CValue& rvalue,
-                                const xls::SourceInfo& loc) {
+absl::Status Translator::Assign(
+    std::shared_ptr<LValue> lvalue, const CValue& rvalue,
+    const xls::SourceInfo& loc,
+    absl::optional_ref<AssignPathRecorder> recorder) {
   if (!lvalue->is_select()) {
-    return Assign(lvalue->leaf(), rvalue, loc);
+    return Assign(lvalue->leaf(), rvalue, loc, recorder);
   }
 
   // Apply the select condition to assign to true expression
   {
     PushContextGuard condition_guard(*this, loc);
     XLS_RETURN_IF_ERROR(and_condition(lvalue->cond(), loc));
-    XLS_RETURN_IF_ERROR(Assign(lvalue->lvalue_true(), rvalue, loc));
+    ScopedVectorPush<AssignPathCondition> cond_guard;
+    if (recorder.has_value() && lvalue->cond().valid()) {
+      cond_guard.Push(
+          recorder->select_conditions,
+          AssignPathCondition{.cond = lvalue->cond().node(), .expected = true});
+    }
+    XLS_RETURN_IF_ERROR(Assign(lvalue->lvalue_true(), rvalue, loc, recorder));
   }
   // Apply ! the select condition to assign to false expression
   {
     TrackedBValue sel_cond = context().fb->Not(lvalue->cond(), loc);
     PushContextGuard condition_guard(*this, loc);
     XLS_RETURN_IF_ERROR(and_condition(sel_cond, loc));
-    XLS_RETURN_IF_ERROR(Assign(lvalue->lvalue_false(), rvalue, loc));
+    ScopedVectorPush<AssignPathCondition> cond_guard;
+    if (recorder.has_value() && lvalue->cond().valid()) {
+      cond_guard.Push(recorder->select_conditions,
+                      AssignPathCondition{.cond = lvalue->cond().node(),
+                                          .expected = false});
+    }
+    XLS_RETURN_IF_ERROR(Assign(lvalue->lvalue_false(), rvalue, loc, recorder));
   }
 
   return absl::OkStatus();
@@ -2566,10 +2642,10 @@ absl::Status Translator::AssignMember(const clang::NamedDecl* lvalue,
                    string(*struct_prev_val.type())));
 }
 
-absl::Status Translator::AssignMember(const clang::Expr* lvalue,
-                                      const clang::NamedDecl* member,
-                                      const CValue& rvalue,
-                                      const xls::SourceInfo& loc) {
+absl::Status Translator::AssignMember(
+    const clang::Expr* lvalue, const clang::NamedDecl* member,
+    const CValue& rvalue, const xls::SourceInfo& loc,
+    absl::optional_ref<AssignPathRecorder> recorder) {
   CValue struct_prev_val;
 
   XLS_ASSIGN_OR_RETURN(struct_prev_val, GenerateIR_Expr(lvalue, loc));
@@ -2587,8 +2663,12 @@ absl::Status Translator::AssignMember(const clang::Expr* lvalue,
   if (auto sitype = std::dynamic_pointer_cast<CStructType>(resolved_type)) {
     XLS_ASSIGN_OR_RETURN(CValue newval, StructUpdate(struct_prev_val, rvalue,
                                                      member, *sitype, loc));
-
-    return Assign(lvalue, newval, loc);
+    ScopedVectorPush<AssignPathStep> step_guard;
+    if (recorder.has_value()) {
+      step_guard.Push(recorder->reversed_steps,
+                      AssignFieldStep{.field = member});
+    }
+    return Assign(lvalue, newval, loc, recorder);
   }
   return absl::UnimplementedError(
       ErrorMessage(loc,
@@ -2597,18 +2677,20 @@ absl::Status Translator::AssignMember(const clang::Expr* lvalue,
                    string(*struct_prev_val.type())));
 }
 
-absl::Status Translator::Assign(const clang::Expr* lvalue, const CValue& rvalue,
-                                const xls::SourceInfo& loc) {
+absl::Status Translator::Assign(
+    const clang::Expr* lvalue, const CValue& rvalue, const xls::SourceInfo& loc,
+    absl::optional_ref<AssignPathRecorder> recorder) {
   // Assign to a variable using the identifier it was declared with
   // foo = rvalue
   if (auto cast = clang::dyn_cast<const clang::DeclRefExpr>(lvalue)) {
     const clang::NamedDecl* named = cast->getFoundDecl();
-    return Assign(named, rvalue, loc);
+    return Assign(named, rvalue, loc, /*force_no_lvalue_assign=*/false,
+                  recorder);
   }
   if (auto cast = clang::dyn_cast<const clang::ParenExpr>(lvalue)) {
     // Assignment to a parenthetical expression
     // (...) = rvalue
-    return Assign(cast->getSubExpr(), rvalue, loc);
+    return Assign(cast->getSubExpr(), rvalue, loc, recorder);
     // cast<type>(...) = rvalue
   }
   if (auto cast = clang::dyn_cast<const clang::CastExpr>(lvalue)) {
@@ -2630,6 +2712,7 @@ absl::Status Translator::Assign(const clang::Expr* lvalue, const CValue& rvalue,
                          ResolveInheritance(sub.type(), to_type));
 
     CValue adjusted_rvalue = rvalue;
+    ScopedVectorPush<AssignPathStep> step_guard;
 
     // Are we casting to a derived class?
     if (inheritance.base_field != nullptr) {
@@ -2640,9 +2723,13 @@ absl::Status Translator::Assign(const clang::Expr* lvalue, const CValue& rvalue,
           StructUpdate(sub, rvalue, inheritance.base_field_name,
                        *inheritance.resolved_struct, loc));
       adjusted_rvalue = updated_derived;
+      if (recorder.has_value()) {
+        step_guard.Push(recorder->reversed_steps,
+                        AssignFieldStep{.field = inheritance.base_field_name});
+      }
     }
 
-    return Assign(cast->getSubExpr(), adjusted_rvalue, loc);
+    return Assign(cast->getSubExpr(), adjusted_rvalue, loc, recorder);
   }
   if (clang::isa<clang::MaterializeTemporaryExpr>(lvalue)) {
     // This happens when copy constructors with non-const reference inputs are
@@ -2672,7 +2759,15 @@ absl::Status Translator::Assign(const clang::Expr* lvalue, const CValue& rvalue,
     XLS_ASSIGN_OR_RETURN(
         CValue arr_rvalue,
         UpdateArrayElement(arr_val, idx_val.rvalue(), rvalue, loc));
-    return Assign(array_subscript->getBase(), arr_rvalue, loc);
+    ScopedVectorPush<AssignPathStep> step_guard;
+    if (recorder.has_value()) {
+      step_guard.Push(recorder->reversed_steps,
+                      AssignArrayStep{.start_index = idx_val.rvalue().node(),
+                                      .length = 1,
+                                      .is_slice = false,
+                                      .preserves_element_type = true});
+    }
+    return Assign(array_subscript->getBase(), arr_rvalue, loc, recorder);
   }
   if (auto member_expr = clang::dyn_cast<const clang::MemberExpr>(lvalue)) {
     // Assign to a struct element
@@ -2692,10 +2787,10 @@ absl::Status Translator::Assign(const clang::Expr* lvalue, const CValue& rvalue,
       XLSCC_CHECK(member_val.type()->Is<CReferenceType>(), loc);
       XLSCC_CHECK_NE(member_val.lvalue().get(), nullptr, loc);
       XLSCC_CHECK_NE(member_val.lvalue()->leaf(), nullptr, loc);
-      return Assign(member_val.lvalue()->leaf(), rvalue, loc);
+      return Assign(member_val.lvalue()->leaf(), rvalue, loc, recorder);
     }
 
-    return AssignMember(member_expr->getBase(), member, rvalue, loc);
+    return AssignMember(member_expr->getBase(), member, rvalue, loc, recorder);
   }
   if (auto uop = clang::dyn_cast<const clang::UnaryOperator>(lvalue)) {
     if (uop->getOpcode() == clang::UnaryOperatorKind::UO_AddrOf) {
@@ -2716,8 +2811,21 @@ absl::Status Translator::Assign(const clang::Expr* lvalue, const CValue& rvalue,
                            UpdateArraySlice(base_cv.rvalue(), index_cv.rvalue(),
                                             rvalue.rvalue(), loc));
 
+      ScopedVectorPush<AssignPathStep> step_guard;
+      if (recorder.has_value()) {
+        const bool preserves_element_type =
+            rvalue.type()->Is<CArrayType>() &&
+            *rvalue.type()->As<CArrayType>()->GetElementType() ==
+                *base_cv.type()->As<CArrayType>()->GetElementType();
+        step_guard.Push(
+            recorder->reversed_steps,
+            AssignArrayStep{.start_index = index_cv.rvalue().node(),
+                            .length = ArrayBValueWidth(rvalue.rvalue()),
+                            .is_slice = true,
+                            .preserves_element_type = preserves_element_type});
+      }
       return Assign(subscript_sub_expr->getBase(),
-                    CValue(updated_array, base_cv.type()), loc);
+                    CValue(updated_array, base_cv.type()), loc, recorder);
     }
     if (uop->getOpcode() != clang::UnaryOperatorKind::UO_Deref) {
       return absl::UnimplementedError(
@@ -2732,7 +2840,8 @@ absl::Status Translator::Assign(const clang::Expr* lvalue, const CValue& rvalue,
     //  "this" BValue from the TranslationContext
     if (clang::isa<clang::CXXThisExpr>(uop->getSubExpr())) {
       XLS_ASSIGN_OR_RETURN(const clang::NamedDecl* this_decl, GetThisDecl(loc));
-      return Assign(this_decl, rvalue, loc);
+      return Assign(this_decl, rvalue, loc, /*force_no_lvalue_assign=*/false,
+                    recorder);
     }
 
     return absl::UnimplementedError(absl::StrFormat(
@@ -2742,7 +2851,8 @@ absl::Status Translator::Assign(const clang::Expr* lvalue, const CValue& rvalue,
   }
   if (clang::isa<clang::CXXThisExpr>(lvalue)) {
     XLS_ASSIGN_OR_RETURN(const clang::NamedDecl* this_decl, GetThisDecl(loc));
-    return Assign(this_decl, rvalue, loc);
+    return Assign(this_decl, rvalue, loc, /*force_no_lvalue_assign=*/false,
+                  recorder);
   }
   if (auto cond = clang::dyn_cast<const clang::ConditionalOperator>(lvalue)) {
     XLS_ASSIGN_OR_RETURN(
@@ -2763,7 +2873,7 @@ absl::Status Translator::Assign(const clang::Expr* lvalue, const CValue& rvalue,
                            cond->getFalseExpr(), loc));
 
     XLSCC_CHECK_NE(lcv.lvalue().get(), nullptr, loc);
-    return Assign(lcv.lvalue(), rvalue, loc);
+    return Assign(lcv.lvalue(), rvalue, loc, recorder);
   }
   if (auto call = clang::dyn_cast<const clang::CallExpr>(lvalue)) {
     XLS_ASSIGN_OR_RETURN(
@@ -3802,6 +3912,268 @@ absl::Status Translator::InsertMutexElseEnd(const IOOp* else_begin_op,
   return AddOpToChannel(op, /*channel=*/nullptr, loc).status();
 }
 
+/* static */ bool Translator::HasContradictoryConditions(
+    absl::Span<const AssignPathCondition> a,
+    absl::Span<const AssignPathCondition> b) {
+  for (const AssignPathCondition& ca : a) {
+    for (const AssignPathCondition& cb : b) {
+      if (ca.cond == cb.cond && ca.expected != cb.expected) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+std::optional<uint64_t> Translator::TryEvaluateArrayStepStart(
+    const AssignArrayStep& step, const xls::SourceInfo& loc) {
+  absl::StatusOr<xls::Value> val =
+      EvaluateNode(step.start_index, loc, /*do_check=*/false);
+  if (!val.ok() || !val->IsBits()) {
+    return std::nullopt;
+  }
+  // UpdateArraySlice interprets constant indices as signed int64_t, while
+  // UpdateArrayElement and XLS ArrayUpdate interpret indices as unsigned.
+  if (step.is_slice) {
+    absl::StatusOr<int64_t> signed_idx = val->bits().ToInt64();
+    if (!signed_idx.ok() || *signed_idx < 0) {
+      return std::nullopt;
+    }
+    return static_cast<uint64_t>(*signed_idx);
+  }
+  absl::StatusOr<uint64_t> unsigned_idx = val->bits().ToUint64();
+  if (!unsigned_idx.ok()) {
+    return std::nullopt;
+  }
+  return *unsigned_idx;
+}
+
+Translator::FoldedArrayDimension Translator::ConsumeArrayDimension(
+    absl::Span<const AssignPathStep> steps, size_t& index,
+    const xls::SourceInfo& loc) {
+  uint64_t prefix_offset = 0;
+  while (true) {
+    const AssignArrayStep& step = std::get<AssignArrayStep>(steps[index]);
+    ++index;
+    if (step.length <= 0) {
+      return FoldedArrayDimension{
+          .kind = FoldedArrayDimension::Kind::kEmpty,
+          .prefix_offset = 0,
+          .last = step,
+      };
+    }
+    const bool has_next_array =
+        index < steps.size() &&
+        std::holds_alternative<AssignArrayStep>(steps[index]);
+    if (!step.is_slice || !step.preserves_element_type || !has_next_array) {
+      return FoldedArrayDimension{
+          .kind = FoldedArrayDimension::Kind::kResolved,
+          .prefix_offset = prefix_offset,
+          .last = step,
+      };
+    }
+    const std::optional<uint64_t> slice_start =
+        TryEvaluateArrayStepStart(step, loc);
+    if (!slice_start.has_value()) {
+      return FoldedArrayDimension{
+          .kind = FoldedArrayDimension::Kind::kUnknownPrefixSlice,
+          .prefix_offset = 0,
+          .last = step,
+      };
+    }
+    const std::optional<uint64_t> next_offset =
+        TryAddUint64(prefix_offset, *slice_start);
+    if (!next_offset.has_value()) {
+      return FoldedArrayDimension{
+          .kind = FoldedArrayDimension::Kind::kUnknownPrefixSlice,
+          .prefix_offset = 0,
+          .last = step,
+      };
+    }
+    prefix_offset = *next_offset;
+  }
+}
+
+absl::StatusOr<Translator::AssignOverlap> Translator::ClassifyAssignPathOverlap(
+    const AssignPath& a, const AssignPath& b, const xls::SourceInfo& loc) {
+  if (a.root != b.root) {
+    return AssignOverlap::kNone;
+  }
+
+  // Check field steps before evaluating array indices so disjoint fields such
+  // as arr[i].x and arr[j].y return without running the IR interpreter. Stop at
+  // the first slice step because slices stay in the same array dimension and a
+  // negative or unknown slice start can overwrite sibling fields.
+  const size_t min_steps = std::min(a.steps.size(), b.steps.size());
+  for (size_t i = 0; i < min_steps; ++i) {
+    XLS_RET_CHECK_EQ(a.steps[i].index(), b.steps[i].index());
+    if (const auto* a_field = std::get_if<AssignFieldStep>(&a.steps[i]);
+        a_field != nullptr) {
+      if (a_field->field != std::get<AssignFieldStep>(b.steps[i]).field) {
+        return AssignOverlap::kNone;
+      }
+      continue;
+    }
+    if (std::get<AssignArrayStep>(a.steps[i]).is_slice ||
+        std::get<AssignArrayStep>(b.steps[i]).is_slice) {
+      break;
+    }
+  }
+
+  if (HasContradictoryConditions(a.select_conditions, a.select_conditions) ||
+      HasContradictoryConditions(b.select_conditions, b.select_conditions) ||
+      HasContradictoryConditions(a.select_conditions, b.select_conditions)) {
+    return AssignOverlap::kNone;
+  }
+
+  AssignOverlap result = AssignOverlap::kMust;
+  size_t ia = 0;
+  size_t ib = 0;
+  while (ia < a.steps.size() && ib < b.steps.size()) {
+    XLS_RET_CHECK_EQ(a.steps[ia].index(), b.steps[ib].index());
+    if (const auto* a_field = std::get_if<AssignFieldStep>(&a.steps[ia]);
+        a_field != nullptr) {
+      if (a_field->field != std::get<AssignFieldStep>(b.steps[ib]).field) {
+        return AssignOverlap::kNone;
+      }
+      ++ia;
+      ++ib;
+      continue;
+    }
+
+    const FoldedArrayDimension a_dim = ConsumeArrayDimension(a.steps, ia, loc);
+    const FoldedArrayDimension b_dim = ConsumeArrayDimension(b.steps, ib, loc);
+    if (a_dim.kind == FoldedArrayDimension::Kind::kEmpty ||
+        b_dim.kind == FoldedArrayDimension::Kind::kEmpty) {
+      return AssignOverlap::kNone;
+    }
+    if (a_dim.kind == FoldedArrayDimension::Kind::kUnknownPrefixSlice ||
+        b_dim.kind == FoldedArrayDimension::Kind::kUnknownPrefixSlice) {
+      result = AssignOverlap::kMay;
+      break;
+    }
+
+    if (a_dim.prefix_offset != b_dim.prefix_offset ||
+        a_dim.last.is_slice != b_dim.last.is_slice ||
+        a_dim.last.start_index != b_dim.last.start_index) {
+      const std::optional<uint64_t> a_last_start =
+          TryEvaluateArrayStepStart(a_dim.last, loc);
+      const std::optional<uint64_t> b_last_start =
+          TryEvaluateArrayStepStart(b_dim.last, loc);
+      if (a_last_start.has_value() && b_last_start.has_value()) {
+        const std::optional<uint64_t> a_start =
+            TryAddUint64(a_dim.prefix_offset, *a_last_start);
+        const std::optional<uint64_t> b_start =
+            TryAddUint64(b_dim.prefix_offset, *b_last_start);
+        if (!a_start.has_value() || !b_start.has_value()) {
+          result = AssignOverlap::kMay;
+          break;
+        }
+        if (ArrayRangesDisjoint(
+                *a_start, static_cast<uint64_t>(a_dim.last.length), *b_start,
+                static_cast<uint64_t>(b_dim.last.length))) {
+          return AssignOverlap::kNone;
+        }
+      } else if (a_dim.prefix_offset != b_dim.prefix_offset ||
+                 a_dim.last.start_index != b_dim.last.start_index ||
+                 a_last_start.has_value() != b_last_start.has_value()) {
+        result = AssignOverlap::kMay;
+      }
+    }
+
+    if (a_dim.last.is_slice || b_dim.last.is_slice) {
+      if (a_dim.last.is_slice && ia < a.steps.size()) {
+        XLS_RET_CHECK(!a_dim.last.preserves_element_type);
+        result = AssignOverlap::kMay;
+      }
+      if (b_dim.last.is_slice && ib < b.steps.size()) {
+        XLS_RET_CHECK(!b_dim.last.preserves_element_type);
+        result = AssignOverlap::kMay;
+      }
+      break;
+    }
+  }
+
+  for (const absl::Span<const AssignPathCondition> conditions :
+       {absl::MakeConstSpan(a.select_conditions),
+        absl::MakeConstSpan(b.select_conditions)}) {
+    for (const AssignPathCondition& condition : conditions) {
+      absl::StatusOr<xls::Value> val =
+          EvaluateNode(condition.cond, loc, /*do_check=*/false);
+      if (val.ok() && val->IsBits()) {
+        if (val->IsAllOnes() != condition.expected) {
+          return AssignOverlap::kNone;
+        }
+      } else {
+        result = AssignOverlap::kMay;
+      }
+    }
+  }
+
+  return result;
+}
+
+absl::StatusOr<Translator::AssignOverlap> Translator::ClassifyWritebackOverlap(
+    absl::Span<const AssignPath> a, absl::Span<const AssignPath> b,
+    const xls::SourceInfo& loc) {
+  AssignOverlap result = AssignOverlap::kNone;
+  for (const AssignPath& path_a : a) {
+    for (const AssignPath& path_b : b) {
+      XLS_ASSIGN_OR_RETURN(const AssignOverlap overlap,
+                           ClassifyAssignPathOverlap(path_a, path_b, loc));
+      if (overlap == AssignOverlap::kMust) {
+        return AssignOverlap::kMust;
+      }
+      if (overlap == AssignOverlap::kMay) {
+        result = AssignOverlap::kMay;
+      }
+    }
+  }
+  return result;
+}
+
+absl::Status Translator::CheckNoThisWritebackOverlap(
+    const clang::FunctionDecl* funcdecl,
+    absl::Span<const AssignPath> this_paths,
+    absl::Span<const ParamWriteback> param_writebacks,
+    const xls::SourceInfo& loc) {
+  if (this_paths.empty() || param_writebacks.empty()) {
+    return absl::OkStatus();
+  }
+  const ParamWriteback* match = nullptr;
+  AssignOverlap match_overlap = AssignOverlap::kNone;
+  for (const ParamWriteback& param : param_writebacks) {
+    XLS_ASSIGN_OR_RETURN(
+        const AssignOverlap overlap,
+        ClassifyWritebackOverlap(this_paths, param.paths, loc));
+    if (overlap == AssignOverlap::kMust) {
+      match = &param;
+      match_overlap = AssignOverlap::kMust;
+      break;
+    }
+    if (overlap == AssignOverlap::kMay && match == nullptr) {
+      match = &param;
+      match_overlap = AssignOverlap::kMay;
+    }
+  }
+  if (match == nullptr) {
+    return absl::OkStatus();
+  }
+  const std::string_view verb =
+      match_overlap == AssignOverlap::kMust ? "aliases" : "may alias";
+  const auto* method = clang::dyn_cast<const clang::CXXMethodDecl>(funcdecl);
+  const std::string_view hint =
+      (method != nullptr && (method->isConst() || method->isStatic()))
+          ? "Mark the parameter const or pass a separate local variable."
+          : "Mark the method const or static, mark the parameter const, or "
+            "pass a separate local variable.";
+  return absl::UnimplementedError(ErrorMessage(
+      loc,
+      "Overlapping mutable reference in call to '%s': parameter "
+      "%s %s mutable 'this'. %s",
+      funcdecl->getQualifiedNameAsString(), match->label, verb, hint));
+}
+
 absl::StatusOr<CValue> Translator::GenerateIR_Call(const clang::CallExpr* call,
                                                    const xls::SourceInfo& loc) {
   // __xlscc_... functions
@@ -3923,9 +4295,14 @@ absl::StatusOr<CValue> Translator::GenerateIR_Call(const clang::CallExpr* call,
     args.push_back(call->getArg(pi));
   }
 
+  std::vector<ParamWriteback> param_writebacks;
   XLS_ASSIGN_OR_RETURN(
       CValue call_res,
-      GenerateIR_Call(funcdecl, args, pthisval, &this_lval, this_expr, loc));
+      GenerateIR_Call(funcdecl, args, pthisval, &this_lval, this_expr, loc,
+                      add_this_return
+                          ? absl::optional_ref<std::vector<ParamWriteback>>(
+                                param_writebacks)
+                          : std::nullopt));
 
   if (add_this_return) {
     const int64_t reads_masked_before =
@@ -3938,10 +4315,15 @@ absl::StatusOr<CValue> Translator::GenerateIR_Call(const clang::CallExpr* call,
     MaskIOOtherThanMemoryWritesGuard guard(*this);
     XLSCC_CHECK(pthisval, loc);
 
+    AssignPathRecorder this_recorder;
+    const absl::optional_ref<AssignPathRecorder> active_recorder =
+        param_writebacks.empty()
+            ? std::nullopt
+            : absl::optional_ref<AssignPathRecorder>(this_recorder);
     XLS_RETURN_IF_ERROR(Assign(this_expr,
                                CValue(thisval, this_value_orig.type(),
                                       /*disable_type_check=*/false, this_lval),
-                               loc));
+                               loc, active_recorder));
 
     const int64_t reads_masked_after =
         std::count(context().sf->masked_op_types.begin(),
@@ -3964,6 +4346,9 @@ absl::StatusOr<CValue> Translator::GenerateIR_Call(const clang::CallExpr* call,
                        "Masked / nested writes single statement are not "
                        "supported. Break into multiple lines."));
     }
+
+    XLS_RETURN_IF_ERROR(CheckNoThisWritebackOverlap(
+        funcdecl, this_recorder.paths, param_writebacks, loc));
   }
 
   return call_res;
@@ -4022,13 +4407,23 @@ absl::StatusOr<bool> Translator::ApplyArrayAssignHack(
       XLS_ASSIGN_OR_RETURN(CValue lvalue_initial, GenerateIR_Expr(lvalue, loc));
 
       TrackedBValue this_inout = lvalue_initial.rvalue();
+      std::vector<ParamWriteback> param_writebacks;
       XLS_ASSIGN_OR_RETURN(
           CValue f_return,
           GenerateIR_Call(to_call, {ivalue, rvalue}, &this_inout,
                           /*this_lval=*/nullptr,
-                          /*this_expr_for_decl_translation=*/nullptr, loc));
-      XLS_RETURN_IF_ERROR(
-          Assign(lvalue, CValue(this_inout, lvalue_initial.type()), loc));
+                          /*this_expr_for_decl_translation=*/nullptr, loc,
+                          param_writebacks));
+      AssignPathRecorder this_recorder;
+      const absl::optional_ref<AssignPathRecorder> active_recorder =
+          param_writebacks.empty()
+              ? std::nullopt
+              : absl::optional_ref<AssignPathRecorder>(this_recorder);
+      XLS_RETURN_IF_ERROR(Assign(lvalue,
+                                 CValue(this_inout, lvalue_initial.type()), loc,
+                                 active_recorder));
+      XLS_RETURN_IF_ERROR(CheckNoThisWritebackOverlap(
+          to_call, this_recorder.paths, param_writebacks, loc));
       *output = f_return;
       return true;
     }
@@ -4119,7 +4514,8 @@ absl::StatusOr<CValue> Translator::GenerateIR_Call(
     std::vector<const clang::Expr*> expr_args, TrackedBValue* this_inout,
     std::shared_ptr<LValue>* this_lval,
     std::optional<const clang::Expr*> this_expr_for_decl_translation,
-    const xls::SourceInfo& loc) {
+    const xls::SourceInfo& loc,
+    absl::optional_ref<std::vector<ParamWriteback>> param_writebacks_out) {
   // Ensure callee has been parsed
   XLS_RETURN_IF_ERROR(GetFunctionBody(funcdecl).status());
 
@@ -4984,6 +5380,12 @@ absl::StatusOr<CValue> Translator::GenerateIR_Call(
     unpacked_returns.pop_front();
   }
 
+  // Skip recording while assignments are masked; side effects such as arr[i++]
+  // are suppressed until the unmasked writeback pass runs.
+  const bool record_param_writebacks = param_writebacks_out.has_value() &&
+                                       !context().mask_assignments &&
+                                       !context().mask_side_effects;
+
   // Then reference parameter returns
   for (int pi = 0; pi < funcdecl->getNumParams(); ++pi) {
     const clang::ParmVarDecl* p = funcdecl->getParamDecl(pi);
@@ -5010,8 +5412,19 @@ absl::StatusOr<CValue> Translator::GenerateIR_Call(
     MaskIOOtherThanMemoryWritesGuard guard(*this);
     LValueModeGuard lvalue_guard(*this);
     context().any_writes_generated = false;
-    XLS_RETURN_IF_ERROR(
-        Assign(expr_args[pi], CValue(unpacked_returns.front(), ctype), loc));
+    AssignPathRecorder param_recorder;
+    const absl::optional_ref<AssignPathRecorder> active_recorder =
+        record_param_writebacks
+            ? absl::optional_ref<AssignPathRecorder>(param_recorder)
+            : std::nullopt;
+    XLS_RETURN_IF_ERROR(Assign(expr_args[pi],
+                               CValue(unpacked_returns.front(), ctype), loc,
+                               active_recorder));
+    if (!param_recorder.paths.empty()) {
+      param_writebacks_out->push_back(
+          ParamWriteback{.label = FormatParamLabel(p, pi),
+                         .paths = std::move(param_recorder.paths)});
+    }
 
     if (context().any_writes_generated) {
       LOG(WARNING) << WarningMessage(

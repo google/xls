@@ -5877,6 +5877,646 @@ TEST_F(TranslatorLogicTest, OffsetOfConstExprStillFolds) {
   Run({}, 12, content);
 }
 
+TEST_F(TranslatorLogicTest, MethodMutableRefToThisMemberRejected) {
+  std::string_view content = R"(
+    struct Foo {
+      int buf;
+      void ReadInto(int x, int& out) { out = x + 42; }
+      int Run(int x) {
+        this->ReadInto(x, this->buf);
+        return buf;
+      }
+    };
+    int my_package(int x) {
+      Foo f = {10};
+      return f.Run(x);
+    })";
+  EXPECT_THAT(
+      SourceToIr(content).status(),
+      absl_testing::StatusIs(
+          absl::StatusCode::kUnimplemented,
+          testing::AllOf(
+              testing::HasSubstr("call to 'Foo::ReadInto'"),
+              testing::HasSubstr("parameter 'out' aliases mutable 'this'"))));
+}
+
+TEST_F(TranslatorLogicTest, MethodMutableRefToObjectFieldRejected) {
+  std::string_view content = R"(
+    struct Thing {
+      int stuff;
+      void DoIt(int a, int& out) { out = a + 1; }
+    };
+    int my_package(int a) {
+      Thing thing = {0};
+      thing.DoIt(a, thing.stuff);
+      return thing.stuff;
+    })";
+  EXPECT_THAT(
+      SourceToIr(content).status(),
+      absl_testing::StatusIs(
+          absl::StatusCode::kUnimplemented,
+          testing::HasSubstr("parameter 'out' aliases mutable 'this'")));
+}
+
+TEST_F(TranslatorLogicTest, MethodUnmodifiedMutableRefToMemberRejected) {
+  std::string_view content = R"(
+    struct Box {
+      int v;
+      int Peek(int& in) { return in; }
+    };
+    int my_package(int x) {
+      Box b = {x};
+      return b.Peek(b.v);
+    })";
+  EXPECT_THAT(SourceToIr(content).status(),
+              absl_testing::StatusIs(
+                  absl::StatusCode::kUnimplemented,
+                  testing::HasSubstr("parameter 'in' aliases mutable 'this'")));
+}
+
+TEST_F(TranslatorLogicTest, MethodUnnamedMutableRefToMemberRejected) {
+  std::string_view content = R"(
+    struct Box {
+      int v;
+      int Touch(int x, int&) { return x; }
+    };
+    int my_package(int x) {
+      Box b = {1};
+      return b.Touch(x, b.v);
+    })";
+  EXPECT_THAT(SourceToIr(content).status(),
+              absl_testing::StatusIs(
+                  absl::StatusCode::kUnimplemented,
+                  testing::HasSubstr("parameter #2 aliases mutable 'this'")));
+}
+
+TEST_F(TranslatorLogicTest, ConstMethodMutableRefToMemberAllowed) {
+  std::string_view content = R"(
+    struct Foo {
+      int bias;
+      int buf;
+      void ReadInto(int x, int& out) const { out = x + bias; }
+      int Run(int x) {
+        this->ReadInto(x, this->buf);
+        return buf;
+      }
+    };
+    int my_package(int x) {
+      Foo f = {42, 10};
+      return f.Run(x);
+    })";
+  Run({{"x", 10}}, 52, content);
+}
+
+TEST_F(TranslatorLogicTest, StaticMethodMutableRefToMemberAllowed) {
+  std::string_view content = R"(
+    struct Foo {
+      int buf;
+      static void ReadInto(int x, int& out) { out = x + 42; }
+      int Run(int x) {
+        ReadInto(x, this->buf);
+        return buf;
+      }
+    };
+    int my_package(int x) {
+      Foo f = {10};
+      return f.Run(x);
+    })";
+  Run({{"x", 10}}, 52, content);
+}
+
+TEST_F(TranslatorLogicTest, MethodConstRefToMemberAllowed) {
+  std::string_view content = R"(
+    struct Foo {
+      int v;
+      void AddFrom(const int& in) { v += in; }
+    };
+    int my_package(int x) {
+      Foo f = {x};
+      f.AddFrom(f.v);
+      return f.v;
+    })";
+  Run({{"x", 7}}, 14, content);
+}
+
+TEST_F(TranslatorLogicTest, MethodMutableRefToDerefThisRejected) {
+  std::string_view content = R"(
+    struct Foo {
+      int v;
+      void Self(Foo& other) { other.v = 9; }
+      int Run() {
+        Self(*this);
+        return v;
+      }
+    };
+    int my_package() {
+      Foo f = {1};
+      return f.Run();
+    })";
+  EXPECT_THAT(
+      SourceToIr(content).status(),
+      absl_testing::StatusIs(
+          absl::StatusCode::kUnimplemented,
+          testing::HasSubstr("parameter 'other' aliases mutable 'this'")));
+}
+
+TEST_F(TranslatorLogicTest, MethodMutableRefToSelfObjectRejected) {
+  std::string_view content = R"(
+    struct Foo {
+      int v;
+      void Self(Foo& other) { other.v = 9; }
+    };
+    int my_package() {
+      Foo f = {1};
+      f.Self(f);
+      return f.v;
+    })";
+  EXPECT_THAT(
+      SourceToIr(content).status(),
+      absl_testing::StatusIs(
+          absl::StatusCode::kUnimplemented,
+          testing::HasSubstr("parameter 'other' aliases mutable 'this'")));
+}
+
+TEST_F(TranslatorLogicTest, MethodMutableRefToEnclosingObjectRejected) {
+  std::string_view content = R"(
+    struct Outer;
+    struct Inner {
+      int a;
+      void Touch(Outer& outer);
+    };
+    struct Outer {
+      Inner sub;
+      int b;
+    };
+    void Inner::Touch(Outer& outer) { outer.sub.a = 7; }
+    int my_package() {
+      Outer s = {{1}, 2};
+      s.sub.Touch(s);
+      return s.sub.a;
+    })";
+  EXPECT_THAT(
+      SourceToIr(content).status(),
+      absl_testing::StatusIs(
+          absl::StatusCode::kUnimplemented,
+          testing::HasSubstr("parameter 'outer' aliases mutable 'this'")));
+}
+
+TEST_F(TranslatorLogicTest, MethodMutableRefToNestedMemberRejected) {
+  std::string_view content = R"(
+    struct Inner {
+      int x;
+      void Set(int& out) { out = 5; }
+    };
+    struct Outer {
+      Inner sub;
+      int Run() {
+        this->sub.Set(this->sub.x);
+        return sub.x;
+      }
+    };
+    int my_package() {
+      Outer o = {{1}};
+      return o.Run();
+    })";
+  EXPECT_THAT(
+      SourceToIr(content).status(),
+      absl_testing::StatusIs(
+          absl::StatusCode::kUnimplemented,
+          testing::HasSubstr("parameter 'out' aliases mutable 'this'")));
+}
+
+TEST_F(TranslatorLogicTest, MethodMutableRefToDisjointSiblingAllowed) {
+  std::string_view content = R"(
+    struct Inner {
+      int x;
+      void Set(int& out) {
+        x += 3;
+        out = x + 10;
+      }
+    };
+    struct Outer {
+      Inner sub;
+      int other;
+      int Run() {
+        this->sub.Set(this->other);
+        return sub.x + other;
+      }
+    };
+    int my_package() {
+      Outer o = {{2}, 0};
+      return o.Run();
+    })";
+  Run({}, 5 + 15, content);
+}
+
+TEST_F(TranslatorLogicTest, MethodParenthesizedMemberAliasRejected) {
+  std::string_view content = R"(
+    struct Box {
+      int v;
+      void Set(int& out) { out = 5; }
+    };
+    int my_package() {
+      Box b = {1};
+      b.Set((b.v));
+      return b.v;
+    })";
+  EXPECT_THAT(
+      SourceToIr(content).status(),
+      absl_testing::StatusIs(
+          absl::StatusCode::kUnimplemented,
+          testing::HasSubstr("parameter 'out' aliases mutable 'this'")));
+}
+
+TEST_F(TranslatorLogicTest, MethodMutableDecayedArrayMemberRejected) {
+  std::string_view content = R"(
+    struct Box {
+      int arr[2];
+      void Fill(int out[2]) {
+        out[0] = 3;
+        out[1] = 4;
+      }
+    };
+    int my_package() {
+      Box b = {{1, 2}};
+      b.Fill(b.arr);
+      return b.arr[0] + b.arr[1];
+    })";
+  EXPECT_THAT(
+      SourceToIr(content).status(),
+      absl_testing::StatusIs(
+          absl::StatusCode::kUnimplemented,
+          testing::HasSubstr("parameter 'out' aliases mutable 'this'")));
+}
+
+TEST_F(TranslatorLogicTest, MethodMutableRefToSameArrayElementRejected) {
+  std::string_view content = R"(
+    struct Item {
+      int m;
+      void Set(int& out) { out = 9; }
+    };
+    int my_package() {
+      Item arr[2] = {{1}, {2}};
+      arr[0].Set(arr[0].m);
+      return arr[0].m;
+    })";
+  EXPECT_THAT(
+      SourceToIr(content).status(),
+      absl_testing::StatusIs(
+          absl::StatusCode::kUnimplemented,
+          testing::HasSubstr("parameter 'out' aliases mutable 'this'")));
+}
+
+TEST_F(TranslatorLogicTest, MethodMutableRefToDisjointArrayElementAllowed) {
+  std::string_view content = R"(
+    struct Item {
+      int m;
+      void Set(int& out) {
+        m += 10;
+        out = 9;
+      }
+    };
+    int my_package() {
+      Item arr[2] = {{1}, {2}};
+      arr[0].Set(arr[1].m);
+      return arr[0].m + arr[1].m;
+    })";
+  Run({}, 11 + 9, content);
+}
+
+TEST_F(TranslatorLogicTest, MethodMutableRefToSameDynamicArrayElementRejected) {
+  std::string_view content = R"(
+    struct Item {
+      int m;
+      void Set(int& out) { out = 9; }
+    };
+    int my_package(int i) {
+      Item arr[2] = {{1}, {2}};
+      arr[i].Set(arr[i].m);
+      return arr[0].m;
+    })";
+  EXPECT_THAT(
+      SourceToIr(content).status(),
+      absl_testing::StatusIs(
+          absl::StatusCode::kUnimplemented,
+          testing::HasSubstr("parameter 'out' aliases mutable 'this'")));
+}
+
+TEST_F(TranslatorLogicTest,
+       MethodMutableRefToDifferentDynamicArrayElementRejected) {
+  std::string_view content = R"(
+    struct Item {
+      int m;
+      void Set(int& out) { out = 9; }
+    };
+    int my_package(int i, int j) {
+      Item arr[2] = {{1}, {2}};
+      arr[i].Set(arr[j].m);
+      return arr[0].m;
+    })";
+  EXPECT_THAT(
+      SourceToIr(content).status(),
+      absl_testing::StatusIs(
+          absl::StatusCode::kUnimplemented,
+          testing::HasSubstr("parameter 'out' may alias mutable 'this'")));
+}
+
+TEST_F(TranslatorLogicTest, MethodMutableRefToBoolOneArrayElementRejected) {
+  std::string_view content = R"(
+    struct Item {
+      int m;
+      void Set(int& out) { out = 9; }
+    };
+    int my_package() {
+      Item arr[2] = {{1}, {2}};
+      bool idx = true;
+      arr[idx].Set(arr[1].m);
+      return arr[1].m;
+    })";
+  EXPECT_THAT(
+      SourceToIr(content).status(),
+      absl_testing::StatusIs(
+          absl::StatusCode::kUnimplemented,
+          testing::HasSubstr("parameter 'out' aliases mutable 'this'")));
+}
+
+TEST_F(TranslatorLogicTest,
+       MethodMutableRefToUnsignedCharHighBitArrayElementRejected) {
+  std::string_view content = R"(
+    struct Item {
+      int m;
+      void Set(int& out) { out = 9; }
+    };
+    int my_package() {
+      Item arr[129] = {};
+      unsigned char idx = 128;
+      arr[idx].Set(arr[128].m);
+      return arr[128].m;
+    })";
+  EXPECT_THAT(
+      SourceToIr(content).status(),
+      absl_testing::StatusIs(
+          absl::StatusCode::kUnimplemented,
+          testing::HasSubstr("parameter 'out' aliases mutable 'this'")));
+}
+
+TEST_F(TranslatorLogicTest,
+       MethodMutableRefToDisjointFieldOfDynamicArrayAllowed) {
+  std::string_view content = R"(
+    struct Sub {
+      int x;
+      void Set(int& out) {
+        x += 4;
+        out = 7;
+      }
+    };
+    struct Pair {
+      Sub a;
+      int b;
+    };
+    int my_package(int i, int j) {
+      Pair arr[2] = {{{1}, 2}, {{3}, 4}};
+      arr[i].a.Set(arr[j].b);
+      return arr[0].a.x + arr[0].b + arr[1].a.x + arr[1].b;
+    })";
+  Run({{"i", 0}, {"j", 0}}, 5 + 7 + 3 + 4, content);
+}
+
+TEST_F(TranslatorLogicTest, MethodMustAliasReportedBeforeMayAlias) {
+  std::string_view content = R"(
+    struct Item {
+      int m;
+      void Set(int& first, int& second) {
+        first = 1;
+        second = 2;
+      }
+    };
+    int my_package(int i, int j) {
+      Item arr[2] = {{1}, {2}};
+      arr[i].Set(arr[j].m, arr[i].m);
+      return arr[0].m;
+    })";
+  EXPECT_THAT(
+      SourceToIr(content).status(),
+      absl_testing::StatusIs(
+          absl::StatusCode::kUnimplemented,
+          testing::HasSubstr("parameter 'second' aliases mutable 'this'")));
+}
+
+TEST_F(TranslatorLogicTest, MethodOnTemporaryWithMutableRefAllowed) {
+  std::string_view content = R"(
+    struct Maker {
+      int v;
+      void Set(int& out) {
+        v += 1;
+        out = v + 5;
+      }
+    };
+    int my_package() {
+      int x = 0;
+      Maker{2}.Set(x);
+      return x;
+    })";
+  Run({}, 8, content);
+}
+
+TEST_F(TranslatorLogicTest, MethodMoveAssignTemporaryWithSideEffectAllowed) {
+  std::string_view content = R"(
+    struct Val {
+      int x;
+    };
+    struct Box {
+      Val a;
+      int count;
+      Val Make() {
+        ++count;
+        return Val{count};
+      }
+    };
+    int my_package() {
+      Box b = {{0}, 5};
+      b.a = b.Make();
+      return b.a.x + b.count;
+    })";
+  Run({}, 12, content);
+}
+
+TEST_F(TranslatorLogicTest, MethodBaseCallWithDerivedFieldAllowed) {
+  std::string_view content = R"(
+    struct Base {
+      int base_field;
+      void Set(int& out) {
+        base_field += 2;
+        out = 9;
+      }
+    };
+    struct Derived : public Base {
+      int derived_field;
+    };
+    int my_package() {
+      Derived d;
+      d.base_field = 1;
+      d.derived_field = 0;
+      d.Set(d.derived_field);
+      return d.base_field + d.derived_field;
+    })";
+  Run({}, 3 + 9, content);
+}
+
+TEST_F(TranslatorLogicTest, MethodBaseCallWithBaseFieldRejected) {
+  std::string_view content = R"(
+    struct Base {
+      int base_field;
+      void Set(int& out) { out = 9; }
+    };
+    struct Derived : public Base {
+      int derived_field;
+    };
+    int my_package() {
+      Derived d;
+      d.base_field = 1;
+      d.derived_field = 0;
+      d.Set(d.base_field);
+      return d.base_field;
+    })";
+  EXPECT_THAT(
+      SourceToIr(content).status(),
+      absl_testing::StatusIs(
+          absl::StatusCode::kUnimplemented,
+          testing::HasSubstr("parameter 'out' aliases mutable 'this'")));
+}
+
+TEST_F(TranslatorLogicTest, MethodDerivedCallWithBaseFieldRejected) {
+  std::string_view content = R"(
+    struct Base {
+      int base_field;
+    };
+    struct Derived : public Base {
+      int derived_field;
+      void Set(int& out) { out = 9; }
+    };
+    int my_package() {
+      Derived d;
+      d.base_field = 1;
+      d.derived_field = 0;
+      d.Set(d.base_field);
+      return d.base_field;
+    })";
+  EXPECT_THAT(
+      SourceToIr(content).status(),
+      absl_testing::StatusIs(
+          absl::StatusCode::kUnimplemented,
+          testing::HasSubstr("parameter 'out' aliases mutable 'this'")));
+}
+
+TEST_F(TranslatorLogicTest, MethodArrayAssignHackMutableRefAliasRejected) {
+  std::string_view content = R"(
+    struct Proxy {
+      int v;
+      Proxy operator=(int& rhs) {
+        v = rhs;
+        return *this;
+      }
+    };
+    struct Box {
+      int val;
+      Proxy operator[](int i) { return Proxy{val + i}; }
+      Proxy set_element_int(int i, int& rhs) {
+        rhs += i;
+        return Proxy{rhs};
+      }
+    };
+    int my_package() {
+      Box b = {3};
+      b[1] = b.val;
+      return b.val;
+    })";
+  EXPECT_THAT(
+      SourceToIr(content).status(),
+      absl_testing::StatusIs(
+          absl::StatusCode::kUnimplemented,
+          testing::HasSubstr("parameter 'rhs' aliases mutable 'this'")));
+}
+
+TEST_F(TranslatorLogicTest, MethodArrayAssignHackConstMutableRefAliasRejected) {
+  std::string_view content = R"(
+    struct Proxy {
+      int v;
+      Proxy operator=(int& rhs) {
+        v = rhs;
+        return *this;
+      }
+    };
+    struct Box {
+      int val;
+      Proxy operator[](int i) { return Proxy{val + i}; }
+      Proxy set_element_int(int i, int& rhs) const {
+        rhs += i;
+        return Proxy{rhs};
+      }
+    };
+    int my_package() {
+      Box b = {3};
+      b[1] = b.val;
+      return b.val;
+    })";
+  EXPECT_THAT(
+      SourceToIr(content).status(),
+      absl_testing::StatusIs(
+          absl::StatusCode::kUnimplemented,
+          testing::AllOf(
+              testing::HasSubstr("parameter 'rhs' aliases mutable 'this'"),
+              testing::HasSubstr(
+                  "Mark the parameter const or pass a separate local "
+                  "variable."),
+              testing::Not(testing::HasSubstr("Mark the method const")))));
+}
+
+TEST_F(TranslatorLogicTest,
+       MethodArrayAssignHackSliceSubscriptDisjointAllowed) {
+  std::string_view content = R"(
+    struct Proxy {
+      int v;
+      Proxy operator=(int& rhs) {
+        v = rhs;
+        return *this;
+      }
+    };
+    struct Box {
+      int val;
+      Proxy operator[](int i) { return Proxy{val + i}; }
+      Proxy set_element_int(int i, int& rhs) {
+        val += 10;
+        rhs += i;
+        return Proxy{rhs};
+      }
+    };
+    int my_package() {
+      Box arr[2] = {{3}, {5}};
+      (&arr[0])[0][1] = arr[1].val;
+      return arr[0].val * 100 + arr[1].val;
+    })";
+  Run({}, 1306, content);
+}
+
+TEST_F(TranslatorLogicTest, MethodRvalueRefToMemberRejected) {
+  std::string_view content = R"(
+    struct Box {
+      int v;
+      void Set(int&& out) { out = 9; }
+    };
+    int my_package() {
+      Box b = {1};
+      b.Set(static_cast<int&&>(b.v));
+      return b.v;
+    })";
+  EXPECT_THAT(
+      SourceToIr(content).status(),
+      absl_testing::StatusIs(
+          absl::StatusCode::kUnimplemented,
+          testing::HasSubstr("parameter 'out' aliases mutable 'this'")));
+}
+
 }  // namespace
 
 }  // namespace xlscc

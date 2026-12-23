@@ -27,6 +27,7 @@
 #include <string_view>
 #include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "absl/base/attributes.h"
@@ -826,6 +827,81 @@ class Translator final : public GeneratorBase,
   // Inserts the MutexBranchMarker::kElseEnd op corresponding to else_begin_op.
   absl::Status InsertMutexElseEnd(const IOOp* else_begin_op,
                                   const xls::SourceInfo& loc);
+  struct AssignFieldStep {
+    const clang::NamedDecl* field;
+  };
+
+  struct AssignArrayStep {
+    // Raw Node* avoids adding continuation outputs if a later writeback starts
+    // a new slice; caller slice nodes stay alive until FinishLastSlice.
+    xls::Node* start_index;
+    int64_t length;
+    bool is_slice;
+    // UpdateArraySlice checks only the IR array type, not CType equality.
+    bool preserves_element_type;
+  };
+
+  using AssignPathStep = std::variant<AssignFieldStep, AssignArrayStep>;
+
+  struct AssignPathCondition {
+    xls::Node* cond;
+    bool expected;
+  };
+
+  struct AssignPath {
+    const clang::NamedDecl* root;
+    // Ordered from root declaration to assigned leaf.
+    std::vector<AssignPathStep> steps;
+    std::vector<AssignPathCondition> select_conditions;
+  };
+
+  struct AssignPathRecorder {
+    // Accumulated from leaf toward root while recursing through Assign.
+    std::vector<AssignPathStep> reversed_steps;
+    std::vector<AssignPathCondition> select_conditions;
+    std::vector<AssignPath> paths;
+  };
+
+  struct ParamWriteback {
+    std::string label;
+    std::vector<AssignPath> paths;
+  };
+
+  struct FoldedArrayDimension {
+    enum class Kind {
+      kEmpty,
+      // A prefix slice had a negative, non constant, or overflowing start, so
+      // UpdateArraySlice may overwrite the slice range including sibling
+      // fields.
+      kUnknownPrefixSlice,
+      kResolved,
+    };
+    Kind kind;
+    uint64_t prefix_offset;
+    AssignArrayStep last;
+  };
+
+  enum class AssignOverlap { kNone, kMay, kMust };
+
+  static bool HasContradictoryConditions(
+      absl::Span<const AssignPathCondition> a,
+      absl::Span<const AssignPathCondition> b);
+  std::optional<uint64_t> TryEvaluateArrayStepStart(const AssignArrayStep& step,
+                                                    const xls::SourceInfo& loc);
+  FoldedArrayDimension ConsumeArrayDimension(
+      absl::Span<const AssignPathStep> steps, size_t& index,
+      const xls::SourceInfo& loc);
+  absl::StatusOr<AssignOverlap> ClassifyAssignPathOverlap(
+      const AssignPath& a, const AssignPath& b, const xls::SourceInfo& loc);
+  absl::StatusOr<AssignOverlap> ClassifyWritebackOverlap(
+      absl::Span<const AssignPath> a, absl::Span<const AssignPath> b,
+      const xls::SourceInfo& loc);
+  absl::Status CheckNoThisWritebackOverlap(
+      const clang::FunctionDecl* funcdecl,
+      absl::Span<const AssignPath> this_paths,
+      absl::Span<const ParamWriteback> param_writebacks,
+      const xls::SourceInfo& loc);
+
   absl::StatusOr<CValue> GenerateIR_Call(const clang::CallExpr* call,
                                          const xls::SourceInfo& loc);
 
@@ -834,7 +910,9 @@ class Translator final : public GeneratorBase,
       std::vector<const clang::Expr*> expr_args, TrackedBValue* this_inout,
       std::shared_ptr<LValue>* this_lval,
       std::optional<const clang::Expr*> this_expr_for_decl_translation,
-      const xls::SourceInfo& loc);
+      const xls::SourceInfo& loc,
+      absl::optional_ref<std::vector<ParamWriteback>> param_writebacks_out =
+          std::nullopt);
 
   absl::Status AddIOOpForSliceForCall(
       const GeneratedFunction& func, GeneratedFunctionSlice& slice,
@@ -1408,17 +1486,23 @@ class Translator final : public GeneratorBase,
                                           const xls::SourceInfo& loc);
   absl::StatusOr<CValue> TranslateEnumConstantDecl(
       const clang::EnumConstantDecl* decl, const xls::SourceInfo& loc);
-  absl::Status Assign(const clang::NamedDecl* lvalue, const CValue& rvalue,
-                      const xls::SourceInfo& loc,
-                      bool force_no_lvalue_assign = false);
-  absl::Status Assign(const clang::Expr* lvalue, const CValue& rvalue,
-                      const xls::SourceInfo& loc);
-  absl::Status Assign(std::shared_ptr<LValue> lvalue, const CValue& rvalue,
-                      const xls::SourceInfo& loc);
+  absl::Status Assign(
+      const clang::NamedDecl* lvalue, const CValue& rvalue,
+      const xls::SourceInfo& loc, bool force_no_lvalue_assign = false,
+      absl::optional_ref<AssignPathRecorder> recorder = std::nullopt);
+  absl::Status Assign(
+      const clang::Expr* lvalue, const CValue& rvalue,
+      const xls::SourceInfo& loc,
+      absl::optional_ref<AssignPathRecorder> recorder = std::nullopt);
+  absl::Status Assign(
+      std::shared_ptr<LValue> lvalue, const CValue& rvalue,
+      const xls::SourceInfo& loc,
+      absl::optional_ref<AssignPathRecorder> recorder = std::nullopt);
 
   absl::Status AssignMember(const clang::Expr* lvalue,
                             const clang::NamedDecl* member,
-                            const CValue& rvalue, const xls::SourceInfo& loc);
+                            const CValue& rvalue, const xls::SourceInfo& loc,
+                            absl::optional_ref<AssignPathRecorder> recorder);
   absl::Status AssignMember(const clang::NamedDecl* lvalue,
                             const clang::NamedDecl* member,
                             const CValue& rvalue, const xls::SourceInfo& loc);
