@@ -16,6 +16,7 @@
 #include <memory>
 #include <random>
 #include <string>
+#include <utility>
 
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
@@ -113,6 +114,19 @@ FUZZ_TEST(IrFuzzTest, BuilderRestrictsOp)
     .WithDomains(FuzzPackageDomainBuilder()
                      .WithOnlyBitsOperations()
                      .WithOperations({Op::kSub})
+                     .NoClz()
+                     .NoCtz()
+                     .Build());
+
+void BuilderAllowsRedundantRemovals(FuzzPackage fuzz_package) {
+  BuilderRestrictsOp(std::move(fuzz_package));
+}
+FUZZ_TEST(IrFuzzTest, BuilderAllowsRedundantRemovals)
+    .WithDomains(FuzzPackageDomainBuilder()
+                     .WithOnlyBitsOperations()
+                     .WithOperations({Op::kSub})
+                     // Already removed by the restrictions above.
+                     .WithoutOperations({Op::kAdd, Op::kTuple})
                      .NoClz()
                      .NoCtz()
                      .Build());
