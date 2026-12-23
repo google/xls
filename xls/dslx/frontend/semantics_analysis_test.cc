@@ -19,6 +19,7 @@
 #include <optional>
 #include <string_view>
 
+#include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
@@ -29,9 +30,28 @@
 #include "xls/dslx/import_data.h"
 #include "xls/dslx/parse_and_typecheck.h"
 #include "xls/dslx/warning_collector.h"
+#include "xls/dslx/warning_kind.h"
 
 namespace xls::dslx {
 namespace {
+
+TEST(SemanticsAnalysisTest, WarnsOnDiscardedChannelDeclaration) {
+  constexpr std::string_view kProgram = R"(
+proc Example {
+    config() { chan<u32>("ch"); () }
+    init { () }
+    next(_: ()) { () }
+}
+)";
+  ImportData import_data = CreateImportDataForTest();
+  XLS_ASSERT_OK_AND_ASSIGN(
+      TypecheckedModule tm,
+      ParseAndTypecheck(kProgram, "fake_path.x", "the_module", &import_data));
+  EXPECT_THAT(tm.warnings.warnings(),
+              testing::Contains(
+                  testing::Field(&WarningCollector::Entry::kind,
+                                 WarningKind::kUselessExpressionStatement)));
+}
 
 TEST(SemanticsAnalysisTest, StatefulProcDoubleTypecheck) {
   constexpr std::string_view kProgram = R"(

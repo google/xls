@@ -32,6 +32,11 @@
 
 namespace xls::dslx {
 
+// Returns whether `node` can use the constexpr value cached in `type_info`
+// instead of lowering its initializer. Callee discovery and IR emission must
+// agree on this decision.
+bool CanEmitConstLiteral(const Let* node, const TypeInfo& type_info);
+
 // Record used in sequence, noting order functions should be converted in.
 //
 // Describes a function instance that should be emitted (in an order determined
