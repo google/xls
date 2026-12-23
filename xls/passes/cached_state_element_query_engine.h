@@ -16,6 +16,7 @@
 #define XLS_PASSES_CACHED_STATE_ELEMENT_QUERY_ENGINE_H_
 
 #include "absl/status/status.h"
+#include "absl/status/statusor.h"
 #include "xls/ir/function_base.h"
 #include "xls/passes/manual_given_query_engine.h"
 #include "xls/passes/optimization_pass.h"

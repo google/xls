@@ -17,9 +17,10 @@
 #include <memory>
 #include <optional>
 
+#include "absl/status/status_matchers.h"
+#include "absl/status/statusor.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
-#include "absl/status/statusor.h"
 #include "xls/codegen_v_1_5/block_conversion_pass.h"
 #include "xls/common/status/matchers.h"
 #include "xls/ir/bits.h"

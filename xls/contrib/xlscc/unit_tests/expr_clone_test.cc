@@ -14,10 +14,11 @@
 
 #include "xls/contrib/xlscc/expr_clone.h"
 
-#include "gtest/gtest.h"
+#include "absl/status/status.h"
 #include "clang/include/clang/AST/Expr.h"
 #include "clang/include/clang/AST/ExprCXX.h"
 #include "clang/include/clang/Basic/LLVM.h"
+#include "gtest/gtest.h"
 #include "xls/common/status/matchers.h"
 #include "xls/contrib/xlscc/cc_parser.h"
 #include "xls/contrib/xlscc/unit_tests/unit_test.h"
