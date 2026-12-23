@@ -889,10 +889,26 @@ cc_library(
         "@abseil-cpp//absl/algorithm:container",
         "@abseil-cpp//absl/base",
         "@abseil-cpp//absl/container:flat_hash_set",
+        "@abseil-cpp//absl/container:inlined_vector",
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/log:check",
         "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/strings",
+    ],
+)
+
+cc_test(
+    name = "type_annotation_filter_test",
+    srcs = ["type_annotation_filter_test.cc"],
+    deps = [
+        ":type_annotation_filter",
+        ":type_annotation_utils",
+        "//xls/common:xls_gunit_main",
+        "//xls/dslx/frontend:ast",
+        "//xls/dslx/frontend:module",
+        "//xls/dslx/frontend:pos",
+        "@abseil-cpp//absl/container:flat_hash_set",
+        "@googletest//:gtest",
     ],
 )
 
