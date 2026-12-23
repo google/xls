@@ -53,6 +53,8 @@ const UNTYPED_CONST = u32:42;
 pub const HEX_CONST: u32 = 0xDEAD_BEEF;
 pub const BIN_CONST: u8 = 0b_1010_0101;
 pub const NEG_CONST: s32 = -42;
+const NEG_HEX_CONST = s32:-0x1A2B;
+const NEG_BIN_CONST = s8:-0b0101_0101;
 pub const BOOL_CONST: bool = true;
 pub const MAX_U16: u16 = u16::MAX;
 pub const ZERO_U16: u16 = u16::ZERO;
@@ -69,6 +71,8 @@ pub const ELLIPSIS_ARRAY: u32[6] = [1, 2, ...];
 
 const_assert!(UNTYPED_CONST == 42);
 
+const_assert!(NEG_HEX_CONST == s32:-0x1A2B && NEG_BIN_CONST == s8:-0b0101_0101);
+
 const_assert!(ANNOYING_LONG_IDENTIFIER_THAT_REALLY_SHOULD_NOT_BE_THAT_LONG == 0x1234_5678);
 
 const_assert!(MAX_U16 == 0xFFFF && ZERO_U16 == 0);
@@ -83,6 +87,9 @@ pub type Word = u32;
 
 #[sv_type("exhaustive_byte_t")]
 pub type SvByte = u8;
+
+#[sv_type("")]
+pub type SvEmptyAttr = u8;
 
 type WordPair = (Word, Word);
 pub type Matrix2x4 = u8[4][2];
@@ -125,6 +132,8 @@ pub struct Packet<N: u32, M: u32 = {N + 1}> { payload: uN[N], meta: uN[M], activ
 
 pub struct GenericBox<T: type = u32> { value: T }
 
+pub struct InitCarrier { init: u16 }
+
 pub struct RidiculouslyLongStructNameForTestingOutlineFoldingAndSymbolNavigation {
     extremely_verbose_primary_accumulator_field_name_for_stress_testing: u32,
     extremely_verbose_secondary_configuration_field_name_for_stress_testing: u16,
@@ -160,12 +169,34 @@ impl GenericBox<T> {
     pub fn unwrap(self) -> T { self.value }
 }
 
+impl InitCarrier {
+    pub fn make(val: u16) -> Self { InitCarrier { init: val } }
+}
+
 // ============================================================================
 // Functions: Parametrics, Operators, Slicing, Destructuring, Control Flow
 // ============================================================================
 
 /// Generic identity with a default type parameter and explicit type annotation.
 pub fn generic_identity<T: type = u32>(value: T) -> T { value }
+
+/// Exercises `init` as a function name, parameter, local binding, struct field,
+/// type alias, parametric argument, and typed-literal prefix.
+pub fn init(val: u16) -> u16 {
+    let carrier = InitCarrier::make(val);
+    carrier.init
+}
+
+pub fn init_parametric_and_typed_literal(init: u16) -> u16 {
+    let base: u16 = init;
+    let init: u16 = base + 1;
+    let carrier = InitCarrier { init };
+    let typed_val: u16 = {
+        type init = u16;
+        generic_identity<init>(init:7)
+    };
+    carrier.init + typed_val
+}
 
 /// Parametric function with derived parametric expression and tick identifiers.
 pub fn parametric_widen<N: u32, M: u32 = {N + 4}>(x': uN[N]) -> uN[M] {
@@ -184,7 +215,8 @@ pub fn operators_and_slices(a: u16, b: u16, signed_x: s16) -> (u16, u8, bool) {
     let neg_s: s16 = -signed_x;
     let cmp: bool = (a == b) || (a != b && a <= b) || (a < b) || (a > b) || (a >= b);
 
-    let low_byte: u8 = a[0:8];
+    let full_slice: u16 = a[:];
+    let low_byte: u8 = full_slice[0:8];
     let high_byte: u8 = a[8:];
     let prefix_nibble: u4 = a[:4];
     let width_slice: u4 = a[4+:u4];
@@ -263,7 +295,9 @@ pub fn conditionals_and_matches<MODE: u32>(op: Opcode, x: u8, t: (u4, u4, u4)) -
     branch_val + const_branch + op_val + range_val + tuple_val + const_matched
 }
 
-/// Exercises `for`, `const for`, `unroll_for!`, array indexing, lambdas, and `map`.
+/// Exercises `for`, `const for`, `unroll_for!`, labeled loops, array indexing, lambdas, and `map`.
+/// Formatting is disabled on this function because `dslx_fmt` does not yet preserve loop labels.
+#[dslx_format_disable]
 pub fn loops_and_lambdas(arr: u32[4]) -> (u32, u32, u32[4]) {
     let sum_range: u32 = for (i, acc): (u32, u32) in 0..4 {
         acc + arr[i]
@@ -281,13 +315,21 @@ pub fn loops_and_lambdas(arr: u32[4]) -> (u32, u32, u32[4]) {
         acc + (arr[i] ^ i)
     }(0);
 
+    let labeled_sum: u32 = 'labeled_for: for (i, acc): (u32, u32) in 0..4 {
+        acc + arr[i]
+    }(0);
+
+    let labeled_unrolled: u32 = 'labeled_unroll: unroll_for! (i, acc): (u32, u32) in 0..4 {
+        acc + (arr[i] ^ i)
+    }(0);
+
     let scale: u32 = 2;
     let mapped: u32[4] = map(arr, |v| -> u32 { v * scale + const_sum });
     let nullary = (|| u32:5)();
     let binary = (|p: u32, q: u32| -> u32 { p + q })(sum_range, nullary);
     let implicit_body = map(u32:0..4, |i| i + 1);
 
-    (binary + sum_elems, unrolled + implicit_body[3], mapped)
+    (binary + sum_elems + labeled_sum, unrolled + labeled_unrolled + implicit_body[3], mapped)
 }
 
 /// Exercises standard library calls and built-in functions/macros.
@@ -504,7 +546,12 @@ fn test_imports_structs_and_impls() {
     let _local_tag = LocalTag::GAMMA;
     let _mat: Matrix2x4 = [[1, 2, 3, 4], [5, 6, 7, 8]];
     let _sv: SvByte = 9;
+    let _sv_empty: SvEmptyAttr = 10;
     assert_eq(_sv, u8:9);
+    assert_eq(_sv_empty, u8:10);
+
+    assert_eq(init(u16:42), u16:42);
+    assert_eq(init_parametric_and_typed_literal(u16:2), u16:10);
 }
 
 #[test]
@@ -524,8 +571,8 @@ fn test_expressions_control_flow_and_builtins() {
             (u4:0, u4:1, u4:2)), u32:2258);
 
     let (sum_all, unrolled_sum, mapped) = loops_and_lambdas([1, 2, 3, 4]);
-    assert_eq(sum_all, u32:25);
-    assert_eq(unrolled_sum, u32:16);
+    assert_eq(sum_all, u32:35);
+    assert_eq(unrolled_sum, u32:28);
     assert_eq(mapped, [u32:8, 10, 12, 14]);
 
     let b_out = builtins_showcase(0x2A, [1, 2, 3, 4]);
@@ -567,13 +614,26 @@ fn fuzz_property_with_domains(x: u32, y: u32) -> bool {
     (x + y) == (y + x)
 }
 
-// Long single-line function with many parameters.
+// Unformatted syntax cases (trailing comma after array ellipsis, escaped string
+// literal inside an attribute, and a long single-line function with many
+// parameters) that `dslx_fmt` would otherwise rewrite or strip.
 // dslx-fmt::off
+pub const ELLIPSIS_ARRAY_TRAILING_COMMA: u32[6] = [1, 2, ...,];
+
+#[sv_type("exhaustive_\"escaped\"\\")]
+pub type SvEscapedAttr = u8;
+
+pub fn sv_escaped_identity(x: SvEscapedAttr) -> u8 { x }
+
 pub fn intentionally_unformatted_very_long_single_line_stress_function(param_01: u32, param_02: u32, param_03: u32, param_04: u32, param_05: u32, param_06: u32, param_07: u32, param_08: u32, param_09: u32, param_10: u32, param_11: u32, param_12: u32, param_13: u32, param_14: u32, param_15: u32, param_16: u32, param_17: u32, param_18: u32, param_19: u32, param_20: u32) -> u32 { (param_01 + param_02 + param_03 + param_04 + param_05 + param_06 + param_07 + param_08 + param_09 + param_10 + param_11 + param_12 + param_13 + param_14 + param_15 + param_16 + param_17 + param_18 + param_19 + param_20) ^ (ANNOYING_LONG_IDENTIFIER_THAT_REALLY_SHOULD_NOT_BE_THAT_LONG & u32:0x00FF_FFFF) }
 // dslx-fmt::on
 
+const_assert!(ELLIPSIS_ARRAY_TRAILING_COMMA[5] == 2);
+
 #[test]
 fn test_long_line_stress() {
+    assert!(sv_escaped_identity(11) == u8:11, "sv_escaped_attr_mismatch");
+
     let long_line_result = intentionally_unformatted_very_long_single_line_stress_function(
         1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20);
     assert_eq(long_line_result, u32:0x0034_56AA);
