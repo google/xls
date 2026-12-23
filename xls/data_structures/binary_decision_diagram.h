@@ -132,9 +132,14 @@ class BinaryDecisionDiagram {
 
   // Returns the BDD node with the given index.
   const BddNode& GetNode(BddNodeIndex node_index) const {
-    CHECK_GT(nodes_.size(), node_index.value()) << "bad index";
-    const auto& e = nodes_.at(node_index.value());
-    CHECK(!IsFreeNode(e)) << "Got a free list index at " << node_index;
+    const uint32_t idx = static_cast<uint32_t>(node_index.value());
+    if (idx >= nodes_.size()) {
+      DieInvalidNodeIndex(node_index);
+    }
+    const BddNode& e = nodes_[idx];
+    if (IsFreeNode(e)) {
+      DieFreeNode(node_index);
+    }
     return e;
   }
 
@@ -211,6 +216,9 @@ class BinaryDecisionDiagram {
   int64_t last_gc_node_size() { return prev_nodes_size_; }
 
  private:
+  [[noreturn]] void DieInvalidNodeIndex(BddNodeIndex node_index) const;
+  [[noreturn]] void DieFreeNode(BddNodeIndex node_index) const;
+
   static constexpr BddVariable kFreeNodeVariable = BddVariable(-2);
 
   // A special index value, used only for the free list. that indicates this is
