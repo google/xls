@@ -18,6 +18,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "gmock/gmock.h"
@@ -28,10 +29,12 @@
 #include "xls/common/attribute_data.h"
 #include "xls/common/status/matchers.h"
 #include "xls/ir/bits.h"
+#include "xls/ir/block.h"
 #include "xls/ir/dfs_visitor.h"
 #include "xls/ir/function_base.h"
 #include "xls/ir/function_builder.h"
 #include "xls/ir/ir_test_base.h"
+#include "xls/ir/node.h"
 #include "xls/ir/node_util.h"
 #include "xls/ir/nodes.h"
 #include "xls/ir/op.h"
@@ -661,6 +664,101 @@ TEST_F(FunctionTest, AttributeSerializationWithArgumentsTest) {
       f->DumpIr(),
       HasSubstr(
           "#[fuzz_test(ident, \"literal\", key=`backticked`, int_key=42)]"));
+}
+
+TEST_F(FunctionTest, MoveFromClearsSourceFunction) {
+  auto p = CreatePackage();
+  FunctionBuilder fb("src", p.get());
+  BValue x = fb.Param("x", p->GetBitsType(8));
+  BValue sum = fb.Add(x, fb.Literal(UBits(1, 8)));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * src, fb.BuildWithReturnValue(sum));
+
+  Function* dst = p->AddFunction(std::make_unique<Function>("dst", p.get()));
+  dst->MoveFrom(*src);
+
+  EXPECT_EQ(src->node_count(), 0);
+  EXPECT_TRUE(src->params().empty());
+  EXPECT_EQ(src->return_value(), nullptr);
+  EXPECT_THAT(TopoSort(src), IsOkAndHolds(testing::IsEmpty()));
+  EXPECT_FALSE(src->DumpIr().empty());
+
+  EXPECT_EQ(dst->node_count(), 3);
+  EXPECT_EQ(dst->params().size(), 1);
+  EXPECT_EQ(dst->return_value(), sum.node());
+  EXPECT_THAT(TopoSort(dst), IsOkAndHolds(testing::SizeIs(dst->node_count())));
+  XLS_ASSERT_OK(p->RemoveFunction(src));
+}
+
+TEST_F(FunctionTest, MoveParamsAndLogicFromClearsSourceFunction) {
+  auto p = CreatePackage();
+  ScheduledFunctionBuilder fb("src", p.get());
+  BValue x = fb.Param("x", p->GetBitsType(8));
+  BValue sum = fb.Add(x, fb.Literal(UBits(1, 8)));
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduledFunction * src,
+                           fb.BuildWithReturnValue(sum));
+
+  Function* param_dst =
+      p->AddFunction(std::make_unique<Function>("param_dst", p.get()));
+  Function* logic_dst =
+      p->AddFunction(std::make_unique<Function>("logic_dst", p.get()));
+  param_dst->MoveParamsFrom(*src);
+  logic_dst->MoveLogicFrom(*src);
+
+  EXPECT_EQ(src->node_count(), 0);
+  EXPECT_TRUE(src->params().empty());
+  EXPECT_EQ(src->return_value(), nullptr);
+  for (const Stage& stage : src->stages()) {
+    EXPECT_TRUE(stage.empty());
+  }
+  EXPECT_THAT(TopoSort(src), IsOkAndHolds(testing::IsEmpty()));
+  EXPECT_FALSE(src->DumpIr().empty());
+
+  XLS_ASSERT_OK(p->RemoveFunction(src));
+  XLS_ASSERT_OK(p->RemoveFunction(param_dst));
+  XLS_ASSERT_OK(p->RemoveFunction(logic_dst));
+}
+
+TEST_F(FunctionTest, MoveLogicFromClearsControlledStagePointers) {
+  auto p = CreatePackage();
+  auto src_owned = std::make_unique<ScheduledBlock>("src", p.get());
+  ScheduledBlock* src = src_owned.get();
+  p->AddBlock(std::move(src_owned));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Node * iv, src->MakeNode<Literal>(SourceInfo(), Value(UBits(1, 1))));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Node * or_node, src->MakeNode<Literal>(SourceInfo(), Value(UBits(1, 1))));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Node * aiv, src->MakeNode<Literal>(SourceInfo(), Value(UBits(1, 1))));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Node * aor, src->MakeNode<Literal>(SourceInfo(), Value(UBits(1, 1))));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Node * ov, src->MakeNode<Literal>(SourceInfo(), Value(UBits(1, 1))));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Node * done, src->MakeNode<Literal>(SourceInfo(), Value(UBits(1, 1))));
+  Stage stage(iv, or_node, aiv, aor, ov);
+  stage.AddNode(aiv);
+  stage.AddNode(aor);
+  stage.AddNode(ov);
+  stage.set_stage_done(done);
+  src->AddStage(std::move(stage));
+
+  Block* dst = p->AddBlock(std::make_unique<Block>("dst", p.get()));
+  dst->MoveLogicFrom(*src);
+
+  EXPECT_EQ(src->node_count(), 0);
+  ASSERT_EQ(src->stages().size(), 1);
+  const Stage& remaining = src->stages()[0];
+  EXPECT_TRUE(remaining.empty());
+  EXPECT_EQ(remaining.inputs_valid(), nullptr);
+  EXPECT_EQ(remaining.outputs_ready(), nullptr);
+  EXPECT_EQ(remaining.active_inputs_valid(), nullptr);
+  EXPECT_EQ(remaining.active_outputs_ready(), nullptr);
+  EXPECT_EQ(remaining.outputs_valid(), nullptr);
+  EXPECT_EQ(remaining.stage_done(), nullptr);
+  EXPECT_FALSE(src->DumpIr().empty());
+
+  XLS_ASSERT_OK(p->RemoveBlock(src));
+  XLS_ASSERT_OK(p->RemoveBlock(dst));
 }
 
 }  // namespace

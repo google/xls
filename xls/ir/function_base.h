@@ -581,6 +581,11 @@ class FunctionBase {
   // vectors of the old owner; therefore, it does not update those vectors.
   void TakeOwnershipOfNode(std::unique_ptr<Node>&& node);
 
+  // Hook invoked on the previous owner when a node is moved out via
+  // `TakeOwnershipOfNode`, allowing subclasses to clear node-specific pointers
+  // (e.g., `Function::return_value_`).
+  virtual void OnNodeMovedOut(Node* node) {}
+
   // Dumps the nodes in a `FunctionBase`. For scheduled entities, with scoping
   // of the staged nodes. This is a helper for the DumpIr() implementation for
   // these entities.

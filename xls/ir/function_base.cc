@@ -291,6 +291,39 @@ void FunctionBase::MoveFrom(FunctionBase& other,
       ++it;
     }
   }
+  if (pred == nullptr) {
+    other.params_.clear();
+    other.next_values_.clear();
+    other.next_values_by_state_element_.clear();
+    other.stages_.clear();
+  } else {
+    for (Stage& stage : other.stages_) {
+      if (stage.inputs_valid() != nullptr &&
+          stage.inputs_valid()->function_base() != &other) {
+        stage.set_inputs_valid(nullptr);
+      }
+      if (stage.outputs_ready() != nullptr &&
+          stage.outputs_ready()->function_base() != &other) {
+        stage.set_outputs_ready(nullptr);
+      }
+      if (stage.active_inputs_valid() != nullptr &&
+          stage.active_inputs_valid()->function_base() != &other) {
+        stage.set_active_inputs_valid(nullptr);
+      }
+      if (stage.active_outputs_ready() != nullptr &&
+          stage.active_outputs_ready()->function_base() != &other) {
+        stage.set_active_outputs_ready(nullptr);
+      }
+      if (stage.outputs_valid() != nullptr &&
+          stage.outputs_valid()->function_base() != &other) {
+        stage.set_outputs_valid(nullptr);
+      }
+      if (stage.stage_done() != nullptr &&
+          stage.stage_done()->function_base() != &other) {
+        stage.set_stage_done(nullptr);
+      }
+    }
+  }
 }
 
 void FunctionBase::TakeOwnershipOfNode(std::unique_ptr<Node>&& node) {
@@ -301,8 +334,13 @@ void FunctionBase::TakeOwnershipOfNode(std::unique_ptr<Node>&& node) {
   if (auto it = old_owner->node_to_stage_.find(node.get());
       it != old_owner->node_to_stage_.end()) {
     node_to_stage_[node.get()] = it->second;
+    if (it->second >= 0 &&
+        it->second < static_cast<int64_t>(old_owner->stages_.size())) {
+      old_owner->stages_[it->second].erase(node.get());
+    }
     old_owner->node_to_stage_.erase(it);
   }
+  old_owner->OnNodeMovedOut(node.get());
 
   node->function_base_ = this;
   if (node->HasAssignedName()) {

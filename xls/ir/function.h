@@ -52,9 +52,11 @@ class Function : public FunctionBase {
   ~Function() override = default;
 
   void MoveFrom(Function& other) {
+    return_value_ = other.return_value_;
+    return_type_ = return_value_ != nullptr ? return_value_->GetType()
+                                            : other.return_type_;
     FunctionBase::MoveFrom(other);
-    return_value_ = other.return_value();
-    return_type_ = return_value_->GetType();
+    other.return_value_ = nullptr;
   }
 
   void MoveParamsFrom(Function& other) {
@@ -129,6 +131,11 @@ class Function : public FunctionBase {
 
  protected:
   absl::Status InternalRebuildSideTables() final;
+  void OnNodeMovedOut(Node* node) override {
+    if (return_value_ == node) {
+      return_value_ = nullptr;
+    }
+  }
 
  private:
   Node* return_value_ = nullptr;
