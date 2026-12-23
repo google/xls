@@ -22,6 +22,7 @@
 
 #include "absl/container/flat_hash_map.h"
 #include "absl/log/log.h"
+#include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
@@ -64,9 +65,19 @@ absl::StatusOr<GraphDelayBounds> ComputeGraphDelayBounds(
     }
     XLS_ASSIGN_OR_RETURN(int64_t node_delay,
                          delay_estimator.GetOperationDelayInPs(sn.node));
-    int64_t cp = node_start + node_delay;
-    node_cp[sn.node] = cp;
-    bounds.critical_path_ps = std::max(bounds.critical_path_ps, cp);
+    if (node_delay < 0) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("Node %s has a negative delay (%dps)",
+                          sn.node->GetName(), node_delay));
+    }
+    SaturatedResult<int64_t> cp = SaturatingAdd(node_start, node_delay);
+    if (cp.did_overflow) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "Critical-path delay through node %s overflows int64_t",
+          sn.node->GetName()));
+    }
+    node_cp[sn.node] = cp.result;
+    bounds.critical_path_ps = std::max(bounds.critical_path_ps, cp.result);
     bounds.max_node_delay_ps = std::max(bounds.max_node_delay_ps, node_delay);
   }
   return bounds;
@@ -101,9 +112,18 @@ absl::StatusOr<int64_t> ComputeMaxStageDelay(
     }
     XLS_ASSIGN_OR_RETURN(int64_t node_delay,
                          delay_estimator.GetOperationDelayInPs(sn.node));
-    const int64_t delay = pred_delay + node_delay;
-    node_timing[sn.node] = {.cycle = node_cycle, .delay = delay};
-    max_stage_delay = std::max(max_stage_delay, delay);
+    if (node_delay < 0) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("Node %s has a negative delay (%dps)",
+                          sn.node->GetName(), node_delay));
+    }
+    SaturatedResult<int64_t> delay = SaturatingAdd(pred_delay, node_delay);
+    if (delay.did_overflow) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "Stage delay through node %s overflows int64_t", sn.node->GetName()));
+    }
+    node_timing[sn.node] = {.cycle = node_cycle, .delay = delay.result};
+    max_stage_delay = std::max(max_stage_delay, delay.result);
   }
   return max_stage_delay;
 }

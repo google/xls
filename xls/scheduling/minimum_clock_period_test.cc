@@ -15,6 +15,7 @@
 #include "xls/scheduling/minimum_clock_period.h"
 
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -479,6 +480,27 @@ TEST_F(MinimumClockPeriodTest, ExactParityWithBruteForceMinimumPeriod) {
           sdc->Schedule(stages, sdc_min - 1, SchedulingFailureBehavior()).ok());
     }
   }
+}
+
+TEST_F(MinimumClockPeriodTest,
+       ComputeCriticalPathRejectsNegativeAndOverflowingDelays) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(32));
+  BValue a = fb.Not(x, SourceInfo(), "a");
+  BValue b = fb.Negate(a, SourceInfo(), "b");
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(b));
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduleGraph graph, ScheduleGraph::Create(f, {}));
+
+  MapDelayEstimator negative_delay({{a.node(), -1}});
+  EXPECT_THAT(ComputeCriticalPath(graph, negative_delay),
+              absl_testing::StatusIs(absl::StatusCode::kInvalidArgument));
+
+  constexpr int64_t kHalfMaxPlus = std::numeric_limits<int64_t>::max() / 2 + 10;
+  MapDelayEstimator overflowing_delay(
+      {{a.node(), kHalfMaxPlus}, {b.node(), kHalfMaxPlus}});
+  EXPECT_THAT(ComputeCriticalPath(graph, overflowing_delay),
+              absl_testing::StatusIs(absl::StatusCode::kInvalidArgument));
 }
 
 }  // namespace

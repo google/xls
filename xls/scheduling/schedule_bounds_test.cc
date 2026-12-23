@@ -1717,6 +1717,27 @@ TEST_F(ScheduleBoundsTest, TightenLastStageDeterministicErrorOrder) {
       StatusIs(absl::StatusCode::kResourceExhausted, testing::HasSubstr("a")));
 }
 
+TEST_F(ScheduleBoundsTest, InCycleDelayOverflowAdvancesToNextCycle) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(32));
+  BValue a = fb.Not(x, SourceInfo(), "a");
+  BValue b = fb.Negate(a, SourceInfo(), "b");
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(b));
+
+  constexpr int64_t kHalfMaxPlus = std::numeric_limits<int64_t>::max() / 2 + 10;
+  ControllableDelayEstimator delay;
+  delay.SetDelay(Op::kParam, 0);
+  delay.SetDelay(Op::kNot, kHalfMaxPlus);
+  delay.SetDelay(Op::kNeg, kHalfMaxPlus);
+
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduleBounds bounds,
+                           ScheduleBounds::ComputeAsapAndAlapBounds(
+                               f, /*clock_period_ps=*/kHalfMaxPlus, delay));
+  EXPECT_EQ(bounds.lb(a.node()), 0);
+  EXPECT_EQ(bounds.lb(b.node()), 1);
+}
+
 }  // namespace
 }  // namespace sched
 }  // namespace xls

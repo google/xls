@@ -676,6 +676,18 @@ absl::StatusOr<BoundPropagationResult> PropagateGenericBounds(
         continue;
       }
       XLS_ASSIGN_OR_RETURN(int64_t operand_delay, get_delay(operand));
+      if (operand_delay < 0) {
+        return absl::InvalidArgumentError(
+            absl::StrFormat("Node %s has a negative delay (%dps)",
+                            operand.node->GetName(), operand_delay));
+      }
+      SaturatedResult<int64_t> operand_end_delay =
+          SaturatingAdd(in_cycle_delay.at(operand.node), operand_delay);
+      if (operand_end_delay.did_overflow) {
+        return absl::InvalidArgumentError(
+            absl::StrFormat("In-cycle delay at node %s overflows int64_t",
+                            operand.node->GetName()));
+      }
       if (operand_cb > node_cb) {
         VLOG(4) << absl::StreamFormat(
             "    tightened bound to %d because of operand %s", operand_cb,
@@ -683,23 +695,31 @@ absl::StatusOr<BoundPropagationResult> PropagateGenericBounds(
         XLS_RETURN_IF_ERROR(TightenBound(node_cb, operand_cb));
         set_parent(node.node, operand.node);
         changed = true;
-        node_in_cycle_delay = in_cycle_delay.at(operand.node) + operand_delay;
+        node_in_cycle_delay = operand_end_delay.result;
         origin_node = delay_origin.at(operand.node);
         continue;
       }
-      int64_t candidate_delay = in_cycle_delay.at(operand.node) + operand_delay;
+      int64_t candidate_delay = operand_end_delay.result;
       if (candidate_delay > node_in_cycle_delay) {
         node_in_cycle_delay = candidate_delay;
         origin_node = delay_origin.at(operand.node);
       }
     }
     XLS_ASSIGN_OR_RETURN(int64_t node_delay, get_delay(node));
+    if (node_delay < 0) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("Node %s has a negative delay (%dps)",
+                          node.node->GetName(), node_delay));
+    }
     if (node_delay > clock_period_ps) {
       return absl::ResourceExhaustedError(absl::StrFormat(
           "Node %s has a greater delay (%dps) than the clock period (%dps)",
           node.node->GetName(), node_delay, clock_period_ps));
     }
-    if (node_in_cycle_delay + node_delay > clock_period_ps) {
+    SaturatedResult<int64_t> total_in_cycle_delay =
+        SaturatingAdd(node_in_cycle_delay, node_delay);
+    if (total_in_cycle_delay.did_overflow ||
+        total_in_cycle_delay.result > clock_period_ps) {
       // Node does not fit in this cycle. Move to next cycle.
       int64_t next_cycle = ClampedAdd(node_cb, 1, max_upper_bound);
       VLOG(4) << "    overflows clock period, tightened bound to "

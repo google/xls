@@ -319,5 +319,59 @@ TEST_F(SchedulingOptionsTest, SchedulingOptionsExtensionRoundTrip) {
   EXPECT_EQ(ext->options().pipeline_stages(), 4);
 }
 
+TEST_F(SchedulingOptionsTest, RejectsNegativeSchedulingOptionFlags) {
+  auto expect_invalid = [](const SchedulingOptionsFlagsProto& proto) {
+    EXPECT_THAT(SetUpSchedulingOptions(proto, /*p=*/nullptr),
+                StatusIs(absl::StatusCode::kInvalidArgument));
+  };
+
+  {
+    SchedulingOptionsFlagsProto proto;
+    proto.set_pipeline_stages(-1);
+    expect_invalid(proto);
+  }
+  {
+    SchedulingOptionsFlagsProto proto;
+    proto.set_clock_period_ps(-1);
+    expect_invalid(proto);
+  }
+  {
+    SchedulingOptionsFlagsProto proto;
+    proto.set_clock_margin_percent(-1);
+    expect_invalid(proto);
+  }
+  {
+    SchedulingOptionsFlagsProto proto;
+    proto.set_period_relaxation_percent(-1);
+    expect_invalid(proto);
+  }
+  {
+    SchedulingOptionsFlagsProto proto;
+    proto.set_additional_input_delay_ps(-1);
+    expect_invalid(proto);
+  }
+  {
+    SchedulingOptionsFlagsProto proto;
+    proto.set_additional_output_delay_ps(-1);
+    expect_invalid(proto);
+  }
+  {
+    SchedulingOptionsFlagsProto proto;
+    (*proto.mutable_additional_channel_delay_ps())["ch"] = -1;
+    expect_invalid(proto);
+  }
+  {
+    SchedulingOptionsFlagsProto proto;
+    proto.set_ffi_fallback_delay_ps(-1);
+    expect_invalid(proto);
+  }
+  {
+    // Negative worst_case_throughput is explicitly supported.
+    SchedulingOptionsFlagsProto proto;
+    proto.set_worst_case_throughput(-1);
+    XLS_EXPECT_OK(SetUpSchedulingOptions(proto, /*p=*/nullptr));
+  }
+}
+
 }  // namespace
 }  // namespace xls

@@ -23,6 +23,8 @@
 #include "gtest/gtest.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
+#include "absl/status/status.h"
+#include "absl/status/status_matchers.h"
 #include "absl/status/statusor.h"
 #include "xls/common/status/matchers.h"
 #include "xls/estimators/delay_model/delay_estimator.h"
@@ -366,6 +368,27 @@ TEST_F(SdcUtilTest,
   EXPECT_THAT(constraints3.at(a.node()), IsEmpty());
   EXPECT_THAT(constraints3.at(m.node()), ElementsAre(q.node()));
   EXPECT_THAT(constraints3.at(q.node()), IsEmpty());
+}
+
+TEST_F(SdcUtilTest, ComputeNodeDelaysRejectsNegativeDelay) {
+  class NegativeDelayEstimator : public DelayEstimator {
+   public:
+    NegativeDelayEstimator() : DelayEstimator("negative") {}
+    absl::StatusOr<int64_t> GetOperationDelayInPs(Node* node) const override {
+      return -1;
+    }
+  };
+
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(32));
+  BValue a = fb.Not(x, SourceInfo(), "a");
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(a));
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduleGraph graph, ScheduleGraph::Create(f, {}));
+
+  NegativeDelayEstimator negative_delay;
+  EXPECT_THAT(ComputeNodeDelays(graph, negative_delay),
+              absl_testing::StatusIs(absl::StatusCode::kInvalidArgument));
 }
 
 }  // namespace

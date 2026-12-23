@@ -56,8 +56,13 @@ absl::StatusOr<absl::flat_hash_map<Node*, int64_t>> ComputeNodeDelays(
     if (IsUntimed(node) || schedule_node.is_dead_after_synthesis) {
       result[node] = 0;
     } else {
-      XLS_ASSIGN_OR_RETURN(result[node],
+      XLS_ASSIGN_OR_RETURN(int64_t node_delay,
                            delay_estimator.GetOperationDelayInPs(node));
+      if (node_delay < 0) {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "Node %s has negative delay (%dps)", node->GetName(), node_delay));
+      }
+      result[node] = node_delay;
     }
   }
   return result;
