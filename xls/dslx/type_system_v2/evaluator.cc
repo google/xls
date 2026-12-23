@@ -34,7 +34,6 @@
 #include "xls/dslx/type_system_v2/inference_table_converter.h"
 #include "xls/dslx/type_system_v2/type_annotation_utils.h"
 #include "xls/dslx/type_system_v2/type_system_tracer.h"
-#include "xls/dslx/warning_collector.h"
 
 namespace xls::dslx {
 namespace {
@@ -42,12 +41,10 @@ namespace {
 class EvaluatorImpl : public Evaluator {
  public:
   EvaluatorImpl(InferenceTable& table, Module& module, ImportData& import_data,
-                WarningCollector& warning_collector,
                 InferenceTableConverter& converter, TypeSystemTracer& tracer)
       : table_(table),
         module_(module),
         import_data_(import_data),
-        warning_collector_(warning_collector),
         converter_(converter),
         tracer_(tracer) {}
 
@@ -138,7 +135,7 @@ class EvaluatorImpl : public Evaluator {
     XLS_ASSIGN_OR_RETURN(
         InterpValue result,
         ConstexprEvaluator::EvaluateToValue(
-            &import_data_, type_info, &warning_collector_,
+            &import_data_, type_info, &import_data_.typecheck_warnings(),
             table_.GetParametricEnv(parametric_context), expr, warn_rollover));
     VLOG(7) << "Evaluation result for: " << expr->ToString()
             << " in context: " << ToString(parametric_context)
@@ -205,7 +202,6 @@ class EvaluatorImpl : public Evaluator {
   InferenceTable& table_;
   Module& module_;
   ImportData& import_data_;
-  WarningCollector& warning_collector_;
   InferenceTableConverter& converter_;
   TypeSystemTracer& tracer_;
 };
@@ -215,11 +211,10 @@ class EvaluatorImpl : public Evaluator {
 std::unique_ptr<Evaluator> CreateEvaluator(InferenceTable& table,
                                            Module& module,
                                            ImportData& import_data,
-                                           WarningCollector& warning_collector,
                                            InferenceTableConverter& converter,
                                            TypeSystemTracer& tracer) {
-  return std::make_unique<EvaluatorImpl>(table, module, import_data,
-                                         warning_collector, converter, tracer);
+  return std::make_unique<EvaluatorImpl>(table, module, import_data, converter,
+                                         tracer);
 }
 
 }  // namespace xls::dslx

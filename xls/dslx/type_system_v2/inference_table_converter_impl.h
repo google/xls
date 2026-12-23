@@ -29,16 +29,15 @@
 #include "xls/dslx/type_system_v2/trait_deriver.h"
 #include "xls/dslx/type_system_v2/type_inference_error_handler.h"
 #include "xls/dslx/type_system_v2/type_system_tracer.h"
-#include "xls/dslx/warning_collector.h"
 
 namespace xls::dslx {
 
-// Creates an InferenceTableConverter for the given module.
+// Creates an InferenceTableConverter for the given module. Use the converter
+// within an ImportData::ScopedTypecheckWarnings scope.
 absl::StatusOr<std::unique_ptr<InferenceTableConverter>>
 CreateInferenceTableConverter(
     InferenceTable& table, Module& module, ImportData& import_data,
-    WarningCollector& warning_collector, const FileTable& file_table,
-    std::unique_ptr<TypeSystemTracer> tracer,
+    const FileTable& file_table, std::unique_ptr<TypeSystemTracer> tracer,
     std::unique_ptr<SemanticsAnalysis> semantics_analysis,
     TypeInferenceErrorHandler error_handler,
     absl::optional_ref<TraitDeriver> trait_deriver);

@@ -29,7 +29,6 @@
 #include "xls/dslx/type_system_v2/inference_table_converter.h"
 #include "xls/dslx/type_system_v2/parametric_struct_instantiator.h"
 #include "xls/dslx/type_system_v2/type_system_tracer.h"
-#include "xls/dslx/warning_collector.h"
 
 namespace xls::dslx {
 
@@ -53,8 +52,8 @@ class ConstantCollector {
 // module (though currently the collector is stateless).
 std::unique_ptr<ConstantCollector> CreateConstantCollector(
     InferenceTable& table, Module& module, ImportData& import_data,
-    WarningCollector& warning_collector, const FileTable& file_table,
-    InferenceTableConverter& converter, Evaluator& evaluator,
+    const FileTable& file_table, InferenceTableConverter& converter,
+    Evaluator& evaluator,
     ParametricStructInstantiator& parametric_struct_instantiator,
     TypeSystemTracer& tracer);
 

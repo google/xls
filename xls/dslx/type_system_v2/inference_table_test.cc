@@ -68,10 +68,12 @@ class InferenceTableTest : public ::testing::Test {
   }
 
   absl::StatusOr<TypeInfo*> ConvertTableToTypeInfo() {
+    ImportData::ScopedTypecheckWarnings warning_scope(*import_data_,
+                                                      *warning_collector_);
     XLS_ASSIGN_OR_RETURN(
         std::unique_ptr<InferenceTableConverter> converter,
         CreateInferenceTableConverter(
-            *table_, *module_, *import_data_, *warning_collector_, file_table_,
+            *table_, *module_, *import_data_, file_table_,
             TypeSystemTracer::Create(/*active=*/false),
             /*semantics_analysis=*/nullptr, /*error_handler=*/nullptr,
             /*trait_deriver=*/std::nullopt));
@@ -720,10 +722,12 @@ TEST_F(InferenceTableTest, CachingForCanonicalizedParametricContext) {
 
 TEST_F(InferenceTableTest, ConcretizeAnyTypeAnnotationProducesPositionalError) {
   ParseAndInitModuleAndTable("const X = 1;");
+  ImportData::ScopedTypecheckWarnings warning_scope(*import_data_,
+                                                    *warning_collector_);
   XLS_ASSERT_OK_AND_ASSIGN(
       std::unique_ptr<InferenceTableConverter> converter,
       CreateInferenceTableConverter(
-          *table_, *module_, *import_data_, *warning_collector_, file_table_,
+          *table_, *module_, *import_data_, file_table_,
           TypeSystemTracer::Create(/*active=*/false),
           /*semantics_analysis=*/nullptr, /*error_handler=*/nullptr,
           /*trait_deriver=*/std::nullopt));

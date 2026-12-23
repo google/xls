@@ -29,6 +29,7 @@
 #include "absl/base/casts.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
+#include "absl/log/check.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/str_join.h"
@@ -263,6 +264,32 @@ class ImportData {
   // Returns whether an `InferenceTable` for the corpus has been created yet.
   bool HasInferenceTable() const { return inference_table_ != nullptr; }
 
+  // Cached converters can specialize a function long after its module was
+  // imported. Bind warnings for the duration of a typecheck, including any
+  // recursive imports, and restore the enclosing collector on return.
+  class [[nodiscard]] ScopedTypecheckWarnings {
+   public:
+    ScopedTypecheckWarnings(ImportData& import_data, WarningCollector& warnings)
+        : import_data_(import_data),
+          previous_(import_data.typecheck_warnings_) {
+      import_data_.typecheck_warnings_ = &warnings;
+    }
+    ScopedTypecheckWarnings(const ScopedTypecheckWarnings&) = delete;
+    ScopedTypecheckWarnings& operator=(const ScopedTypecheckWarnings&) = delete;
+    ~ScopedTypecheckWarnings() { import_data_.typecheck_warnings_ = previous_; }
+
+   private:
+    ImportData& import_data_;
+    WarningCollector* const previous_;
+  };
+
+  // Only valid inside ScopedTypecheckWarnings. Cached objects must look up
+  // the current collector at the point of use.
+  WarningCollector& typecheck_warnings() {
+    CHECK(typecheck_warnings_ != nullptr);
+    return *typecheck_warnings_;
+  }
+
   // Sets the `InferenceTableConverter` for the given module. This is for use by
   // type inference v2 during the process of typechecking a corpus.
   void SetInferenceTableConverter(Module* module,
@@ -452,6 +479,7 @@ class ImportData {
   std::vector<ImportRecord> importer_stack_;
 
   // Cross-module state used by type inference v2.
+  WarningCollector* typecheck_warnings_ = nullptr;
   std::unique_ptr<InferenceTable> inference_table_;
   absl::flat_hash_map<Module*, InferenceTableConverter*>
       module_to_inference_table_converter_;
