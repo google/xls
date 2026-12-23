@@ -1190,30 +1190,20 @@ inline std::vector<std::unique_ptr<Type>> CloneToUnique(
   return result;
 }
 
-inline bool IsBitsConstructor(const Type& t) {
-  return dynamic_cast<const BitsConstructorType*>(&t) != nullptr;
-}
+// Returns true for an unsized bits constructor such as `xN[true]`.
+bool IsBitsConstructor(const Type& t);
 
-// Returns whether `t` is an array that wraps a `BitsConstructorType` as its
-// element type -- this indicates it is a value with signedness (from the
-// element type) as well as size (from the array dimension).
-inline bool IsArrayOfBitsConstructor(
-    const Type& t, const BitsConstructorType** elem_type_out = nullptr) {
-  if (auto* a = dynamic_cast<const ArrayType*>(&t)) {
-    if (auto* bc =
-            dynamic_cast<const BitsConstructorType*>(&a->element_type())) {
-      if (elem_type_out != nullptr) {
-        *elem_type_out = bc;
-      }
-      return true;
-    }
-  }
-  return false;
-}
+// Recognizes the ArrayType representation of `xN[S][N]`. The immediate
+// element is a bits constructor carrying the signedness S. The array
+// dimension is the width N of a single bits value.
+//
+// On success, writes the element's address to elem_type_out if requested.
+// Leaves the output unchanged on failure.
+bool IsArrayOfBitsConstructor(
+    const Type& t, const BitsConstructorType** elem_type_out = nullptr);
 
-// This predicate should be used when we want to know if a type is effectively a
-// bits type -- this includes either the bits type itself or a sized array of
-// bits-constructor type.
+// Returns true for both representations of a single bits value, such as
+// `s16` and `xN[true][16]`. Returns false for `u8[2]` and `xN[true][8][2]`.
 bool IsBitsLike(const Type& t);
 
 struct BitsLikeProperties {
