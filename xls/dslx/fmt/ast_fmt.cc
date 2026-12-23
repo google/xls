@@ -972,20 +972,20 @@ Pos Formatter::AdvanceAfterItem(const Pos& item_limit, bool is_verbatim,
 
 DocRef Formatter::FormatSingleStatementBlockInline(const StatementBlock& n,
                                                    bool add_curls) {
-  std::vector<DocRef> pieces;
-  if (add_curls) {
-    pieces = {arena_.ocurl(), arena_.break1()};
+  DocRef stmt_doc =
+      FormatStatement(*n.statements()[0], /*trailing_semi=*/n.trailing_semi());
+  DocRef stmt_group = arena_.MakeGroup(stmt_doc);
+  if (!add_curls) {
+    return arena_.MakeFlatChoice(stmt_group, arena_.MakeNest(stmt_group));
   }
-
-  pieces.push_back(
-      FormatStatement(*n.statements()[0], /*trailing_semi=*/n.trailing_semi()));
-
-  if (add_curls) {
-    pieces.push_back(arena_.break1());
-    pieces.push_back(arena_.ccurl());
-  }
-  DocRef block_group = ConcatNGroup(arena_, pieces);
-  return arena_.MakeFlatChoice(block_group, arena_.MakeNest(block_group));
+  DocRef flat_body =
+      ConcatN(arena_, {arena_.space(), stmt_doc, arena_.space()});
+  DocRef break_body = ConcatN(
+      arena_,
+      {arena_.hard_line(), arena_.MakeNest(stmt_group), arena_.hard_line()});
+  return ConcatNGroup(
+      arena_, {arena_.ocurl(), arena_.MakeFlatChoice(flat_body, break_body),
+               arena_.ccurl()});
 }
 
 // Note: we only add leading/trailing spaces in the block if add_curls is true.

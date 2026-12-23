@@ -3551,6 +3551,64 @@ fn f(input_float: float32::F32) -> float32::F32 {
 )");
 }
 
+// Regression test for https://github.com/google/xls/issues/2302
+TEST_F(ModuleFmtTest, SingleStatementBracedBlockInMatchArm) {
+  const std::string_view kWant = R"(import float32;
+
+fn foo(src: float32::F32) -> u32 {
+    let long_name_long_name_long_name_long_name_long_name_long_name_long_name = true;
+    match float32::tag(src) {
+        float32::FloatTag::NAN => { u32:0 },
+        float32::FloatTag::NORMAL => {
+            if long_name_long_name_long_name_long_name_long_name_long_name_long_name {
+                u32:0
+            } else {
+                u32:0
+            }
+        },
+    }
+}
+)";
+  DoFmt(std::string(kWant));
+  DoFmt(R"(import float32;
+
+fn foo(src: float32::F32) -> u32 {
+    let long_name_long_name_long_name_long_name_long_name_long_name_long_name = true;
+    match float32::tag(src) {
+        float32::FloatTag::NAN => { u32:0 },
+        float32::FloatTag::NORMAL => {
+            if long_name_long_name_long_name_long_name_long_name_long_name_long_name {
+                u32:0
+            } else {
+                u32:0
+            }
+            },
+    }
+}
+)",
+        kWant);
+}
+
+TEST_F(ModuleFmtTest, SingleStatementBracedBlockStandaloneAndLet) {
+  DoFmt(R"(fn foo(cond: bool) -> u32 {
+    let x = {
+        for (i, acc): (u32, u32) in u32:0..u32:4 {
+            acc + i
+        }(u32:0)
+    };
+    {
+        if cond {
+            x
+        } else if x > u32:0 {
+            u32:1
+        } else {
+            u32:0
+        }
+    }
+}
+)");
+}
+
 TEST_F(ModuleFmtTest, ProcCallFarRhs) {
   DoFmt(
       R"(struct DelayState {}

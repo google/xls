@@ -437,23 +437,23 @@ pub fn deeply_nested_stress(seed: u8) -> u32 {
                                     _ => {
                                         let fallback = {
                                             if seed > 4 { acc + (seed as u32) } else { acc + 7 }
-                                            };
+                                        };
                                         fallback
                                     },
                                 }
                             } else {
                                 acc + 3
                             }
-                            };
+                        };
                         step
                     }(0)
-                    },
+                },
                 _ => { if seed == 255 { 0 } else { (seed as u32) + 11 } },
             }
         } else {
             999
         }
-        };
+    };
     outer
 }
 

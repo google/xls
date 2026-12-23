@@ -467,7 +467,7 @@ pub fn convert_to_float_using_round_ties_to_even
                     rounded
                 },
             }
-            },
+        },
     };
 
     // We now discard the leading 1 in the normalized significand (however, when
