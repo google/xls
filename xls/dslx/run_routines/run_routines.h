@@ -298,17 +298,14 @@ absl::StatusOr<ParseAndProveResult> ParseAndProve(
     std::string_view filename, const ParseAndProveOptions& options);
 
 struct QuickCheckResults {
+  // Full IR argument lists, including the token and activation bit if needed.
   std::vector<std::vector<Value>> arg_sets;
+  // The boolean property result for each argument list.
   std::vector<Value> results;
 };
 
-// JIT-compiles the given xls_function and invokes it with num_tests randomly
-// generated arguments -- returns `([argset, ...], [results, ...])` (i.e. in
-// structure-of-array style).
-//
-// xls_function is a predicate we're trying to find evidence to falsify, so if
-// this finds an example that falsifies the predicate, we early-return (i.e. the
-// length of the returned vectors may be < 1000).
+// Tests the property with randomized or exhaustive DSLX arguments, stopping
+// at the first falsifying example.
 absl::StatusOr<QuickCheckResults> DoQuickCheck(
     bool requires_implicit_token, dslx::FunctionType* dslx_fn_type,
     xls::Function* ir_function, std::string_view ir_name,

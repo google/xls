@@ -19,7 +19,6 @@
 #include <algorithm>
 #include <cstdint>
 #include <ctime>
-#include <functional>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -34,6 +33,7 @@
 #include "absl/container/flat_hash_map.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
+#include "absl/random/distributions.h"
 #include "absl/status/status.h"
 #include "absl/status/status_builder.h"
 #include "absl/status/statusor.h"
@@ -400,46 +400,101 @@ static bool TestMatchesFilter(std::string_view test_name,
 //
 // Precondition: tuple_type->GetFlatBitCount() must be <= 64 so we have enough
 // data in `i` to populate it.
-static std::vector<Value> MakeFromUint64(xls::TupleType* tuple_type,
-                                         uint64_t i) {
+static absl::StatusOr<std::vector<Value>> MakeFromUint64(
+    xls::TupleType* tuple_type, uint64_t i) {
   // We turn the uint64_t contents into a bit vector of the flat bit count of
   // the tuple type and populate that tuple type from the bit string.
   InlineBitmap bitmap =
       InlineBitmap::FromWord(i, tuple_type->GetFlatBitCount());
   BitmapView view(bitmap);
   Value value = ZeroOfType(tuple_type);
-  CHECK_OK(value.PopulateFrom(view));
-  return value.GetElements().value();
-};
-
-static bool ValueIsValid(const Value& value, const Type& type) {
-  if (type.IsEnum()) {
-    const EnumType& enum_type = dynamic_cast<const EnumType&>(type);
-    // Check the the bits value is contained within the enum's members.
-    BitsType underlying_type(enum_type.is_signed(), enum_type.size());
-    InterpValue interp_value =
-        ValueToInterpValue(value, &underlying_type).value();
-    return absl::c_contains(enum_type.AsEnum().members(), interp_value);
-  }
-  // All other values should be valid for their type by construction (i.e. we
-  // would have generated them of the correct size and don't have any sparsity
-  // in what is accepted).
-  return true;
+  XLS_RETURN_IF_ERROR(value.PopulateFrom(view));
+  return value.GetElements();
 }
 
-// Returns true if all the values are valid for the given type. Types like enums
-// may not accept all valid values.
+static bool ValueIsValid(const Value& value, const Type& type);
+
+// Both DSLX tuples and structs lower to IR tuples in member order.
 static bool ValuesAreValid(absl::Span<const Value> values,
-                           absl::Span<const Type* const> types) {
+                           absl::Span<const std::unique_ptr<Type>> types) {
   CHECK_EQ(values.size(), types.size());
   for (int64_t i = 0; i < values.size(); ++i) {
-    const Value& value = values[i];
-    const Type& type = *types[i];
-    if (!ValueIsValid(value, type)) {
+    if (!ValueIsValid(values[i], *types[i])) {
       return false;
     }
   }
   return true;
+}
+
+static bool ValueIsValid(const Value& value, const Type& type) {
+  // The IR shape is correct by construction, but enum encodings can be sparse.
+  if (!type.HasEnum()) {
+    return true;
+  }
+  if (type.IsEnum()) {
+    const EnumType& enum_type = type.AsEnum();
+    return absl::c_contains(
+        enum_type.members(),
+        InterpValue::MakeBits(enum_type.is_signed(), value.bits()));
+  }
+  if (type.IsArray()) {
+    const Type& element_type = type.AsArray().element_type();
+    return absl::c_all_of(value.elements(), [&](const Value& element) {
+      return ValueIsValid(element, element_type);
+    });
+  }
+  if (type.IsTuple()) {
+    return ValuesAreValid(value.elements(), type.AsTuple().members());
+  }
+  if (type.IsStruct()) {
+    return ValuesAreValid(value.elements(), type.AsStruct().members());
+  }
+  return false;
+}
+
+// Sample enum members directly: rejecting whole random arguments can exhaust
+// the test budget even for a small array of sparse enums.
+static absl::StatusOr<Value> RandomQuickCheckValue(xls::Type* ir_type,
+                                                   const Type& type,
+                                                   std::minstd_rand& rng) {
+  if (!type.HasEnum()) {
+    return RandomValue(ir_type, rng);
+  }
+  if (type.IsEnum()) {
+    const std::vector<InterpValue>& members = type.AsEnum().members();
+    if (members.empty()) {
+      // No encoding is valid. Let ValuesAreValid reject the sample as usual.
+      return ZeroOfType(ir_type);
+    }
+    int64_t index = absl::Uniform<int64_t>(rng, 0, members.size());
+    return members[index].ConvertToIr();
+  }
+  std::vector<Value> elements;
+  if (type.IsArray()) {
+    XLS_ASSIGN_OR_RETURN(xls::ArrayType * array_type, ir_type->AsArray());
+    const Type& element_type = type.AsArray().element_type();
+    elements.reserve(array_type->size());
+    for (int64_t i = 0; i < array_type->size(); ++i) {
+      XLS_ASSIGN_OR_RETURN(
+          Value element,
+          RandomQuickCheckValue(array_type->element_type(), element_type, rng));
+      elements.push_back(std::move(element));
+    }
+    return Value::ArrayOwned(std::move(elements));
+  }
+  XLS_RET_CHECK(type.IsTuple() || type.IsStruct()) << type;
+  XLS_ASSIGN_OR_RETURN(xls::TupleType * tuple_type, ir_type->AsTuple());
+  const std::vector<std::unique_ptr<Type>>& members =
+      type.IsTuple() ? type.AsTuple().members() : type.AsStruct().members();
+  XLS_RET_CHECK_EQ(tuple_type->size(), members.size());
+  elements.reserve(members.size());
+  for (int64_t i = 0; i < members.size(); ++i) {
+    XLS_ASSIGN_OR_RETURN(
+        Value element,
+        RandomQuickCheckValue(tuple_type->element_type(i), *members[i], rng));
+    elements.push_back(std::move(element));
+  }
+  return Value::TupleOwned(std::move(elements));
 }
 
 absl::StatusOr<QuickCheckResults> DoQuickCheck(
@@ -449,11 +504,19 @@ absl::StatusOr<QuickCheckResults> DoQuickCheck(
     QuickCheckTestCases test_cases) {
   QuickCheckResults results;
   std::minstd_rand rng_engine(seed);
-  xls::TupleType* ir_param_tuple = ir_function->package()->GetTupleType(
-      ir_function->GetType()->parameters());
+
+  // The token and activation bit are calling-convention details, not part of
+  // the QuickCheck domain or the seeded random stream.
+  const int64_t implicit_count = requires_implicit_token ? 2 : 0;
+  absl::Span<xls::Type* const> ir_params = ir_function->GetType()->parameters();
+  const std::vector<std::unique_ptr<Type>>& dslx_params =
+      dslx_fn_type->params();
+  XLS_RET_CHECK_EQ(ir_params.size(), dslx_params.size() + implicit_count);
+  ir_params.remove_prefix(implicit_count);
+  xls::TupleType* ir_param_tuple =
+      ir_function->package()->GetTupleType(ir_params);
 
   int64_t num_tests;
-  std::function<std::vector<Value>(int64_t)> make_arg_set;
   switch (test_cases.tag()) {
     case QuickCheckTestCasesTag::kExhaustive: {
       int64_t parameter_bit_count = ir_param_tuple->GetFlatBitCount();
@@ -465,50 +528,34 @@ absl::StatusOr<QuickCheckResults> DoQuickCheck(
                             ir_function->name(), parameter_bit_count));
       }
       num_tests = int64_t{1} << parameter_bit_count;
-      make_arg_set = [&](int64_t i) {
-        return MakeFromUint64(ir_param_tuple, i);
-      };
       break;
     }
     case QuickCheckTestCasesTag::kCounted:
       num_tests =
           test_cases.count().value_or(QuickCheckTestCases::kDefaultTestCount);
-      make_arg_set = [&](int64_t) {
-        return RandomFunctionArguments(ir_function, rng_engine);
-      };
       break;
   }
 
-  std::unique_ptr<dslx::TokenType> token_type;
-  std::unique_ptr<dslx::BitsType> bool_type;
-  std::vector<const dslx::Type*> dslx_param_types;
-  if (requires_implicit_token) {
-    token_type = std::make_unique<dslx::TokenType>();
-    bool_type = std::make_unique<dslx::BitsType>(false, 1);
-    dslx_param_types.push_back(token_type.get());
-    dslx_param_types.push_back(bool_type.get());
-  }
-  for (const std::unique_ptr<dslx::Type>& type : dslx_fn_type->params()) {
-    dslx_param_types.push_back(type.get());
-  }
-
-  // Check that, after we've accounted for the potential implicit-token calling
-  // convention, the number of IR function parameters and DSLX parameters line
-  // up.
-  XLS_RET_CHECK_EQ(ir_param_tuple->size(), dslx_param_types.size())
-      << "IR param tuple size should match DSLX param types size";
-
-  for (int i = 0; i < num_tests; i++) {
-    {
-      std::vector<Value> arg_set = make_arg_set(i);
-      if (!ValuesAreValid(arg_set, dslx_param_types)) {
-        // Note: if we reject an argument set, it counts as a test case -- this
-        // makes sense for exhaustive mode but less sense for randomized mode,
-        // we may want those to operate slightly differently.
-        continue;
+  for (int64_t i = 0; i < num_tests; ++i) {
+    std::vector<Value> arg_set;
+    if (test_cases.tag() == QuickCheckTestCasesTag::kExhaustive) {
+      XLS_ASSIGN_OR_RETURN(arg_set, MakeFromUint64(ir_param_tuple, i));
+    } else {
+      arg_set.reserve(ir_params.size() + implicit_count);
+      for (int64_t j = 0; j < ir_params.size(); ++j) {
+        XLS_ASSIGN_OR_RETURN(
+            Value arg,
+            RandomQuickCheckValue(ir_params[j], *dslx_params[j], rng_engine));
+        arg_set.push_back(std::move(arg));
       }
-      results.arg_sets.push_back(std::move(arg_set));
     }
+    if (!ValuesAreValid(arg_set, dslx_params)) {
+      continue;
+    }
+    if (requires_implicit_token) {
+      arg_set.insert(arg_set.begin(), {Value::Token(), Value::Bool(true)});
+    }
+    results.arg_sets.push_back(std::move(arg_set));
 
     // TODO(https://github.com/google/xls/issues/506): 2021-10-15
     // Assertion failures should work out, but we should consciously decide
@@ -521,19 +568,20 @@ absl::StatusOr<QuickCheckResults> DoQuickCheck(
 
     // In the case of an implicit token signature we get (token, bool) as the
     // result of the quickcheck'd function, so we unbox the boolean here.
-    if (result.IsTuple()) {
-      result = result.elements()[1];
-      XLS_RET_CHECK(result.IsBits());
+    if (requires_implicit_token) {
+      XLS_RET_CHECK(result.IsTuple() && result.size() == 2);
+      XLS_RET_CHECK(result.element(0).IsToken());
     }
-
-    XLS_RET_CHECK(result.IsBits())
+    const Value& predicate =
+        requires_implicit_token ? result.element(1) : result;
+    XLS_RET_CHECK(predicate.IsBits())
         << "quickcheck properties must return `bool`, should be validated by "
            "type checking; got: "
-        << result;
+        << predicate;
 
-    results.results.push_back(result);
+    results.results.push_back(predicate);
 
-    if (result.IsAllZeros()) {
+    if (predicate.IsAllZeros()) {
       // We were able to falsify the xls_function (predicate), bail out early
       // and present this evidence.
       break;
