@@ -16,15 +16,29 @@
 
 #include <string>
 #include <string_view>
+#include <utility>
 
+#include "gmock/gmock.h"
 #include "gtest/gtest.h"
+#include "absl/status/status.h"
+#include "absl/status/status_matchers.h"
 #include "xls/codegen/codegen_options.h"
+#include "xls/codegen_v_1_5/block_conversion_pass.h"
 #include "xls/codegen_v_1_5/pass_test_base.h"
 #include "xls/common/status/matchers.h"
+#include "xls/ir/function.h"
+#include "xls/ir/function_builder.h"
+#include "xls/ir/node.h"
+#include "xls/ir/verifier.h"
+#include "xls/passes/pass_base.h"
+#include "xls/scheduling/pipeline_schedule.pb.h"
 #include "xls/scheduling/scheduling_options.h"
 
 namespace xls::codegen {
 namespace {
+
+using ::absl_testing::StatusIs;
+using ::testing::HasSubstr;
 
 class SchedulingPassTest : public PassTestBase<SchedulingPass> {
  protected:
@@ -159,6 +173,86 @@ top proc __test__P_0_next(__state: bits[32], init={0}) {
                               SchedulingOptions().pipeline_stages(2)));
 
   ExpectEqualToGoldenFile(output);
+}
+
+TEST_F(SchedulingPassTest, InvalidScheduleLeavesPackageIntactAndDumpable) {
+  auto p = CreatePackage();
+  FunctionBuilder fb("top_fn", p.get());
+  BValue a = fb.Param("a", p->GetBitsType(8));
+  BValue b = fb.Param("b", p->GetBitsType(8));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * top,
+                           fb.BuildWithReturnValue(fb.Add(a, b)));
+  XLS_ASSERT_OK(p->SetTop(top));
+
+  PackageScheduleProto bad_schedule;
+  auto& fn_schedule = (*bad_schedule.mutable_schedules())["top_fn"];
+  fn_schedule.set_length(1);
+  fn_schedule.add_stages()->add_timed_nodes()->set_node("nonexistent_node");
+
+  BlockConversionPassOptions options{
+      .codegen_options = verilog::CodegenOptions(),
+      .package_schedule = std::move(bad_schedule),
+  };
+  PassResults results;
+  BlockConversionContext context;
+  EXPECT_THAT(SchedulingPass().Run(p.get(), options, &results, context),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("nonexistent_node")));
+
+  // Package must remain uncorrupted and dumpable after a failed schedule load.
+  EXPECT_FALSE(p->DumpIr().empty());
+  EXPECT_EQ(p->functions().size(), 1);
+  XLS_ASSERT_OK(VerifyPackage(p.get()));
+}
+
+TEST_F(SchedulingPassTest, InvalidScheduleLeavesEarlierValidFunctionIntact) {
+  auto p = CreatePackage();
+  FunctionBuilder valid_fb("valid_fn", p.get());
+  BValue v_a = valid_fb.Param("a", p->GetBitsType(8));
+  BValue v_b = valid_fb.Param("b", p->GetBitsType(8));
+  BValue v_sum = valid_fb.Add(v_a, v_b);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * valid_fn,
+                           valid_fb.BuildWithReturnValue(v_sum));
+
+  FunctionBuilder bad_fb("bad_fn", p.get());
+  BValue b_x = bad_fb.Param("x", p->GetBitsType(8));
+  BValue b_y = bad_fb.Param("y", p->GetBitsType(8));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * bad_fn,
+                           bad_fb.BuildWithReturnValue(bad_fb.Add(b_x, b_y)));
+  XLS_ASSERT_OK(p->SetTop(bad_fn));
+
+  PackageScheduleProto schedule;
+  auto& valid_schedule = (*schedule.mutable_schedules())["valid_fn"];
+  valid_schedule.set_length(1);
+  auto* valid_stage = valid_schedule.add_stages();
+  valid_stage->add_timed_nodes()->set_node(v_a.node()->GetName());
+  valid_stage->add_timed_nodes()->set_node(v_b.node()->GetName());
+  valid_stage->add_timed_nodes()->set_node(v_sum.node()->GetName());
+
+  auto& bad_schedule = (*schedule.mutable_schedules())["bad_fn"];
+  bad_schedule.set_length(1);
+  bad_schedule.add_stages()->add_timed_nodes()->set_node("nonexistent_node");
+
+  BlockConversionPassOptions options{
+      .codegen_options = verilog::CodegenOptions(),
+      .package_schedule = std::move(schedule),
+  };
+  PassResults results;
+  BlockConversionContext context;
+  EXPECT_THAT(SchedulingPass().Run(p.get(), options, &results, context),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("nonexistent_node")));
+
+  EXPECT_EQ(p->functions().size(), 2);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * remaining_valid,
+                           p->GetFunction("valid_fn"));
+  EXPECT_EQ(remaining_valid, valid_fn);
+  EXPECT_FALSE(remaining_valid->IsScheduled());
+  XLS_ASSERT_OK_AND_ASSIGN(Function * remaining_bad, p->GetFunction("bad_fn"));
+  EXPECT_EQ(remaining_bad, bad_fn);
+  EXPECT_FALSE(remaining_bad->IsScheduled());
+  EXPECT_FALSE(p->DumpIr().empty());
+  XLS_ASSERT_OK(VerifyPackage(p.get()));
 }
 
 }  // namespace

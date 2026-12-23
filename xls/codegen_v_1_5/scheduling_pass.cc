@@ -17,6 +17,8 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "absl/base/casts.h"
 #include "absl/container/flat_hash_map.h"
@@ -27,6 +29,7 @@
 #include "xls/common/status/ret_check.h"
 #include "xls/common/status/status_macros.h"
 #include "xls/ir/function.h"
+#include "xls/ir/function_base.h"
 #include "xls/ir/name_uniquer.h"
 #include "xls/ir/node.h"
 #include "xls/ir/package.h"
@@ -39,10 +42,23 @@
 namespace xls::codegen {
 namespace {
 
+bool ShouldConvertToScheduledIr(const FunctionBase* fb,
+                                const BlockConversionPassOptions& options) {
+  if (fb->IsFunction()) {
+    // Foreign functions are placeholders replaced late in codegen.
+    return !fb->ForeignFunctionData().has_value();
+  }
+  if (fb->IsProc()) {
+    return options.codegen_options.generate_combinational() ||
+           options.package_schedule.schedules().contains(fb->name());
+  }
+  return false;
+}
+
 template <typename ScheduledFunctionBase>
-absl::Status ScheduleNodes(const BlockConversionPassOptions& options,
-                           ScheduledFunctionBase* fb) {
-  if (options.codegen_options.generate_combinational()) {
+absl::Status ApplySchedule(ScheduledFunctionBase* fb,
+                           const std::optional<PipelineSchedule>& schedule) {
+  if (!schedule.has_value()) {
     fb->AddEmptyStages(1);
     for (Node* node : fb->nodes()) {
       XLS_ASSIGN_OR_RETURN(bool added, fb->AddNodeToStage(0, node));
@@ -52,14 +68,11 @@ absl::Status ScheduleNodes(const BlockConversionPassOptions& options,
     return absl::OkStatus();
   }
 
-  XLS_ASSIGN_OR_RETURN(
-      PipelineSchedule schedule,
-      PipelineSchedule::FromProto(fb, options.package_schedule));
-  fb->AddEmptyStages(schedule.length());
+  fb->AddEmptyStages(schedule->length());
   for (Node* node : fb->nodes()) {
-    if (schedule.IsScheduled(node)) {
+    if (schedule->IsScheduled(node)) {
       XLS_ASSIGN_OR_RETURN(bool added,
-                           fb->AddNodeToStage(schedule.cycle(node), node));
+                           fb->AddNodeToStage(schedule->cycle(node), node));
       XLS_RET_CHECK(added) << "Failed to add node to stage: "
                            << node->ToString();
     }
@@ -80,36 +93,47 @@ absl::StatusOr<bool> SchedulingPass::RunInternal(
         options.codegen_options.module_name().value_or((*top)->name()));
   }
 
+  // Parse and validate all schedules before mutating any FunctionBases so that
+  // errors leave the package intact.
+  struct ScheduledEntry {
+    FunctionBase* old_fb;
+    std::optional<PipelineSchedule> schedule;
+  };
+  std::vector<ScheduledEntry> to_schedule;
+  for (FunctionBase* old_fb : package->GetFunctionBases()) {
+    if (!ShouldConvertToScheduledIr(old_fb, options)) {
+      continue;
+    }
+    std::optional<PipelineSchedule> schedule;
+    if (!options.codegen_options.generate_combinational()) {
+      XLS_ASSIGN_OR_RETURN(schedule, PipelineSchedule::FromProto(
+                                         old_fb, options.package_schedule));
+    }
+    to_schedule.push_back({.old_fb = old_fb, .schedule = std::move(schedule)});
+  }
+
   // Original proc to `scheduled_proc`.
   absl::flat_hash_map<Proc*, Proc*> proc_map;
   bool changed = false;
 
-  for (FunctionBase* old_fb : package->GetFunctionBases()) {
+  for (const ScheduledEntry& entry : to_schedule) {
+    FunctionBase* old_fb = entry.old_fb;
     FunctionBase* new_fb = nullptr;
     if (old_fb->IsFunction()) {
-      if (old_fb->ForeignFunctionData().has_value()) {
-        // This isn't a real function; it's a placeholder for a foreign
-        // function that will be replaced late in codegen.
-        continue;
-      }
       ScheduledFunction* new_fn =
           absl::down_cast<ScheduledFunction*>(package->AddFunction(
               std::make_unique<ScheduledFunction>(old_fb->name(), package)));
       new_fb = new_fn;
       new_fn->MoveFrom(*absl::down_cast<Function*>(old_fb));
-      XLS_RETURN_IF_ERROR(
-          ScheduleNodes(options, absl::down_cast<ScheduledFunction*>(new_fb)));
-    } else if (old_fb->IsProc() &&
-               (options.codegen_options.generate_combinational() ||
-                options.package_schedule.schedules().contains(
-                    old_fb->name()))) {
-      Proc* new_proc = package->AddProc(
-          std::make_unique<ScheduledProc>(old_fb->name(), package));
+      XLS_RETURN_IF_ERROR(ApplySchedule(new_fn, entry.schedule));
+    } else if (old_fb->IsProc()) {
+      ScheduledProc* new_proc =
+          absl::down_cast<ScheduledProc*>(package->AddProc(
+              std::make_unique<ScheduledProc>(old_fb->name(), package)));
       new_fb = new_proc;
       new_proc->MoveFrom(*absl::down_cast<Proc*>(old_fb));
       proc_map.emplace(absl::down_cast<Proc*>(old_fb), new_proc);
-      XLS_RETURN_IF_ERROR(
-          ScheduleNodes(options, absl::down_cast<ScheduledProc*>(new_fb)));
+      XLS_RETURN_IF_ERROR(ApplySchedule(new_proc, entry.schedule));
     }
 
     if (new_fb != nullptr) {

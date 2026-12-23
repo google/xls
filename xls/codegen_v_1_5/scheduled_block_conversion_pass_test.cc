@@ -21,15 +21,24 @@
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "absl/status/status.h"
+#include "absl/status/status_matchers.h"
 #include "xls/codegen/codegen_options.h"
+#include "xls/codegen_v_1_5/block_conversion_pass.h"
 #include "xls/codegen_v_1_5/pass_test_base.h"
 #include "xls/common/status/matchers.h"
+#include "xls/ir/bits.h"
+#include "xls/ir/function.h"
+#include "xls/ir/function_builder.h"
+#include "xls/ir/scheduled_builder.h"
+#include "xls/ir/verifier.h"
+#include "xls/passes/pass_base.h"
 #include "xls/tools/codegen.h"
 
 namespace xls::codegen {
 namespace {
 
 using ::absl_testing::StatusIs;
+using ::testing::HasSubstr;
 
 class ScheduledBlockConversionPassTest
     : public PassTestBase<ScheduledBlockConversionPass> {
@@ -244,6 +253,38 @@ top scheduled_proc __test__P_0_next(__state: bits[32], init={0}) {
 )"));
 
   ExpectEqualToGoldenFile(output);
+}
+
+TEST_F(ScheduledBlockConversionPassTest,
+       InvokedNonFfiFunctionErrorLeavesPackageIntact) {
+  auto p = CreatePackage();
+  ScheduledFunctionBuilder callee_fb("callee", p.get());
+  BValue x = callee_fb.Param("x", p->GetBitsType(8));
+  BValue sum = callee_fb.Add(x, callee_fb.Literal(UBits(1, 8)));
+  XLS_ASSERT_OK_AND_ASSIGN(ScheduledFunction * callee,
+                           callee_fb.BuildWithReturnValue(sum));
+
+  FunctionBuilder caller_fb("caller", p.get());
+  BValue a = caller_fb.Param("a", p->GetBitsType(8));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Function * caller,
+      caller_fb.BuildWithReturnValue(caller_fb.Invoke({a}, callee)));
+  XLS_ASSERT_OK(p->SetTop(caller));
+
+  BlockConversionPassOptions options{
+      .codegen_options = verilog::CodegenOptions().clock_name("clk"),
+  };
+  PassResults results;
+  BlockConversionContext context;
+  EXPECT_THAT(
+      ScheduledBlockConversionPass().Run(p.get(), options, &results, context),
+      StatusIs(absl::StatusCode::kInternal, HasSubstr("non-FFI function")));
+
+  EXPECT_TRUE(p->blocks().empty());
+  EXPECT_EQ(callee->node_count(), 3);
+  EXPECT_EQ(callee->return_value(), sum.node());
+  EXPECT_FALSE(p->DumpIr().empty());
+  XLS_ASSERT_OK(VerifyPackage(p.get(), {.incomplete_lowering = true}));
 }
 
 }  // namespace
