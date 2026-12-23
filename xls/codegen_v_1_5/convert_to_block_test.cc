@@ -16,7 +16,10 @@
 
 #include <memory>
 
+#include "gmock/gmock.h"
 #include "gtest/gtest.h"
+#include "absl/status/status.h"
+#include "absl/status/status_matchers.h"
 #include "xls/codegen/codegen_options.h"
 #include "xls/codegen_v_1_5/block_conversion_pass.h"
 #include "xls/codegen_v_1_5/codegen.h"
@@ -24,6 +27,7 @@
 #include "xls/common/file/temp_directory.h"
 #include "xls/common/status/matchers.h"
 #include "xls/ir/bits.h"
+#include "xls/ir/function.h"
 #include "xls/ir/function_builder.h"
 #include "xls/ir/ir_test_base.h"
 #include "xls/ir/value.h"
@@ -33,6 +37,8 @@
 namespace xls::codegen {
 namespace {
 
+using ::absl_testing::StatusIs;
+using ::testing::HasSubstr;
 using verilog::CodegenOptions;
 
 class ConvertToBlockTest : public IrTestBase {
@@ -163,6 +169,59 @@ TEST_F(ConvertToBlockTest, ProcWithExplicitStateAccessNextValueStateElement) {
       codegen_options().clock_name("clk").reset("rst", false, false, false),
       scheduling_options().opt_level(3), &delay_estimator_, context,
       &pass_results));
+}
+
+TEST_F(ConvertToBlockTest,
+       PipelinedCodegenWithUnscheduledHelperFunctionAndOptLevelZero) {
+  auto p = CreatePackage();
+
+  FunctionBuilder helper_fb("unused_helper", p.get());
+  BValue h_x = helper_fb.Param("x", p->GetBitsType(8));
+  XLS_ASSERT_OK(helper_fb
+                    .BuildWithReturnValue(
+                        helper_fb.Add(h_x, helper_fb.Literal(UBits(1, 8))))
+                    .status());
+
+  FunctionBuilder top_fb(TestName(), p.get());
+  BValue a = top_fb.Param("a", p->GetBitsType(8));
+  BValue b = top_fb.Param("b", p->GetBitsType(8));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * top,
+                           top_fb.BuildWithReturnValue(top_fb.Add(a, b)));
+  XLS_ASSERT_OK(p->SetTop(top));
+
+  BlockConversionContext context;
+  PassResults pass_results;
+  absl::Status status =
+      ConvertToBlock(p.get(), codegen_options().clock_name("clk"),
+                     scheduling_options().opt_level(0), &delay_estimator_,
+                     context, &pass_results);
+  EXPECT_FALSE(p->DumpIr().empty());
+  XLS_ASSERT_OK(status);
+}
+
+TEST_F(ConvertToBlockTest, CombinationalCodegenRejectsNonFfiInvoke) {
+  auto p = CreatePackage();
+
+  FunctionBuilder helper_fb("helper", p.get());
+  BValue h_x = helper_fb.Param("x", p->GetBitsType(8));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * helper,
+                           helper_fb.BuildWithReturnValue(helper_fb.Add(
+                               h_x, helper_fb.Literal(UBits(1, 8)))));
+
+  FunctionBuilder top_fb(TestName(), p.get());
+  BValue a = top_fb.Param("a", p->GetBitsType(8));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Function * top, top_fb.BuildWithReturnValue(top_fb.Invoke({a}, helper)));
+  XLS_ASSERT_OK(p->SetTop(top));
+
+  BlockConversionContext context;
+  PassResults pass_results;
+  absl::Status status = ConvertToBlock(
+      p.get(), codegen_options().generate_combinational(true),
+      scheduling_options(), &delay_estimator_, context, &pass_results);
+  EXPECT_THAT(status, StatusIs(absl::StatusCode::kInternal,
+                               HasSubstr("non-FFI function `helper`")));
+  EXPECT_FALSE(p->DumpIr().empty());
 }
 
 }  // namespace
