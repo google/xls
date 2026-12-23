@@ -22,6 +22,7 @@
 
 #include "absl/base/casts.h"
 #include "absl/container/flat_hash_map.h"
+#include "absl/container/flat_hash_set.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
@@ -75,6 +76,37 @@ absl::Status AddClockAndResetPorts(const verilog::CodegenOptions& options,
 absl::StatusOr<bool> ScheduledBlockConversionPass::RunInternal(
     Package* package, const BlockConversionPassOptions& options,
     PassResults* results, BlockConversionContext& context) const {
+  // Validate before creating blocks or moving nodes out of any FunctionBase so
+  // that errors leave the package intact. Collect live non-FFI functions first
+  // so we never dereference an Invoke's target pointer before verifying it is
+  // owned by `package`, and reject invokes whenever either the caller or callee
+  // is scheduled (preventing scheduled blocks from retaining unlowerable
+  // invokes to skipped non-FFI helpers).
+  absl::flat_hash_set<const Function*> live_non_ffi_functions;
+  for (FunctionBase* fb : package->GetFunctionBases()) {
+    if (fb->IsFunction() &&
+        !fb->AsFunctionOrDie()->ForeignFunctionData().has_value()) {
+      live_non_ffi_functions.insert(fb->AsFunctionOrDie());
+    }
+  }
+  if (!live_non_ffi_functions.empty()) {
+    for (FunctionBase* fb : package->GetFunctionBases()) {
+      for (Node* node : fb->nodes()) {
+        if (node->Is<Invoke>()) {
+          Function* to_apply = node->As<Invoke>()->to_apply();
+          if (live_non_ffi_functions.contains(to_apply) &&
+              (fb->IsScheduled() || to_apply->IsScheduled())) {
+            return absl::InternalError(absl::StrFormat(
+                "Detected function call in IR to a non-FFI function `%s`. "
+                "Probable cause: IR was not run through optimizer (opt_main) "
+                "for inlining.",
+                to_apply->name()));
+          }
+        }
+      }
+    }
+  }
+
   // Original proc to vestigial `source proc` inside the corresponding
   // `scheduled_block`.
   absl::flat_hash_map<Proc*, Proc*> proc_map;
@@ -143,18 +175,6 @@ absl::StatusOr<bool> ScheduledBlockConversionPass::RunInternal(
       block->SetSource(std::move(source_fn));
       block->SetSourceReturnValue(return_value);
       block->MoveLogicFrom(*old_fb);
-
-      for (FunctionBase* fb : package->GetFunctionBases()) {
-        for (Node* node : fb->nodes()) {
-          if (node->Is<Invoke>() && node->As<Invoke>()->to_apply() == old_fb) {
-            return absl::InternalError(absl::StrFormat(
-                "Detected function call in IR to a non-FFI function `%s`. "
-                "Probable cause: IR was not run through optimizer (opt_main) "
-                "for inlining.",
-                old_fb->name()));
-          }
-        }
-      }
     } else if (old_fb->IsProc()) {
       auto source_proc = std::make_unique<Proc>(
           absl::StrCat(old_fb->name(), "__src"), package);
