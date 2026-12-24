@@ -63,12 +63,13 @@ class Comments {
   const std::optional<Pos>& last_data_limit() const { return last_data_limit_; }
 
  private:
-  Comments(absl::flat_hash_map<int64_t, CommentData> line_to_comment,
-           std::optional<Pos> last_data_limit)
-      : line_to_comment_(std::move(line_to_comment)),
+  Comments(
+      absl::flat_hash_map<int64_t, std::vector<CommentData>> line_to_comments,
+      std::optional<Pos> last_data_limit)
+      : line_to_comments_(std::move(line_to_comments)),
         last_data_limit_(last_data_limit) {}
 
-  absl::flat_hash_map<int64_t, CommentData> line_to_comment_;
+  absl::flat_hash_map<int64_t, std::vector<CommentData>> line_to_comments_;
   std::optional<Pos> last_data_limit_;
   absl::flat_hash_set<const CommentData*> placed_comments_;
 };

@@ -25,7 +25,9 @@ namespace xls::dslx {
 // outside of the token stream.
 struct CommentData {
   Span span;
+  // Block comments retain both delimiters. Line comments omit the leading //.
   std::string text;
+  bool is_block = false;
 };
 
 }  // namespace xls::dslx

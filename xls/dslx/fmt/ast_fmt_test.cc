@@ -1701,6 +1701,53 @@ class ModuleFmtTest : public testing::Test {
   FileTable file_table_;
 };
 
+TEST_F(ModuleFmtTest, BlockCommentsAfterMatchArms) {
+  const std::string expected = R"(fn f(b: bool) -> u32 {
+    match b {
+        true => u32:1,  /* first
+            continued */
+        _ => u32:0,  /* last
+            continued */
+    }
+}
+)";
+  DoFmt(expected);
+}
+
+TEST_F(ModuleFmtTest, BlockCommentAfterSecondMember) {
+  DoFmt("const X=u32:1; const Y=u32:2; /* second */\n",
+        "const X = u32:1;\n\nconst Y = u32:2;  /* second */\n");
+}
+
+TEST_F(ModuleFmtTest, BlockCommentInFunction) {
+  const std::string expected =
+      "fn f(x: u32) -> u32 {\n"
+      "    /* Keep this explanation\n"
+      "       on two lines. */\n"
+      "    x / u32:2\n"
+      "}\n";
+  DoFmt(
+      "fn f(x:u32)->u32{/* Keep this explanation\n"
+      "       on two lines. */x/u32:2}\n",
+      expected);
+  DoFmt(expected);
+}
+
+TEST_F(ModuleFmtTest, BlockComments) {
+  const std::string expected =
+      "/* first */ /* second */\n"
+      "/* multi\n   /* nested */ line */\n"
+      "// last\n"
+      "const X = u32:1;  /* trailing */\n";
+  DoFmt(
+      "/* first *//* second */\n"
+      "/* multi\n   /* nested */ line */\n"
+      "// last\n"
+      "const X=u32:1;/* trailing */\n",
+      expected);
+  DoFmt(expected);
+}
+
 // See https://github.com/google/xls/issues/1617
 TEST_F(ModuleFmtTest, OverlongTernary) {
   DoFmt(R"(type TypeTTTTTTTTTTTTTTTTT = u32;

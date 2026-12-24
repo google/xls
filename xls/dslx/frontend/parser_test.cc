@@ -205,6 +205,11 @@ TEST(BindingsTest, BindingsStack) {
   EXPECT_THAT(leaf1.ResolveNodeOrError("c", span, file_table), IsOkAndHolds(c));
 }
 
+TEST_F(ParserTest, BlockCommentsBetweenTokens) {
+  ExpectParsesSuccessfully(
+      "fn/**/f(x: u32) -> u32 { x /* dividend */ / /* divisor */ u32:2 }");
+}
+
 TEST_F(ParserTest, TestRoundTripFailsOnSyntaxError) {
   EXPECT_NONFATAL_FAILURE(RoundTrip("invalid-program"), "ParseError:");
 }
