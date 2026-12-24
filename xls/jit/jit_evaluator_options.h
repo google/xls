@@ -16,6 +16,7 @@
 #define XLS_JIT_JIT_EVALUATOR_OPTIONS_H_
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -29,12 +30,22 @@ class JitEvaluatorOptions {
  public:
   JitEvaluatorOptions() = default;
 
-  // The LLVM optimization level.
+  // The LLVM IR optimization level (0 through 3).
   JitEvaluatorOptions& set_opt_level(int64_t value) {
     opt_level_ = value;
     return *this;
   }
   int64_t opt_level() const { return opt_level_; }
+
+  // Override the machine code optimization level. Defaults to opt_level().
+  // 0=None, 1=Less, 2=Default, 3=Aggressive.
+  JitEvaluatorOptions& set_codegen_opt_level(int64_t value) {
+    codegen_opt_level_ = value;
+    return *this;
+  }
+  int64_t codegen_opt_level() const {
+    return codegen_opt_level_.value_or(opt_level_);
+  }
 
   // Additional text to append to symbol names to ensure no collisions
   JitEvaluatorOptions& set_symbol_salt(std::string value) {
@@ -91,6 +102,7 @@ class JitEvaluatorOptions {
 
  private:
   int64_t opt_level_ = LlvmCompiler::kDefaultOptLevel;
+  std::optional<int64_t> codegen_opt_level_;
   std::string symbol_salt_;
   bool include_observer_callbacks_ = false;
   bool include_msan_ = false;
