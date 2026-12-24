@@ -1170,10 +1170,96 @@ absl::StatusOr<TypeDim> MetaType::GetTotalBitCount() const {
       ToString());
 }
 
-bool IsBitsLike(const Type& t) {
-  return dynamic_cast<const BitsType*>(&t) != nullptr ||
-         IsArrayOfBitsConstructor(t);
+namespace {
+
+class BitsConstructorVisitor final : public TypeVisitorWithDefault {
+ public:
+  static absl::optional_ref<const BitsConstructorType> Match(const Type& t) {
+    BitsConstructorVisitor visitor;
+    CHECK_OK(t.Accept(visitor));
+    return visitor.result_;
+  }
+
+ private:
+  absl::Status HandleBitsConstructor(const BitsConstructorType& t) override {
+    result_ = &t;
+    return absl::OkStatus();
+  }
+
+  const BitsConstructorType* result_ = nullptr;
+};
+
+// Both representations carry a width. A scalar stores its signedness as a
+// bool. For xN[S][N], the array element stores the signedness dimension S.
+// Borrowing the dimensions lets the predicates match without copying them.
+class BitsLikeView {
+ public:
+  explicit BitsLikeView(const BitsType& bits)
+      : size_(bits.size()), scalar_is_signed_(bits.is_signed()) {}
+  BitsLikeView(const ArrayType& array, const BitsConstructorType& element)
+      : size_(array.size()), element_(element) {}
+
+  absl::optional_ref<const BitsConstructorType> element() const {
+    return element_;
+  }
+
+  BitsLikeProperties ToProperties() const {
+    if (element_.has_value()) {
+      return {.is_signed = element_->is_signed(), .size = size_};
+    }
+    return {.is_signed = TypeDim::CreateBool(scalar_is_signed_), .size = size_};
+  }
+
+ private:
+  const TypeDim& size_;
+  absl::optional_ref<const BitsConstructorType> element_ = std::nullopt;
+  bool scalar_is_signed_ = false;
+};
+
+class BitsLikeVisitor final : public TypeVisitorWithDefault {
+ public:
+  static std::optional<BitsLikeView> Match(const Type& t) {
+    BitsLikeVisitor visitor;
+    CHECK_OK(t.Accept(visitor));
+    return visitor.result_;
+  }
+
+ private:
+  absl::Status HandleArray(const ArrayType& array) override {
+    auto element = BitsConstructorVisitor::Match(array.element_type());
+    if (element.has_value()) {
+      result_.emplace(array, *element);
+    }
+    return absl::OkStatus();
+  }
+
+  absl::Status HandleBits(const BitsType& bits) override {
+    result_.emplace(bits);
+    return absl::OkStatus();
+  }
+
+  std::optional<BitsLikeView> result_;
+};
+
+}  // namespace
+
+bool IsBitsConstructor(const Type& t) {
+  return BitsConstructorVisitor::Match(t).has_value();
 }
+
+bool IsArrayOfBitsConstructor(const Type& t,
+                              const BitsConstructorType** elem_type_out) {
+  auto view = BitsLikeVisitor::Match(t);
+  if (!view.has_value() || !view->element().has_value()) {
+    return false;
+  }
+  if (elem_type_out != nullptr) {
+    *elem_type_out = view->element().as_pointer();
+  }
+  return true;
+}
+
+bool IsBitsLike(const Type& t) { return BitsLikeVisitor::Match(t).has_value(); }
 
 std::string ToTypeString(const BitsLikeProperties& properties) {
   bool is_signed = properties.is_signed.GetAsBool().value();
@@ -1182,17 +1268,8 @@ std::string ToTypeString(const BitsLikeProperties& properties) {
 }
 
 std::optional<BitsLikeProperties> GetBitsLike(const Type& t) {
-  if (auto* bits_type = dynamic_cast<const BitsType*>(&t);
-      bits_type != nullptr) {
-    return BitsLikeProperties{
-        .is_signed = TypeDim::CreateBool(bits_type->is_signed()),
-        .size = bits_type->size()};
-  }
-  const BitsConstructorType* bc;
-  if (IsArrayOfBitsConstructor(t, &bc)) {
-    auto* array = dynamic_cast<const ArrayType*>(&t);
-    return BitsLikeProperties{.is_signed = bc->is_signed(),
-                              .size = array->size()};
+  if (auto view = BitsLikeVisitor::Match(t)) {
+    return view->ToProperties();
   }
   return std::nullopt;
 }

@@ -297,6 +297,50 @@ TEST(TypeTest, TestEqualityOfBitsConstructorType) {
   EXPECT_NE(bct_unsigned1, bct_signed1);
 }
 
+TEST(TypeTest, BitsConstructorBecomesBitsLikeWhenGivenAWidth) {
+  // Rebuilding these dimensions from a bool and a u32 would change their
+  // types even if the resulting bits value had the same width and sign.
+  auto element = std::make_unique<BitsConstructorType>(
+      TypeDim(InterpValue::MakeSBits(1, -1)));
+  const BitsConstructorType* original = element.get();
+  EXPECT_TRUE(IsBitsConstructor(*element));
+  EXPECT_FALSE(IsBitsLike(*element));
+  EXPECT_EQ(GetBitsLike(*element), std::nullopt);
+
+  TypeDim width(InterpValue::MakeU64(16));
+  ArrayType s16(std::move(element), width);
+  const BitsConstructorType* found = nullptr;
+  EXPECT_TRUE(IsArrayOfBitsConstructor(s16, &found));
+  EXPECT_EQ(found, original);
+  EXPECT_TRUE(IsBitsLike(s16));
+  auto properties = GetBitsLike(s16);
+  ASSERT_TRUE(properties.has_value());
+  EXPECT_EQ(properties->size, width);
+  EXPECT_EQ(properties->is_signed, original->is_signed());
+  EXPECT_TRUE(properties->is_signed.value().IsSBits());
+
+  ArrayType pair(s16.CloneToUnique(), TypeDim::CreateU32(2));
+  EXPECT_FALSE(IsArrayOfBitsConstructor(pair, &found));
+  EXPECT_EQ(found, original);
+  EXPECT_FALSE(IsBitsLike(pair));
+  EXPECT_EQ(GetBitsLike(pair), std::nullopt);
+}
+
+TEST(TypeTest, SameBitCountDoesNotMakeAnArrayBitsLike) {
+  BitsType s16(/*is_signed=*/true, 16);
+  EXPECT_TRUE(IsBitsLike(s16));
+  EXPECT_FALSE(IsArrayOfBitsConstructor(s16));
+  auto properties = GetBitsLike(s16);
+  ASSERT_TRUE(properties.has_value());
+  EXPECT_EQ(properties->size, TypeDim::CreateU32(16));
+  EXPECT_EQ(properties->is_signed, TypeDim::CreateBool(true));
+
+  ArrayType pair(BitsType::MakeU8(), TypeDim::CreateU32(2));
+  EXPECT_THAT(pair.GetTotalBitCount(), IsOkAndHolds(TypeDim::CreateU32(16)));
+  EXPECT_FALSE(IsBitsLike(pair));
+  EXPECT_EQ(GetBitsLike(pair), std::nullopt);
+}
+
 TEST(TypeTest, TestEqualityOfBitsConstructorTypeArrays) {
   BitsConstructorType bct_unsigned0(TypeDim::CreateBool(false));
   BitsConstructorType bct_unsigned1(TypeDim::CreateBool(false));
