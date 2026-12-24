@@ -38,6 +38,7 @@
 #include "xls/data_structures/leaf_type_tree.h"
 #include "xls/ir/bits.h"
 #include "xls/ir/node.h"
+#include "xls/ir/node_util.h"
 #include "xls/ir/nodes.h"
 #include "xls/ir/op.h"
 #include "xls/ir/ternary.h"
@@ -453,6 +454,52 @@ bool StatelessQueryEngine::KnownNotEquals(const TreeBitLocation& a,
 }
 
 namespace {
+
+// Matches both x == 0 and 0 == x.
+bool IsEqZeroOf(Node* eq, Node* x) {
+  return eq->op() == Op::kEq &&
+         ((eq->operand(0) == x && IsLiteralZero(eq->operand(1))) ||
+          (eq->operand(1) == x && IsLiteralZero(eq->operand(0))));
+}
+
+// Recognizes concats whose operands guarantee exactly one set bit. For
+// example, concat(b, not(b)) is always one-hot, but when b is unknown,
+// per-bit ternary analysis sees 0bXX, just as it would for two independent
+// unknown bits.
+bool IsOneHotConcat(const StatelessQueryEngine& qe, Node* node) {
+  if (!node->Is<Concat>()) {
+    return false;
+  }
+
+  // Select simplification may rewrite one_hot(x) as concat(eq(x, 0), x)
+  // when x already has at most one bit set.
+  if (node->operand_count() == 2 &&
+      IsEqZeroOf(node->operand(0), node->operand(1))) {
+    return qe.AtMostOneBitTrue(node->operand(1));
+  }
+
+  // A select between two powers of two can become a pair of complementary
+  // predicates with zero padding. For example, a 6-bit select between 16
+  // and 8 can become concat(0b0, b, not(b), 0b000).
+  Node* first = nullptr;
+  Node* second = nullptr;
+  for (Node* operand : node->operands()) {
+    // In a two-operand concat, zero may be part of the pair: concat(not(0), 0).
+    if (node->operand_count() > 2 && IsLiteralZero(operand)) {
+      continue;
+    }
+    if (!IsSingleBitType(operand) || second != nullptr) {
+      return false;
+    }
+    if (first == nullptr) {
+      first = operand;
+    } else {
+      second = operand;
+    }
+  }
+  return second != nullptr && AreComplementaryPredicates(first, second);
+}
+
 bool IsShiftWithOneBitMax(const StatelessQueryEngine& qe, Node* node) {
   if (!node->OpIn({Op::kShll, Op::kShrl, Op::kShra})) {
     return false;
@@ -473,7 +520,7 @@ bool IsShiftWithOneBitMax(const StatelessQueryEngine& qe, Node* node) {
 }  // namespace
 
 bool StatelessQueryEngine::AtMostOneBitTrue(Node* node) const {
-  if (node->Is<OneHot>()) {
+  if (node->Is<OneHot>() || node->Is<Decode>() || IsOneHotConcat(*this, node)) {
     return true;
   }
   // A <=1-bit value can never have more than one bit set.
@@ -490,62 +537,13 @@ bool StatelessQueryEngine::AtMostOneBitTrue(Node* node) const {
 
   return QueryEngine::AtMostOneBitTrue(node);
 }
+
 bool StatelessQueryEngine::AtLeastOneBitTrue(Node* node) const {
-  if (node->Is<OneHot>()) {
+  if (node->Is<OneHot>() || IsOneHotConcat(*this, node)) {
     return true;
   }
 
   return QueryEngine::AtLeastOneBitTrue(node);
-}
-bool StatelessQueryEngine::ExactlyOneBitTrue(Node* node) const {
-  if (node->Is<OneHot>()) {
-    return true;
-  }
-
-  // Fast pattern matches for selectors which are exactly-one-hot by
-  // construction.
-  //
-  // Note: This is intentionally local/structural reasoning; stateless query
-  // engine does not propagate facts through the graph.
-  if (node->op() == Op::kConcat && node->operand_count() == 2) {
-    Node* msb = node->operand(0);
-    Node* lsb = node->operand(1);
-    auto is_single_bit = [](Node* n) {
-      return n->GetType()->IsBits() && n->BitCountOrDie() == 1;
-    };
-    auto is_not_of = [](Node* n, Node* x) {
-      return n->op() == Op::kNot && n->operand_count() == 1 &&
-             n->operand(0) == x;
-    };
-
-    // concat(not(x), x) or concat(x, not(x)) is exactly-one-hot when x is a
-    // single-bit value.
-    if (is_single_bit(lsb) && is_not_of(msb, lsb)) {
-      return true;
-    }
-    if (is_single_bit(msb) && is_not_of(lsb, msb)) {
-      return true;
-    }
-
-    // OneHot(x) may be rewritten into concat(eq(x, 0), x) (e.g. by select
-    // simplification). This concat is exactly-one-hot when x is mutually
-    // exclusive (at most one bit set).
-    Node* maybe_eq = msb;
-    Node* x = lsb;
-    if (maybe_eq->op() == Op::kEq && maybe_eq->operand_count() == 2) {
-      Node* eq_lhs = maybe_eq->operand(0);
-      Node* eq_rhs = maybe_eq->operand(1);
-      // We only handle the literal-zero comparison in stateless mode.
-      if ((eq_lhs == x && IsAllZeros(eq_rhs)) ||
-          (eq_rhs == x && IsAllZeros(eq_lhs))) {
-        if (AtMostOneBitTrue(x)) {
-          return true;
-        }
-      }
-    }
-  }
-
-  return QueryEngine::ExactlyOneBitTrue(node);
 }
 
 bool StatelessQueryEngine::Implies(const TreeBitLocation& a,

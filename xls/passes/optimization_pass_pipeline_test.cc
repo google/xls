@@ -349,6 +349,23 @@ TEST_F(OptimizationPipelineTest, UModShiftedOneBitDivisorSimplified) {
   EXPECT_THAT(f->nodes(), testing::Not(testing::Contains(m::UMod())));
 }
 
+TEST_F(OptimizationPipelineTest, UModByShiftedPowerOfTwo) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(6));
+  BValue b = fb.Param("b", p->GetBitsType(1));
+  BValue shift =
+      fb.Select(b, fb.Literal(UBits(1, 32)), fb.Literal(UBits(2, 32)));
+  BValue divisor = fb.BitSlice(fb.Shrl(fb.Literal(UBits(32, 32)), shift),
+                               /*start=*/0, /*width=*/6);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f,
+                           fb.BuildWithReturnValue(fb.UMod(x, divisor)));
+
+  ScopedVerifyEquivalence sve(f, kProverTimeout);
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+  EXPECT_THAT(f->nodes(), Not(Contains(m::UMod())));
+}
+
 TEST_F(OptimizationPipelineTest, LogicAbsorption) {
   auto p = CreatePackage();
   XLS_ASSERT_OK_AND_ASSIGN(Function * f, ParseFunction(R"(
