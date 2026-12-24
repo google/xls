@@ -206,14 +206,14 @@ class BinaryDecisionDiagram {
   // This is intended to combat the issues with excessive memory usage we have
   // been seeing on some large designs.
   //
-  // GC will only be performed if more than gc_threshold portion of the
-  // allocated nodes are dead.
+  // GC will only be performed if fewer than `gc_threshold` of the allocated
+  // nodes are live (and at least one node is dead).
   //
   // Returns a list of all node indexs which were freed dead.
   absl::StatusOr<std::vector<BddNodeIndex>> GarbageCollect(
       absl::Span<BddNodeIndex const> roots, double gc_threshold = 0.5);
 
-  int64_t last_gc_node_size() { return prev_nodes_size_; }
+  int64_t last_gc_node_size() const { return prev_nodes_size_; }
 
  private:
   [[noreturn]] void DieInvalidNodeIndex(BddNodeIndex node_index) const;

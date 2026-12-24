@@ -290,6 +290,10 @@ class OptimizationContext {
   // collection.
   absl::Status CollectGarbage();
 
+  // Try to reduce memory use by asking query engines attached to `f` to
+  // perform garbage collection.
+  absl::Status CollectGarbage(FunctionBase* f);
+
   // Create or get a shared node data constructed using the given args. All args
   // must live at least as long as the entire compilation (including keeping
   // pointers allocated).
