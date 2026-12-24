@@ -834,7 +834,7 @@ absl::StatusOr<std::vector<SpawnData>> TypeInfo::GetUniqueSpawns(
   if (it == spawns_.end()) {
     return std::vector<SpawnData>{};
   }
-  absl::flat_hash_map<ParametricEnv, bool> env_to_index;
+  absl::flat_hash_map<ParametricEnv, int64_t> env_to_index;
   std::vector<SpawnData> result;
   for (const SpawnData& next : it->second) {
     const auto it = env_to_index.find(next.env);

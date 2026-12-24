@@ -24,6 +24,7 @@
 #include <variant>
 #include <vector>
 
+#include "absl/algorithm/container.h"
 #include "absl/container/btree_set.h"
 #include "absl/container/flat_hash_set.h"
 #include "absl/log/check.h"
@@ -46,6 +47,7 @@
 #include "xls/dslx/interp_value.h"
 #include "xls/dslx/type_system/parametric_env.h"
 #include "xls/dslx/type_system/type_info.h"
+#include "xls/dslx/type_system_v2/type_annotation_utils.h"
 #include "xls/public/status_macros.h"
 
 namespace xls::dslx {
@@ -189,7 +191,7 @@ class ConversionRecordVisitor : public AstNodeRecursiveVisitor {
       return absl::OkStatus();
     }
 
-    if (!include_tests_ && IsTestFn(f)) {
+    if (!include_tests_ && IsInTestEntity(f)) {
       VLOG(5) << "include_tests_ is false; skipping test function "
               << f->identifier();
       return absl::OkStatus();
@@ -463,6 +465,9 @@ class ConversionRecordVisitor : public AstNodeRecursiveVisitor {
 
   absl::Status HandleProc(const Proc* p) override {
     VLOG(5) << "HandleProc " << p->ToString();
+    if (!include_tests_ && p->is_test_utility()) {
+      return absl::OkStatus();
+    }
     const Function* next_fn = &p->next();
     // Traversing parametric procs is done later with proper
     // type infos for proc's "config" and "next" functions separately.
@@ -505,29 +510,28 @@ class ConversionRecordVisitor : public AstNodeRecursiveVisitor {
     TypeInfo* proc_owner_ti = GetTypeInfo(p);
     XLS_ASSIGN_OR_RETURN(std::vector<SpawnData> spawn_data,
                          proc_owner_ti->GetUniqueSpawns(p));
+    if (!include_tests_) {
+      // A spawn in an excluded test must not hide a potential top-level proc.
+      std::erase_if(spawn_data,
+                    [](const SpawnData& spawn) { return spawn.test; });
+      // Only channels can be supplied at the boundary of a standalone proc.
+      if (spawn_data.empty() &&
+          !absl::c_all_of(p->config().params(), [](const Param* param) {
+            return IsChannelOrChannelArrayAnnotation(param->type_annotation());
+          })) {
+        return absl::OkStatus();
+      }
+    }
     if (p->IsParametric() && spawn_data.empty()) {
       VLOG(5) << "No calls to parametric proc " << p->name_def()->ToString();
       return absl::OkStatus();
     }
     for (const SpawnData& spawn : spawn_data) {
-      if (!include_tests_ && (spawn.test || spawn.proc->is_test_utility())) {
-        VLOG(4) << "Parametric proc `" << p->identifier()
-                << "` is only called from test code, but test conversion is "
-                   "disabled.";
-        continue;
-      }
-
       XLS_ASSIGN_OR_RETURN(ConversionRecord cr,
                            SpawnDataToConversionRecord(spawn, proc_id));
       records_.push_back(std::move(cr));
     }
-    if (spawn_data.empty() && (top_ == next_fn || !p->IsParametric())) {
-      // "top" procs won't have spawns referencing them so they won't
-      // otherwise be added to the list, so we have to manually do it here.
-
-      // Similarly, if a proc is not parametric, while it might not have any
-      // spawns, we still want to convert it.
-
+    if (spawn_data.empty()) {
       // Get the initial value for this proc; since there might not be a spawn,
       // there isn't SpawnData for it.
       Expr* init_body = p->init().body();

@@ -69,6 +69,8 @@ struct xls_dslx_parametric_env;
 
 void xls_init_xls(const char* usage, int argc, char* argv[]);
 
+// Converts DSLX text to IR (with proc-scoped channels). Use proc parametrics
+// for configuration values other than channels or channel arrays.
 bool xls_convert_dslx_to_ir(const char* dslx, const char* path,
                             const char* module_name,
                             const char* dslx_stdlib_path,
@@ -94,6 +96,7 @@ bool xls_convert_dslx_to_ir_with_warnings(
     bool force_implicit_token_calling_convention, char*** warnings_out,
     size_t* warnings_out_count, char** error_out, char** ir_out);
 
+// Like `xls_convert_dslx_to_ir`, but reads the DSLX module from `path`.
 bool xls_convert_dslx_path_to_ir(const char* path, const char* dslx_stdlib_path,
                                  const char* additional_search_paths[],
                                  size_t additional_search_paths_count,

@@ -364,6 +364,44 @@ fn main() -> u32 { f<u32:0>() + f<u32:0>() + f<u32:1>() }
                   }})));
 }
 
+TEST(TypeInfoTest, GetUniqueSpawnsMergesTestFlagForMatchingSpecialization) {
+  XLS_ASSERT_OK_AND_ASSIGN(TypecheckResult result, TypecheckV2(R"(
+proc Adder<N: u32> {
+  config() {}
+  init { u32:0 }
+  next(state: u32) { state + N }
+}
+
+#[test_proc]
+proc AdderTest {
+  config(terminator: chan<bool> out) {
+    spawn Adder<1>();
+    spawn Adder<2>();
+    spawn Adder<3>();
+  }
+  init {}
+  next(_: ()) {}
+}
+
+pub proc Main {
+  config() { spawn Adder<3>(); }
+  init {}
+  next(_: ()) {}
+}
+)"));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * adder,
+                           result.tm.module->GetMemberOrError<Proc>("Adder"));
+  XLS_ASSERT_OK_AND_ASSIGN(std::vector<SpawnData> spawns,
+                           result.tm.type_info->GetUniqueSpawns(adder));
+  ASSERT_EQ(spawns.size(), 3);
+  const ParametricEnv production_env(
+      absl::flat_hash_map<std::string, InterpValue>{
+          {"N", InterpValue::MakeU32(3)}});
+  for (const SpawnData& spawn : spawns) {
+    EXPECT_EQ(spawn.test, spawn.env != production_env) << spawn.env;
+  }
+}
+
 TEST(TypeInfoTest, GetUniqueInvocationCalleeDataParametricProc) {
   const std::string kInvocation = R"(
 proc spawnee<N: u32>{

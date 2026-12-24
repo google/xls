@@ -136,7 +136,7 @@ absl::StatusOr<std::string> ConvertTypecheckedModuleToIr(
           // DSLX warnings on this path come from the completed typecheck.
           // Lowering the AST should preserve their severity.
           .warnings_as_errors = false,
-          .lower_to_proc_scoped_channels = false,
+          .lower_to_proc_scoped_channels = true,
           .force_implicit_token_calling_convention =
               force_implicit_token_calling_convention,
       });
