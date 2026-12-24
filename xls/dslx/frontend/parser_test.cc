@@ -1350,6 +1350,8 @@ TEST_F(ParserTest, RejectsParametricShadowing) {
            "fn f<N: u32>() { const N = u32:0; }",
            "fn f<N: u32>() { let N = u32:0; }",
            "fn f<N: u32>() { let (x, (N,)) = (u32:0, (u32:0,)); }",
+           "struct S { N: u32 } fn f<N: u32>(s: S) { let S { N } = s; }",
+           "struct S { x: u32 } fn f<N: u32>(s: S) { let S { x: N } = s; }",
            "fn f<N: u32>() { { let N = u32:0; }; }",
            "fn f<N: u32>() { for (N, acc) in u32:0..4 { acc }(u32:0) }",
            "fn f<N: u32>() { const for (i, N) in u32:0..4 { N }(u32:0) }",
@@ -2947,6 +2949,45 @@ fn main() {
   RoundTrip(text);
 }
 
+TEST_F(ParserTest, LetStructPattern) {
+  RoundTrip(R"(import m;
+fn f(p: m::Point) -> (u8, u8) {
+    let m::Point { y: row, x, z: _, .. } = p;
+    (x, row)
+})");
+}
+
+TEST_F(ParserTest, LetStructPatternRebindsSelf) {
+  RoundTrip(R"(struct S {
+    x: u8,
+}
+impl S {
+    fn get(self) -> u8 {
+        let S { x: self } = self;
+        self
+    }
+})");
+}
+
+TEST_F(ParserTest, LetStructPatternDuplicateField) {
+  EXPECT_THAT(Parse("struct S { x: u8 } fn f(s: S) { let S { x, x: _ } = s; }")
+                  .status(),
+              IsPosError("ParseError", HasSubstr("Duplicate field `x`")));
+}
+
+TEST_F(ParserTest, LetStructPatternDuplicateBinding) {
+  EXPECT_THAT(
+      Parse("struct S { x: u8, y: u8 } fn f(s: S) { let S { x, y: x } = s; }")
+          .status(),
+      IsPosError("ParseError", HasSubstr("Name 'x' is defined twice")));
+}
+
+TEST_F(ParserTest, LetStructPatternNonfinalRest) {
+  EXPECT_THAT(
+      Parse("struct S { x: u8 } fn f(s: S) { let S { .., x } = s; }").status(),
+      IsPosError("ParseError", HasSubstr("`..` must be the last item")));
+}
+
 TEST_F(ParserTest, LetDestructureFlat) {
   RoundTripExpr(R"({
     let (x, y, z): (u32, u32, u32) = (1, 2, 3);
@@ -3516,9 +3557,9 @@ fn f(x: Option) -> Option {
   const auto* point_payload =
       std::get<StructPattern*>(point_pattern->payload());
   ASSERT_EQ(point_payload->fields().size(), 1);
-  EXPECT_EQ(point_payload->fields().at(0).first, "x");
+  EXPECT_EQ(point_payload->fields().at(0).name, "x");
   EXPECT_EQ(
-      std::get<NameDef*>(point_payload->fields().at(0).second)->identifier(),
+      std::get<NameDef*>(point_payload->fields().at(0).pattern)->identifier(),
       "px");
 
   std::vector<PatternLeaf> point_leaves =

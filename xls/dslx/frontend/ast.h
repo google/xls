@@ -4750,10 +4750,21 @@ class TuplePattern : public AstNode {
 // Represents named pattern syntax such as { x: value, y: other }.
 class StructPattern : public AstNode {
  public:
-  using Field = std::pair<std::string, PatternTree>;
+  struct Field {
+    std::string name;
+    PatternTree pattern;
+    // Absent for a shorthand binding, where the pattern itself names the field.
+    std::optional<Span> label_span;
+  };
 
-  StructPattern(Module* owner, Span span, std::vector<Field> fields)
-      : AstNode(owner), span_(std::move(span)), fields_(std::move(fields)) {}
+  StructPattern(Module* owner, Span span, std::vector<Field> fields,
+                std::optional<TypeAnnotation*> struct_ref = std::nullopt,
+                std::optional<Span> rest_span = std::nullopt)
+      : AstNode(owner),
+        span_(std::move(span)),
+        fields_(std::move(fields)),
+        struct_ref_(struct_ref),
+        rest_span_(std::move(rest_span)) {}
 
   ~StructPattern() override;
 
@@ -4768,6 +4779,16 @@ class StructPattern : public AstNode {
 
   std::vector<AstNode*> GetChildren(bool want_types) const override;
 
+  // A let pattern names its struct; a sum payload gets its type from the
+  // enclosing constructor pattern instead.
+  std::optional<TypeAnnotation*> struct_ref() const { return struct_ref_; }
+  const std::optional<Span>& rest_span() const { return rest_span_; }
+
+  // Returns the bindings of a typechecked let pattern in declaration order,
+  // with nullptr for fields ignored by `_` or `..`.
+  absl::StatusOr<std::vector<NameDef*>> GetBindingsInOrder(
+      const StructDef& def) const;
+
   const std::vector<Field>& fields() const { return fields_; }
   const Span& span() const { return span_; }
   std::optional<Span> GetSpan() const override { return span_; }
@@ -4775,6 +4796,8 @@ class StructPattern : public AstNode {
  private:
   Span span_;
   std::vector<Field> fields_;
+  std::optional<TypeAnnotation*> struct_ref_;
+  std::optional<Span> rest_span_;
 };
 
 AstNode* ToAstNode(const PatternTree& pattern);

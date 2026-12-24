@@ -437,10 +437,22 @@ LanguageServerAdapter::Rename(LspUri uri,
 
     const NameDef* name_def = maybe_name_def.value();
 
-    // We always want to edit the original name definition to the new name.
+    // In `let S { x, .. } = s;`, renaming x must preserve the field name.
+    std::string definition_text(new_name);
+    if (const auto* pattern =
+            dynamic_cast<const StructPattern*>(name_def->parent());
+        pattern != nullptr && pattern->struct_ref().has_value()) {
+      for (const StructPattern::Field& field : pattern->fields()) {
+        if (!field.label_span.has_value() &&
+            ToAstNode(field.pattern) == name_def) {
+          definition_text = absl::StrCat(field.name, ": ", new_name);
+          break;
+        }
+      }
+    }
     edits.push_back(verible::lsp::TextEdit{
         .range = ConvertSpanToLspRange(name_def->span()),
-        .newText = std::string{new_name},
+        .newText = std::move(definition_text),
     });
 
     const auto* module = name_def->owner();

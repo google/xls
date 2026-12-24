@@ -46,6 +46,7 @@
 #include "xls/common/visitor.h"
 #include "xls/dslx/channel_direction.h"
 #include "xls/dslx/errors.h"
+#include "xls/dslx/frontend/aggregate_construction.h"
 #include "xls/dslx/frontend/ast.h"
 #include "xls/dslx/frontend/ast_cloner.h"
 #include "xls/dslx/frontend/ast_node.h"
@@ -2056,6 +2057,100 @@ class PopulateInferenceTableVisitor : public PopulateTableVisitor,
     return DefaultHandler(node);
   }
 
+  // Checks the fields of `node` against `def`. Only a final `..` permits
+  // omitted fields; an explicit `field: _` still supplies a field name.
+  absl::Status ValidateStructLetFields(const StructPattern& node,
+                                       const StructDefBase& def) {
+    std::vector<std::string_view> names;
+    names.reserve(node.fields().size());
+    for (const StructPattern::Field& field : node.fields()) {
+      names.push_back(field.name);
+    }
+    NamedFieldBindingResult result = BindNamedFields(def.named_fields(), names);
+    if (const auto* unknown = std::get_if<UnknownNamedField>(&result)) {
+      const StructPattern::Field& field = node.fields()[unknown->source_index];
+      return TypeInferenceErrorStatus(
+          field.label_span.value_or(GetPatternSpan(field.pattern)), nullptr,
+          absl::Substitute("Struct `$0` has no field `$1`", def.identifier(),
+                           field.name),
+          file_table_);
+    }
+    // The parser already rejects duplicate field names.
+    XLS_RET_CHECK(std::holds_alternative<NamedFieldCorrespondence>(result));
+    const auto& slots = std::get<NamedFieldCorrespondence>(result);
+    if (node.rest_span().has_value() || names.size() == slots.size()) {
+      return absl::OkStatus();
+    }
+    std::vector<std::string> missing;
+    for (int64_t i = 0; i < slots.size(); ++i) {
+      if (!slots[i].has_value()) {
+        missing.push_back(absl::StrCat("`", def.members()[i]->name(), "`"));
+      }
+    }
+    return TypeInferenceErrorStatus(
+        node.span(), nullptr,
+        absl::Substitute("Pattern for struct `$0` is missing $1 $2. "
+                         "Use `..` to ignore remaining fields.",
+                         def.identifier(),
+                         missing.size() == 1 ? "field" : "fields",
+                         absl::StrJoin(missing, ", ")),
+        file_table_);
+  }
+
+  // Annotates each child of `node` with its member type and returns the
+  // type variable shared by the pattern and `let`.
+  absl::StatusOr<const NameRef*> AnnotateStructLetPattern(
+      const Let* let, const StructPattern* node, const NameRef* variable) {
+    XLS_RET_CHECK(node->struct_ref().has_value());
+    TypeAnnotation* struct_ref = *node->struct_ref();
+    XLS_ASSIGN_OR_RETURN(std::optional<StructOrProcRef> ref,
+                         GetStructOrProcRef(struct_ref, import_data_));
+    if (!ref.has_value() || ref->def->kind() != AstNodeKind::kStructDef) {
+      return TypeInferenceErrorStatus(
+          struct_ref->span(), nullptr,
+          absl::Substitute("Expected a struct type in let pattern; got `$0`.",
+                           struct_ref->ToString()),
+          file_table_);
+    }
+    XLS_RETURN_IF_ERROR(ValidateStructLetFields(*node, *ref->def));
+
+    // For a parametric Point<N>, consider:
+    //   let Point { y: row, z: _, x } = make_point(x);
+    //
+    // HandleLet passes in T0, the variable for the RHS, and assigns the
+    // returned variable T1 to the let and pattern. Before visiting the RHS:
+    //   Node                        Annotation    Variable
+    //   --------------------------------------------------
+    //   make_point(x)                             T0
+    //   let                         var:T0        T1
+    //   Point { y: row, z: _, x }   Point         T1
+    //   row                         T1.y          M0
+    //   _                           T1.z          M1
+    //   x                           T1.x          M2
+    //
+    // Sharing T0 with bare Point would require N before we know the call's
+    // return type. Instead, the var:T0 annotation on the let supplies T1 with
+    // the result (e.g. Point<8>) once the call resolves. An explicit Point<8>
+    // pattern shares T0 with the RHS so it can constrain literal types there.
+    if (let->type_annotation() == nullptr && ref->def->IsParametric() &&
+        ref->parametrics.empty()) {
+      XLS_RETURN_IF_ERROR(table_.SetTypeAnnotation(
+          let, module_.Make<TypeVariableTypeAnnotation>(variable)));
+      XLS_ASSIGN_OR_RETURN(variable,
+                           DefineTypeVariable(node, "struct_pattern"));
+    }
+    XLS_RETURN_IF_ERROR(table_.SetTypeAnnotation(node, struct_ref));
+    auto* type = module_.Make<TypeVariableTypeAnnotation>(variable);
+    for (const StructPattern::Field& field : node->fields()) {
+      const AstNode* child = ToAstNode(field.pattern);
+      XLS_RETURN_IF_ERROR(DefineAndSetTypeVariable(child, "pattern_child"));
+      XLS_RETURN_IF_ERROR(table_.SetTypeAnnotation(
+          child, module_.Make<MemberTypeAnnotation>(
+                     GetPatternSpan(field.pattern), type, field.name)));
+    }
+    return variable;
+  }
+
   absl::Status HandleLet(const Let* node) override {
     VLOG(5) << "HandleLet: " << node->ToString();
     XLS_ASSIGN_OR_RETURN(
@@ -2065,6 +2160,10 @@ class PopulateInferenceTableVisitor : public PopulateTableVisitor,
                                ? std::nullopt
                                : std::make_optional(node->type_annotation())));
     XLS_RETURN_IF_ERROR(table_.SetTypeVariable(node->rhs(), variable));
+    if (const auto* pattern = std::get_if<StructPattern*>(&node->pattern())) {
+      XLS_ASSIGN_OR_RETURN(variable,
+                           AnnotateStructLetPattern(node, *pattern, variable));
+    }
     XLS_RETURN_IF_ERROR(table_.SetTypeVariable(node, variable));
     XLS_RETURN_IF_ERROR(
         table_.SetTypeVariable(ToAstNode(node->pattern()), variable));
