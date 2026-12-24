@@ -1050,6 +1050,92 @@ TEST_P(ProcRuntimeTestBase, NewStyleAccumulator) {
   EXPECT_THAT(out_queue.Read(), Optional(Value(UBits(6, 32))));
 }
 
+TEST_P(ProcRuntimeTestBase, SameNameInputAndOutput) {
+  auto package = CreatePackage();
+  TokenlessProcBuilder pb(NewStyleProc(), "handshake", "tkn", package.get());
+  BReceiveChannel in = pb.AddInputChannel("port", package->GetBitsType(8));
+  BSendChannel out = pb.AddOutputChannel("port", package->GetBitsType(8));
+  pb.Send(out, pb.Literal(UBits(7, 8)));
+  pb.Send(out, pb.Add(pb.Receive(in), pb.Literal(UBits(1, 8))));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+
+  std::unique_ptr<ProcRuntime> runtime = GetParam().CreateRuntime(proc);
+  ProcInstance* top = runtime->elaboration().top();
+  ChannelQueue& in_queue = runtime->queue_manager().GetQueue(
+      top->GetChannelBinding(in.channel_interface()).instance);
+  ChannelQueue& out_queue = runtime->queue_manager().GetQueue(
+      top->GetChannelBinding(out.channel_interface()).instance);
+
+  XLS_ASSERT_OK(runtime->Tick());
+  EXPECT_THAT(out_queue.Read(), Optional(Value(UBits(7, 8))));
+  EXPECT_TRUE(out_queue.IsEmpty());
+
+  XLS_ASSERT_OK(in_queue.Write(Value(UBits(41, 8))));
+  XLS_ASSERT_OK(runtime->Tick());
+  EXPECT_TRUE(in_queue.IsEmpty());
+  EXPECT_THAT(out_queue.Read(), Optional(Value(UBits(42, 8))));
+  EXPECT_TRUE(out_queue.IsEmpty());
+}
+
+TEST_P(ProcRuntimeTestBase, SameNameInterfacesWithDifferentWidths) {
+  auto package = CreatePackage();
+  TokenlessProcBuilder pb(NewStyleProc(), "extend", "tkn", package.get());
+  BReceiveChannel in = pb.AddInputChannel("port", package->GetBitsType(7));
+  BSendChannel out = pb.AddOutputChannel("port", package->GetBitsType(8));
+  pb.Send(out, pb.ZeroExtend(pb.Receive(in), 8));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+
+  std::unique_ptr<ProcRuntime> runtime = GetParam().CreateRuntime(proc);
+  ProcInstance* top = runtime->elaboration().top();
+  ChannelQueue& in_queue = runtime->queue_manager().GetQueue(
+      top->GetChannelBinding(in.channel_interface()).instance);
+  ChannelQueue& out_queue = runtime->queue_manager().GetQueue(
+      top->GetChannelBinding(out.channel_interface()).instance);
+
+  XLS_ASSERT_OK(in_queue.Write(Value(UBits(127, 7))));
+  XLS_ASSERT_OK(runtime->Tick());
+  EXPECT_TRUE(in_queue.IsEmpty());
+  EXPECT_THAT(out_queue.Read(), Optional(Value(UBits(127, 8))));
+}
+
+TEST_P(ProcRuntimeTestBase, SameNameChildInterfacesBoundPerInstance) {
+  auto package = CreatePackage();
+  TokenlessProcBuilder child(NewStyleProc(), "child", "tkn", package.get());
+  BReceiveChannel in = child.AddInputChannel("port", package->GetBitsType(8));
+  BSendChannel out = child.AddOutputChannel("port", package->GetBitsType(8));
+  child.Send(out, child.Add(child.Receive(in), child.Literal(UBits(1, 8))));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * child_proc, child.Build());
+
+  ProcBuilder parent(NewStyleProc(), "parent", package.get());
+  BChannelWithInterfaces loop =
+      parent.AddChannel("loop", package->GetBitsType(8));
+  BReceiveChannel input =
+      parent.AddInputChannel("input", package->GetBitsType(8));
+  BSendChannel output =
+      parent.AddOutputChannel("output", package->GetBitsType(8));
+  parent.InstantiateProc("feedback", child_proc,
+                         {loop.receive_interface, loop.send_interface});
+  parent.InstantiateProc("forward", child_proc, {input, output});
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * top_proc, parent.Build());
+
+  std::unique_ptr<ProcRuntime> runtime = GetParam().CreateRuntime(top_proc);
+  ProcInstance* top = runtime->elaboration().top();
+  ChannelQueue& loop_queue = runtime->queue_manager().GetQueue(
+      top->GetChannelBinding(loop.receive_interface.channel_interface())
+          .instance);
+  ChannelQueue& in_queue = runtime->queue_manager().GetQueue(
+      top->GetChannelBinding(input.channel_interface()).instance);
+  ChannelQueue& out_queue = runtime->queue_manager().GetQueue(
+      top->GetChannelBinding(output.channel_interface()).instance);
+
+  XLS_ASSERT_OK(loop_queue.Write(Value(UBits(11, 8))));
+  XLS_ASSERT_OK(in_queue.Write(Value(UBits(23, 8))));
+  XLS_ASSERT_OK(runtime->Tick());
+  EXPECT_THAT(loop_queue.Read(), Optional(Value(UBits(12, 8))));
+  EXPECT_TRUE(in_queue.IsEmpty());
+  EXPECT_THAT(out_queue.Read(), Optional(Value(UBits(24, 8))));
+}
+
 TEST_P(ProcRuntimeTestBase, MultipleNewStyleProcs) {
   // Construct a proc which instantiates two accumulator procs tied in series.
   auto package = CreatePackage();

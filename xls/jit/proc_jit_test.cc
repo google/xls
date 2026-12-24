@@ -90,6 +90,35 @@ uint8_t* MisalignedDataPointer(std::vector<uint8_t>& storage) {
   return (reinterpret_cast<uintptr_t>(base) % 2 == 0) ? (base + 1) : base;
 }
 
+TEST(ProcJitTest, TickReportsChannelInstanceForEachDirection) {
+  Package package("same_name_channels");
+  ProcBuilder pb(NewStyleProc(), "echo", &package);
+  BReceiveChannel input = pb.AddInputChannel("data", package.GetBitsType(8));
+  BSendChannel output = pb.AddOutputChannel("data", package.GetBitsType(8));
+  BValue receive = pb.Receive(input, pb.AfterAll({}));
+  pb.Send(output, pb.TupleIndex(receive, 0), pb.TupleIndex(receive, 1));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+  XLS_ASSERT_OK(package.SetTop(proc));
+
+  auto queues = QueueManagerForPackage(&package);
+  ProcInstance* top = queues->elaboration().top();
+  ChannelInstance* input_instance =
+      top->GetChannelBinding(input.channel_interface()).instance;
+  ChannelInstance* output_instance =
+      top->GetChannelBinding(output.channel_interface()).instance;
+  ASSERT_NE(input_instance, output_instance);
+  auto evaluator = EvaluatorFromProc<false>(proc, queues.get());
+  auto continuation = evaluator->NewContinuation(top);
+
+  XLS_ASSERT_OK_AND_ASSIGN(TickResult blocked, evaluator->Tick(*continuation));
+  EXPECT_EQ(blocked.execution_state, TickExecutionState::kBlockedOnReceive);
+  EXPECT_EQ(blocked.channel_instance, input_instance);
+  XLS_ASSERT_OK(queues->GetQueue(input_instance).Write(Value(UBits(42, 8))));
+  XLS_ASSERT_OK_AND_ASSIGN(TickResult sent, evaluator->Tick(*continuation));
+  EXPECT_EQ(sent.execution_state, TickExecutionState::kSentOnChannel);
+  EXPECT_EQ(sent.channel_instance, output_instance);
+}
+
 TEST(ProcJitUnalignedTest, PreservesOutputsAcrossMidTickContinuation) {
   Package package("unaligned_proc_continuation");
   XLS_ASSERT_OK_AND_ASSIGN(
@@ -134,12 +163,13 @@ TEST(ProcJitUnalignedTest, PreservesOutputsAcrossMidTickContinuation) {
           &package, std::make_unique<JitRuntime>(data_layout)));
   XLS_ASSERT_OK_AND_ASSIGN(ProcInstance * proc_instance,
                            queue_mgr->elaboration().GetUniqueInstance(proc));
-  std::vector<JitChannelQueue*> queues(jitted_fn.queue_indices().size());
+  std::vector<JitChannelQueuePair> queues(jitted_fn.queue_indices().size());
   for (const auto& [channel_name, index] : jitted_fn.queue_indices()) {
     XLS_ASSERT_OK_AND_ASSIGN(Channel * ch, package.GetChannel(channel_name));
     XLS_ASSERT_OK_AND_ASSIGN(ChannelInstance * ch_inst,
                              queue_mgr->elaboration().GetUniqueInstance(ch));
-    queues[index] = &queue_mgr->GetJitQueue(ch_inst);
+    JitChannelQueue* queue = &queue_mgr->GetJitQueue(ch_inst);
+    queues[index] = {.send = queue, .receive = queue};
   }
   InstanceContext instance_ctx =
       InstanceContext::CreateForProc(proc_instance, std::move(queues));

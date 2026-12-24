@@ -138,25 +138,52 @@ ProcInstance::ProcInstance(
   if (proc->is_new_style_proc()) {
     for (const std::unique_ptr<ChannelInterface>& channel_interface :
          proc->channel_interfaces()) {
-      channel_name_map_[channel_interface->name()] =
-          channel_bindings_.at(channel_interface.get()).instance;
+      ChannelInstances& instances =
+          channel_name_map_[channel_interface->name()];
+      ChannelInstance* instance =
+          GetChannelBinding(channel_interface.get()).instance;
+      if (channel_interface->direction() == ChannelDirection::kSend) {
+        instances.send = instance;
+      } else {
+        instances.receive = instance;
+      }
     }
   } else {
     for (Channel* channel : proc->package()->channels()) {
-      channel_name_map_[channel->name()] =
-          channel_bindings_.at(channel).instance;
+      ChannelInstance* instance = GetChannelBinding(channel).instance;
+      channel_name_map_[channel->name()] = {.send = instance,
+                                            .receive = instance};
     }
   }
 }
 
 absl::StatusOr<ChannelInstance*> ProcInstance::GetChannelInstance(
-    std::string_view channel_interface_name) const {
-  if (channel_name_map_.contains(channel_interface_name)) {
-    return channel_name_map_.at(channel_interface_name);
+    std::string_view name, std::optional<ChannelDirection> direction) const {
+  auto it = channel_name_map_.find(name);
+  if (it == channel_name_map_.end()) {
+    return absl::NotFoundError(absl::StrFormat(
+        "No channel reference named `%s` in proc `%s`", name, proc()->name()));
   }
-  return absl::NotFoundError(
-      absl::StrFormat("No channel reference named `%s` in proc `%s`",
-                      channel_interface_name, proc()->name()));
+  const ChannelInstances& instances = it->second;
+  if (direction.has_value()) {
+    ChannelInstance* instance = *direction == ChannelDirection::kSend
+                                    ? instances.send
+                                    : instances.receive;
+    if (instance == nullptr) {
+      return absl::NotFoundError(absl::StrFormat(
+          "No %s channel reference named `%s` in proc `%s`",
+          ChannelDirectionToString(*direction), name, proc()->name()));
+    }
+    return instance;
+  }
+  if (instances.send != nullptr && instances.receive != nullptr &&
+      instances.send != instances.receive) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Channel reference `%s` in proc `%s` is ambiguous. "
+                        "Specify a direction.",
+                        name, proc()->name()));
+  }
+  return instances.send != nullptr ? instances.send : instances.receive;
 }
 
 std::string ProcInstance::GetName() const {
@@ -219,14 +246,8 @@ absl::Status ProcElaboration::BuildInstanceMaps(ProcInstance* proc_instance) {
 
   for (const std::unique_ptr<ChannelInterface>& channel_interface :
        proc_instance->proc()->channel_interfaces()) {
-    XLS_ASSIGN_OR_RETURN(
-        ChannelInstance * channel_instance,
-        proc_instance->GetChannelInstance(channel_interface->name()));
-    channel_instances_by_path_[{std::string{channel_interface->name()},
-                                proc_instance->path().value()}] =
-        channel_instance;
     instances_of_channel_interface_[channel_interface.get()].push_back(
-        channel_instance);
+        proc_instance->GetChannelBinding(channel_interface.get()).instance);
   }
 
   for (const std::unique_ptr<ProcInstance>& subinstance :
@@ -345,32 +366,13 @@ absl::StatusOr<ProcInstance*> ProcElaboration::GetProcInstance(
 
 absl::StatusOr<ChannelInstance*> ProcElaboration::GetChannelInstance(
     std::string_view channel_name, const ProcInstantiationPath& path) const {
-  auto it = channel_instances_by_path_.find({std::string{channel_name}, path});
-  if (it == channel_instances_by_path_.end()) {
-    return absl::NotFoundError(
-        absl::StrFormat("No channel `%s` at instantiation path `%s` in "
-                        "elaboration from proc `%s`",
-                        channel_name, path.ToString(), top()->proc()->name()));
-  }
-  return it->second;
+  XLS_ASSIGN_OR_RETURN(ProcInstance * proc_instance, GetProcInstance(path));
+  return proc_instance->GetChannelInstance(channel_name);
 }
 
 absl::StatusOr<ChannelInstance*> ProcElaboration::GetChannelInstance(
     std::string_view channel_name, std::string_view path_str) const {
-  XLS_ASSIGN_OR_RETURN(ProcInstantiationPath path, CreatePath(path_str));
-  XLS_ASSIGN_OR_RETURN(ProcInstance * proc_instance, GetProcInstance(path));
-  if (proc_instance->proc()->HasChannelInterface(channel_name,
-                                                 ChannelDirection::kReceive)) {
-    XLS_RETURN_IF_ERROR(
-        proc_instance->proc()
-            ->GetChannelInterface(channel_name, ChannelDirection::kReceive)
-            .status());
-  } else {
-    XLS_RETURN_IF_ERROR(
-        proc_instance->proc()
-            ->GetChannelInterface(channel_name, ChannelDirection::kSend)
-            .status());
-  }
+  XLS_ASSIGN_OR_RETURN(ProcInstance * proc_instance, GetProcInstance(path_str));
   return proc_instance->GetChannelInstance(channel_name);
 }
 
