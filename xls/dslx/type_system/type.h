@@ -285,6 +285,11 @@ class Type {
   // Returns whether this type contains an enum type (transitively).
   virtual bool HasEnum() const = 0;
 
+  // Returns true for a semantic sum E and for types such as `(u8, E[1])`
+  // that contain E. Searches member types, array element types, function
+  // signatures and channel payloads. Does not look through a MetaType.
+  virtual bool HasSum() const = 0;
+
   // Returns whether this type contains a token type (transitively).
   virtual bool HasToken() const = 0;
 
@@ -388,6 +393,7 @@ class MetaType : public Type {
   std::string GetDebugTypeName() const override { return "meta-type"; }
 
   bool HasEnum() const override { return wrapped_->HasEnum(); }
+  bool HasSum() const override { return false; }
   bool HasToken() const override { return wrapped_->HasToken(); }
   bool IsAggregate() const override { return wrapped_->IsAggregate(); }
   std::vector<TypeDim> GetAllDims() const override {
@@ -440,6 +446,7 @@ class TokenType : public Type {
   std::string GetDebugTypeName() const override { return "token"; }
 
   bool HasEnum() const override { return false; }
+  bool HasSum() const override { return false; }
   bool HasToken() const override { return true; }
   bool IsAggregate() const override { return false; }
 
@@ -469,6 +476,7 @@ class StructTypeBase : public Type {
   std::string GetDebugTypeName() const override { return "struct"; }
 
   bool HasEnum() const override;
+  bool HasSum() const override;
   bool HasToken() const override;
   bool IsAggregate() const override { return true; }
 
@@ -630,6 +638,7 @@ class TupleType : public Type {
   std::string GetDebugTypeName() const override { return "tuple"; }
 
   bool HasEnum() const override;
+  bool HasSum() const override;
   bool HasToken() const override;
 
   // Note: we treat nil as a non-aggregate because we often use it in a context
@@ -685,6 +694,7 @@ class ArrayType : public Type {
   std::vector<TypeDim> GetAllDims() const override;
   absl::StatusOr<TypeDim> GetTotalBitCount() const override;
   bool HasEnum() const override { return element_type_->HasEnum(); }
+  bool HasSum() const override { return element_type_->HasSum(); }
   bool HasToken() const override { return element_type_->HasToken(); }
   bool IsAggregate() const override { return true; }
 
@@ -742,6 +752,7 @@ class EnumType : public Type {
                                const FileTable* file_table) const override;
   std::vector<TypeDim> GetAllDims() const override;
   bool HasEnum() const override { return true; }
+  bool HasSum() const override { return false; }
   bool HasToken() const override { return false; }
   bool IsAggregate() const override { return false; }
   std::string GetDebugTypeName() const override { return "enum"; }
@@ -880,6 +891,7 @@ class SumType : public Type {
   }
 
   bool HasEnum() const override;
+  bool HasSum() const override { return true; }
   bool HasToken() const override;
   bool IsAggregate() const override { return true; }
 
@@ -920,6 +932,7 @@ class BitsConstructorType : public Type {
                                const FileTable* file_table) const override;
   std::string GetDebugTypeName() const override;
   bool HasEnum() const override;
+  bool HasSum() const override { return false; }
   bool HasToken() const override;
   bool IsAggregate() const override { return false; }
 
@@ -954,6 +967,7 @@ class ModuleType : public Type {
                                const FileTable* file_table) const override;
 
   bool HasEnum() const override { return false; }
+  bool HasSum() const override { return false; }
   bool HasToken() const override { return false; }
   bool IsAggregate() const override { return false; }
 
@@ -1017,6 +1031,7 @@ class BitsType : public Type {
                                const FileTable* file_table) const override;
   std::string GetDebugTypeName() const override;
   bool HasEnum() const override { return false; }
+  bool HasSum() const override { return false; }
   bool HasToken() const override { return false; }
   bool IsAggregate() const override { return false; }
 
@@ -1081,6 +1096,10 @@ class FunctionType : public Type {
     auto has_enum = [](const auto& param) { return param->HasEnum(); };
     return absl::c_any_of(params_, has_enum) || return_type_->HasEnum();
   }
+  bool HasSum() const override {
+    auto has_sum = [](const auto& param) { return param->HasSum(); };
+    return absl::c_any_of(params_, has_sum) || return_type_->HasSum();
+  }
   bool HasToken() const override {
     auto has_token = [](const auto& param) { return param->HasToken(); };
     return absl::c_any_of(params_, has_token) || return_type_->HasToken();
@@ -1125,6 +1144,7 @@ class ChannelType : public Type {
   absl::StatusOr<TypeDim> GetTotalBitCount() const override;
   bool operator==(const Type& other) const override;
   bool HasEnum() const override;
+  bool HasSum() const override;
   bool HasToken() const override;
   bool IsAggregate() const override { return true; }
   std::unique_ptr<Type> CloneToUnique() const override;
@@ -1296,8 +1316,7 @@ inline bool IsBool(const Type& t) {
 // type, is signed.
 absl::StatusOr<bool> IsSigned(const Type& c);
 
-// Returns whether a type is, or recursively contains, a semantic sum type.
-// Formatting validation uses this to reject unsupported nested sum values.
+// Equivalent to `type.HasSum()`.
 bool TypeContainsSemanticSum(const Type& type);
 
 }  // namespace xls::dslx
