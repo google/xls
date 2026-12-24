@@ -329,7 +329,8 @@ Some names can be set at codegen via the following flags:
     nested in a single line. 5 by default; overridden if `separate_lines` is
     set, which functionally forces this flag to 1.
 -   `--multi_proc` causes every proc to be codegen'd, not just the "top" proc.
-    True by default.
+    True by default. See the
+    [multi-proc example](#generating-systemverilog-for-multiple-procs).
 -   `--max_trace_verbosity=N` is the maximum verbosity allowed for traces.
     Traces with higher verbosity are stripped from codegen output. 0 by default.
 -   `--simulation_macro_name=...` sets the name of the Verilog macro used to
@@ -337,6 +338,53 @@ Some names can be set at codegen via the following flags:
 -   `assertion_macro_names=...` sets the names of the Verilog macros used to
     guard assertions. If prefixed with `!` the polarity of the guard is
     inverted.
+
+## Generating SystemVerilog for multiple procs
+
+The
+[streaming capitalization example](https://github.com/google/xls/blob/main/xls/examples/dslx_module/some_caps_streaming_configured.x)
+connects two procs. The top proc, `manual_chan_caps_specialized`, sends eight
+bytes to `some_caps_streaming` over `real_input` and receives the result over
+`real_output`.
+
+From the XLS repository root, with the XLS tools on your `PATH`, convert the
+example to IR and optimize it. Set the default FIFO depth to four entries for
+both internal channels. Each entry holds one eight-byte message.
+
+```sh
+ir_converter_main --top=manual_chan_caps_specialized \
+    --lower_to_proc_scoped_channels \
+    --default_fifo_config='depth: 4, bypass: true, register_push_outputs: false, register_pop_outputs: false' \
+    xls/examples/dslx_module/some_caps_streaming_configured.x > caps.ir
+opt_main caps.ir > caps.opt.ir
+grep 'fifo_depth' caps.opt.ir
+```
+
+Look for `fifo_depth=4` on both channels. To generate a self-contained design,
+pass an empty FIFO module name. This tells XLS to emit the FIFO logic in the
+same file as the procs. Multi-proc codegen is enabled by default.
+
+```sh
+codegen_main --generator=pipeline --pipeline_stages=4 --delay_model=unit \
+    --reset=rst --use_system_verilog --module_name=caps \
+    --fifo_module='' caps.opt.ir > caps.sv
+grep '^module ' caps.sv
+```
+
+The output includes the top module `caps`, the spawned proc and two FIFO
+modules. To use an existing hardware FIFO implementation instead, omit
+`--fifo_module` and generate a second file.
+
+```sh
+codegen_main --generator=pipeline --pipeline_stages=4 --delay_model=unit \
+    --reset=rst --use_system_verilog --module_name=caps \
+    caps.opt.ir > caps_external.sv
+grep 'xls_fifo_wrapper' caps_external.sv
+```
+
+The two matches are instances of `xls_fifo_wrapper`. Supply a compatible module
+alongside `caps_external.sv` for simulation or synthesis. See
+[`--fifo_module` under I/O Behavior](#io-behavior) for the required interface.
 
 ## Format Strings
 
