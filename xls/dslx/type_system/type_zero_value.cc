@@ -35,6 +35,7 @@
 #include "xls/dslx/import_data.h"
 #include "xls/dslx/interp_value.h"
 #include "xls/dslx/interp_value_utils.h"
+#include "xls/dslx/type_system/deduce_utils.h"
 #include "xls/dslx/type_system/type.h"
 #include "xls/dslx/type_system/type_info.h"
 #include "xls/ir/bits.h"
@@ -295,6 +296,9 @@ class MakeValueVisitor : public TypeVisitor {
     }
 
     XLS_ASSIGN_OR_RETURN(int64_t size, t.size().GetAsInt64());
+    // During constant evaluation a dimension can wrap before type unification
+    // checks it. Reject it before constructing the array.
+    XLS_RETURN_IF_ERROR(CheckArrayDimTooLarge(span_, size, file_table()));
     if (size == 0) {
       XLS_ASSIGN_OR_RETURN(result_, InterpValue::MakeArray({}));
       return absl::OkStatus();
