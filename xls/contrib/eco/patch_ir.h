@@ -118,7 +118,7 @@ class PatchIr {
   absl::flat_hash_map<Node*, std::vector<Node*>> dummy_nodes_map_;
   Node* dummy_return_node_ = nullptr;
   absl::flat_hash_map<std::string, std::string> patch_to_ir_node_map_;
-  absl::flat_hash_map<std::pair<Node*, uint>, uint>
+  absl::flat_hash_map<std::pair<Node*, uint32_t>, uint32_t>
       commiutative_edge_index_map_;
   absl::Status IsolateReturnNode();
   absl::Status RestoreReturnNode();
