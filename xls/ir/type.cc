@@ -30,6 +30,7 @@
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
+#include "absl/types/span.h"
 #include "cppitertools/enumerate.hpp"
 #include "xls/common/status/ret_check.h"
 #include "xls/ir/xls_type.pb.h"

@@ -175,6 +175,7 @@ cc_test(
         "//xls/ir",
         "//xls/ir:type",
         "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_matchers",
         "@googletest//:gtest",
     ],
 )
@@ -582,6 +583,7 @@ cc_test(
         "//xls/ir",
         "//xls/ir:xls_ir_interface_cc_proto",
         "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_matchers",
         "@abseil-cpp//absl/types:span",
         "@googletest//:gtest",
         "@protobuf",

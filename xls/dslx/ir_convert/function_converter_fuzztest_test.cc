@@ -16,11 +16,12 @@
 #include <string>
 #include <string_view>
 
-#include "gmock/gmock.h"
-#include "gtest/gtest.h"
 #include "absl/status/status.h"
+#include "absl/status/status_matchers.h"
 #include "absl/types/span.h"
+#include "gmock/gmock.h"
 #include "google/protobuf/text_format.h"
+#include "gtest/gtest.h"
 #include "xls/common/attribute_data.h"
 #include "xls/common/proto_test_utils.h"
 #include "xls/common/status/matchers.h"

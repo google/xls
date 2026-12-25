@@ -328,6 +328,7 @@ cc_library(
     srcs = ["expr_clone.cc"],
     hdrs = ["expr_clone.h"],
     deps = [
+        "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/strings",
         "@llvm-project//clang:ast",
