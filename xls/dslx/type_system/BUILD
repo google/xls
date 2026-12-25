@@ -151,6 +151,7 @@ cc_library(
     srcs = ["type_zero_value.cc"],
     hdrs = ["type_zero_value.h"],
     deps = [
+        ":deduce_utils",
         ":type",
         ":type_info",
         "//xls/common/status:ret_check",
