@@ -480,6 +480,26 @@ xls_dslx_fmt_test(
 Also see the
 [Bazel rule documentation for `xls_dslx_fmt_test`](https://google.github.io/xls/bazel_rules_macros/#xls_dslx_fmt_test).
 
+For generated DSLX files, use `xls_dslx_fmt` to write a formatted file to the
+Bazel output tree. The source file in the workspace is not modified.
+
+```python
+load("//xls/build_rules:xls_build_defs.bzl", "xls_dslx_fmt")
+
+genrule(
+    name = "generated_dslx",
+    outs = ["generated.x"],
+    cmd = "echo 'fn main() -> u32 { u32:42 }' > $@",
+)
+
+xls_dslx_fmt(
+    name = "formatted_generated_dslx",
+    src = ":generated_dslx",
+)
+```
+
+The output file is `formatted_generated_dslx.fmt.x`.
+
 ## [`dslx/lsp/dslx_ls`](https://github.com/google/xls/tree/main/xls/dslx/lsp/dslx_ls.cc) {#dslx-ls}
 
 [Language Server Protocol (LSP)](https://microsoft.github.io/language-server-protocol/)

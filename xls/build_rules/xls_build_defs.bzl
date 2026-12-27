@@ -15,7 +15,7 @@
 """
 This module contains build rules for XLS.
 
-This module is the primary module and **must** contain all the XLS build rules
+This module is the primary module and must contain all the XLS build rules
 exposed to the user. This module is created for convenience.
 """
 
@@ -69,6 +69,7 @@ load(
     "//xls/build_rules:xls_macros.bzl",
     _xls_dslx_cpp_type_library = "xls_dslx_cpp_type_library",
     _xls_dslx_fmt_test_macro = "xls_dslx_fmt_test_macro",
+    _xls_dslx_fmt_macro = "xls_dslx_fmt_macro",
     _xls_dslx_opt_ir_macro = "xls_dslx_opt_ir_macro",
     _xls_dslx_verilog_build_and_test = "xls_dslx_verilog_build_and_test",
     _xls_full_benchmark_ir_macro = "xls_full_benchmark_ir_macro",
@@ -113,6 +114,7 @@ BLOCK_WRAPPER_TYPE = _BLOCK_WRAPPER_TYPE
 # TODO (vmirian) 1-10-2022 Do not expose xls_dslx_ir to user. Prefer to simply
 # have an opt ir generated from a DSLX file.
 xls_dslx_ir = _xls_dslx_ir_macro
+xls_dslx_fmt = _xls_dslx_fmt_macro
 xls_dslx_fmt_test = _xls_dslx_fmt_test_macro
 
 # TODO (vmirian) 1-10-2022 Do not expose xls_ir_opt_ir to user.
