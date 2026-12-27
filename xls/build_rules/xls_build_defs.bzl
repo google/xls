@@ -15,7 +15,7 @@
 """
 This module contains build rules for XLS.
 
-This module is the primary module and must contain all the XLS build rules
+This module is the primary module and **must** contain all the XLS build rules
 exposed to the user. This module is created for convenience.
 """
 
