@@ -160,24 +160,6 @@ fn most_significant_bit_position(NB: u32, BE: s32) -> s33 { NB as s33 + BE as s3
 // least_significant_bit_position(4,0) is 0
 fn least_significant_bit_position(NB: u32, BE: s32) -> s32 { BE }
 
-// Returns the number of representable bits where two fixed point numbers overlap.
-//
-// These examples use x to indicate a representable bit:
-// num_bits_overlapping(2,-1, 2,-1) -> x.x and x.x overlap = 2
-// num_bits_overlapping(2, -1, 3, -2) -> x.x and x.xx overlap = 2
-// num_bits_overlapping(4, 0, 2, -1)  -> xxxx and x.x overlap = 1
-// num_bits_overlapping(4, 1, 1, 0)  -> xxxx0 and x overlap = 0
-// num_bits_overlapping(4, 0, 2, -2)  -> xxxx and .xx overlap = 0
-// num_bits_overlapping(4, 0, 2, -3)  -> xxxx and .0xx overlap = 0
-fn num_bits_overlapping(NB_A: u32, BE_A: s32, NB_B: u32, BE_B: s32) -> u32 {
-    let msb_a = most_significant_bit_position(NB_A, BE_A);
-    let msb_b = most_significant_bit_position(NB_B, BE_B);
-    let lsb_a = least_significant_bit_position(NB_A, BE_A) as s33;
-    let lsb_b = least_significant_bit_position(NB_B, BE_B) as s33;
-    let overlap = std::min(msb_a, msb_b) - std::max(lsb_a, lsb_b) + s33:1;
-    std::max(overlap, s33:0) as u32
-}
-
 // Returns the total width of two fixed point numbers when their binary points are aligned and the
 // representable bits are unioned. Includes the bits that would always be zero if these values were
 // aligned and then ANDed or ORed.
@@ -197,15 +179,11 @@ fn aligned_width(NB_A: u32, BE_A: s32, NB_B: u32, BE_B: s32) -> u32 {
 
 // Adds two fixed point numbers.
 //
-// Note: when there is no overlap of aligned inputs, then there is no chance of carry out and result
-// width is not increased by 1
+// Reserve an extra bit even for disjoint bit ranges: adding a negative fraction can push
+// the sum below the minimum representable at the aligned width.
 pub fn add
     <NB_A: u32, BE_A: s32, NB_B: u32, BE_B: s32,
-     NB_R:
-     u32 = {
-         aligned_width(NB_A, BE_A, NB_B, BE_B) +
-         if num_bits_overlapping(NB_A, BE_A, NB_B, BE_B) == u32:0 { u32:0 } else { u32:1 }},
-     BE_R: s32 = {std::min(BE_A, BE_B)}>
+     NB_R: u32 = {aligned_width(NB_A, BE_A, NB_B, BE_B) + 1}, BE_R: s32 = {std::min(BE_A, BE_B)}>
     (lhs: FixedPoint<NB_A, BE_A>, rhs: FixedPoint<NB_B, BE_B>) -> FixedPoint<NB_R, BE_R> {
     // Widen before left shifting to avoid overflow
     let aligned_lhs = (lhs.significand as sN[NB_R]) << (BE_A - BE_R) as u32;
@@ -214,14 +192,10 @@ pub fn add
     make_fixed_point<BE_R>(aligned_lhs + aligned_rhs)
 }
 
-// Subtracts two fixed point numbers, returns lhs - rhs
+// Returns lhs - rhs. As with add, the result needs one extra bit even for disjoint ranges.
 pub fn sub
     <NB_A: u32, BE_A: s32, NB_B: u32, BE_B: s32,
-     NB_R:
-     u32 = {
-         aligned_width(NB_A, BE_A, NB_B, BE_B) +
-         if num_bits_overlapping(NB_A, BE_A, NB_B, BE_B) == u32:0 { u32:0 } else { u32:1 }},
-     BE_R: s32 = {std::min(BE_A, BE_B)}>
+     NB_R: u32 = {aligned_width(NB_A, BE_A, NB_B, BE_B) + 1}, BE_R: s32 = {std::min(BE_A, BE_B)}>
     (lhs: FixedPoint<NB_A, BE_A>, rhs: FixedPoint<NB_B, BE_B>) -> FixedPoint<NB_R, BE_R> {
     // Widen before left shifting to avoid overflow
     let aligned_lhs = (lhs.significand as sN[NB_R]) << (BE_A - BE_R) as u32;
@@ -550,43 +524,6 @@ fn test_least_significant_bit_position() {
 }
 
 #[test]
-fn test_num_bits_overlapping() {
-    assert_eq(num_bits_overlapping(u32:0, s32:0, u32:0, s32:0), u32:0);
-    assert_eq(num_bits_overlapping(u32:1, s32:0, u32:1, s32:0), u32:1);
-    assert_eq(num_bits_overlapping(u32:1, s32:-1, u32:1, s32:-1), u32:1);
-
-    // Test identical widths and binary exponents
-    assert_eq(num_bits_overlapping(u32:5, s32:0, u32:5, s32:0), u32:5);
-
-    // Different binary exponents, same widths
-    assert_eq(num_bits_overlapping(u32:5, s32:0, u32:5, s32:1), u32:4);
-    assert_eq(num_bits_overlapping(u32:5, s32:1, u32:5, s32:0), u32:4);
-    assert_eq(num_bits_overlapping(u32:5, s32:1, u32:5, s32:-1), u32:3);
-
-    // Different widths, same binary exponent
-    assert_eq(num_bits_overlapping(u32:5, s32:0, u32:6, s32:0), u32:5);
-
-    // Different widths and binary exponents
-    assert_eq(num_bits_overlapping(u32:5, s32:0, u32:6, s32:1), u32:4);
-
-    // Neighboring, exactly zero overlap
-    assert_eq(num_bits_overlapping(u32:4, s32:0, u32:2, s32:-2), u32:0);
-    assert_eq(num_bits_overlapping(u32:2, s32:-2, u32:4, s32:0), u32:0);
-    assert_eq(num_bits_overlapping(u32:32, s32:31, u32:31, s32:0), u32:0);
-
-    // Gap of 1
-    assert_eq(num_bits_overlapping(u32:4, s32:0, u32:2, s32:-3), u32:0);
-    assert_eq(num_bits_overlapping(u32:2, s32:-3, u32:4, s32:0), u32:0);
-
-    // partial overlap
-    assert_eq(num_bits_overlapping(u32:4, s32:0, u32:2, s32:-1), u32:1);
-    assert_eq(num_bits_overlapping(u32:2, s32:-1, u32:3, s32:-2), u32:2);
-
-    // big gap
-    assert_eq(num_bits_overlapping(u32:32, s32:-31, u32:32, s32:31), u32:0);
-}
-
-#[test]
 fn test_aligned_width() {
     // Test minimum NB and BE
     assert_eq(aligned_width(u32:1, s32:0, u32:1, s32:0), u32:1);
@@ -600,7 +537,7 @@ fn test_aligned_width() {
     // Test different BE values
     assert_eq(aligned_width(u32:8, s32:2, u32:8, s32:-2), u32:12);
 
-    // There is a gap, so no need to increase width (i.e. no need to account for carry out)
+    // Disjoint ranges, adjacent and with a gap.
     assert_eq(aligned_width(u32:1, s32:1, u32:1, s32:0), u32:2);
     assert_eq(aligned_width(u32:8, s32:16, u32:8, s32:0), u32:24);
 
@@ -828,11 +765,10 @@ fn test_add_1_1_exp3_partial_overlap() {
 }
 
 #[test]
-fn test_add_2_4_exp0_non_overlap() {
+fn test_add_one_bit_overlap() {
     let a = make_fixed_point<s32:0>(s3:0b01);  // 1*2^0 = 1
     let b = make_fixed_point<s32:2>(s5:0b1000);  // 8*2^2 = 32
     let result = add(a, b);
-    // Bits don't overlap after alignment so there is no carry out
     assert_eq(result, make_fixed_point<s32:0>(s8:0b100001));  // 33*2^0 = 33
 }
 
@@ -866,8 +802,7 @@ fn test_add_pos_neg_exp0() {
     let a = make_fixed_point<s32:0>(s5:0b1001);  // 9*2^0 = 9
     let b = make_fixed_point<s32:-3>(s4:0b101);  // 5*2^-3 = 0.625
     let result = add(a, b);
-    // no overlap after alignment; no carry out
-    assert_eq(result, make_fixed_point<s32:-3>(s9:0b1001101));  // 77*2^-3=  9.6255
+    assert_eq(result, make_fixed_point<-3>(s9:0b1001101));  // 77*2^-3 = 9.625
 }
 
 // ++++ sub tests ++++
@@ -991,7 +926,7 @@ fn test_sub_result_neg_pos_exponent() {
     let a = make_fixed_point<s32:-5>(s3:3);
     let b = make_fixed_point<s32:4>(s6:11);
     let result = sub(a, b);
-    assert_eq(result, make_fixed_point<s32:-5>(s15:-5629));
+    assert_eq(result, make_fixed_point<-5>(s16:-5629));
 }
 
 #[test]
@@ -1003,7 +938,7 @@ fn test_sub_result_pos_neg_exponent() {
     let a = make_fixed_point<s32:3>(s3:2);
     let b = make_fixed_point<s32:-4>(s6:11);
     let result = sub(a, b);
-    assert_eq(result, make_fixed_point<s32:-4>(s10:245));
+    assert_eq(result, make_fixed_point<-4>(s11:245));
 }
 
 #[test]
@@ -1048,7 +983,7 @@ fn test_add_no_overlap() {
     //   b      = 0b0000_0011
     // +
     //   result = 0b0111_0011
-    assert_eq(result, make_fixed_point<s32:-4>(s8:0b0111_0011));
+    assert_eq(result, make_fixed_point<-4>(s9:0b0111_0011));
 }
 
 #[test]
@@ -1067,7 +1002,40 @@ fn test_sub_no_overlap() {
     //   b      = 0b0000_0011
     // -
     //   result = 0b0110_1101
-    assert_eq(result, make_fixed_point<s32:-4>(s8:0b0110_1101));
+    assert_eq(result, make_fixed_point<-4>(s9:0b0110_1101));
+}
+
+// The integer and fractional bits are disjoint, but -8 already aligns to the s8 minimum.
+// Adding -1/16 needs a significand of -129, which would wrap to +127 in s8.
+#[test]
+fn test_add_no_overlap_signed_min() {
+    let a = from_integer(s4:-8);
+    let b = make_fixed_point<-4>(s4:-1);
+    assert_eq(add(a, b), make_fixed_point<-4>(s9:-129));
+}
+
+// Subtracting 1/16 from -8 borrows across the binary point. Even with disjoint bit
+// ranges, the aligned difference -128 - 1 needs a ninth bit to stay negative.
+#[test]
+fn test_sub_no_overlap_signed_min() {
+    let a = from_integer(s4:-8);
+    let b = make_fixed_point<-4>(s4:1);
+    assert_eq(sub(a, b), make_fixed_point<-4>(s9:-129));
+}
+
+// Check that a + b/16 and a - b/16 are exact for every pair of signed four-bit inputs.
+// The inputs occupy opposite sides of the binary point, but either operation can push
+// the result below -8, the smallest value an s8 significand can represent in sixteenths.
+#[quickcheck(exhaustive)]
+fn prop_disjoint_add_sub(a: s4, b: s4) -> bool {
+    let x = from_integer(a);
+    let y = make_fixed_point<-4>(b);
+
+    // Widen before computing 16*a + b and 16*a - b in the reference. Cast the library
+    // results only afterward so wraparound at the inferred width remains visible.
+    let ax = (a as s9) * 16;
+    let by = b as s9;
+    (add(x, y).significand as s9 == ax + by) && (sub(x, y).significand as s9 == ax - by)
 }
 
 #[test]
