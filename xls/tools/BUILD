@@ -1616,6 +1616,112 @@ cc_library(
     }),
 )
 
+proto_library(
+    name = "area_info_flags_proto",
+    srcs = ["area_info_flags.proto"],
+    visibility = ["//xls:xls_users"],
+    deps = [
+    ],
+)
+
+cc_proto_library(
+    name = "area_info_flags_cc_proto",
+    visibility = ["//xls:xls_users"],
+    deps = [":area_info_flags_proto"],
+)
+
+cc_library(
+    name = "area_info_flags",
+    srcs = ["area_info_flags.cc"],
+    hdrs = ["area_info_flags.h"],
+    visibility = ["//xls:xls_users"],
+    deps = [
+        ":area_info_flags_cc_proto",
+        ":common_flags",
+        "@abseil-cpp//absl/flags:flag",
+    ],
+)
+
+cc_test(
+    name = "area_info_flags_test",
+    srcs = ["area_info_flags_test.cc"],
+    deps = [
+        ":area_info_flags",
+        ":area_info_flags_cc_proto",
+        "//xls/common:proto_test_utils",
+        "//xls/common:xls_gunit_main",
+        "@abseil-cpp//absl/flags:parse",
+        "@abseil-cpp//absl/flags:reflection",
+        "@googletest//:gtest",
+    ],
+)
+
+cc_library(
+    name = "area_info_printer",
+    srcs = ["area_info_printer.cc"],
+    hdrs = ["area_info_printer.h"],
+    deps = [
+        ":area_info_flags_cc_proto",
+        ":area_model_flags",
+        ":codegen",
+        ":codegen_flags",
+        ":codegen_flags_cc_proto",
+        ":delay_model_flags",
+        ":scheduling_options_flags",
+        ":scheduling_options_flags_cc_proto",
+        "//xls/codegen:codegen_result",
+        "//xls/codegen:module_signature",
+        "//xls/codegen_v_1_5:passes",
+        "//xls/common/file:filesystem",
+        "//xls/common/status:status_macros",
+        "//xls/estimators/area_model:area_estimator",
+        "//xls/estimators/area_model:area_info_cc_proto",
+        "//xls/estimators/delay_model:delay_estimators",
+        "//xls/ir",
+        "//xls/ir:block_elaboration",
+        "//xls/ir:ir_parser",
+        "//xls/ir:op",
+        "//xls/ir:register",
+        "//xls/ir:source_location",
+        "//xls/ir:type",
+        "//xls/scheduling:scheduling_options",
+        "@abseil-cpp//absl/container:flat_hash_map",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:statusor",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/strings:str_format",
+    ],
+)
+
+cc_binary(
+    name = "area_info_main",
+    srcs = ["area_info_main.cc"],
+    deps = [
+        ":area_info_flags",
+        ":area_info_printer",
+        "//xls/common:exit_status",
+        "//xls/common:init_xls",
+        "//xls/common/status:status_macros",
+        "//xls/dev_tools:tool_timeout",
+        "//xls/estimators",
+        "@abseil-cpp//absl/log",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/strings:str_format",
+    ],
+)
+
+py_test(
+    name = "area_info_main_test",
+    srcs = ["area_info_main_test.py"],
+    data = [":area_info_main"],
+    deps = [
+        "//xls/common:runfiles",
+        "//xls/common:test_base",
+        "//xls/estimators/area_model:area_info_py_pb2",
+        "//xls/ir:op_py_pb2",
+    ],
+)
+
 cc_binary(
     name = "delay_info_main",
     srcs = ["delay_info_main.cc"],

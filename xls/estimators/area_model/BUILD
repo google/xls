@@ -13,6 +13,9 @@
 # limitations under the License.
 
 load("@bazel_skylib//:bzl_library.bzl", "bzl_library")
+load("@protobuf//bazel:cc_proto_library.bzl", "cc_proto_library")
+load("@protobuf//bazel:proto_library.bzl", "proto_library")
+load("@protobuf//bazel:py_proto_library.bzl", "py_proto_library")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 load("@rules_hdl//dependency_support/com_google_skywater_pdk:cells_info.bzl", "for_each_sky130_cells")
@@ -201,4 +204,23 @@ bzl_library(
     srcs = ["build_defs.bzl"],
     visibility = ["//visibility:private"],
     deps = ["//xls/estimators:build_defs_bzl"],
+)
+
+proto_library(
+    name = "area_info_proto",
+    srcs = ["area_info.proto"],
+    visibility = ["//xls:xls_users"],
+    deps = ["//xls/ir:op_proto"],
+)
+
+cc_proto_library(
+    name = "area_info_cc_proto",
+    visibility = ["//xls:xls_users"],
+    deps = [":area_info_proto"],
+)
+
+py_proto_library(
+    name = "area_info_py_pb2",
+    visibility = ["//xls:xls_users"],
+    deps = [":area_info_proto"],
 )
