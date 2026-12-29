@@ -32,6 +32,8 @@ class CriticalPathDelayAnalysis : public LazyNodeData<int64_t> {
 
   std::vector<Node*> NodesAtEndOfCriticalPath(FunctionBase* f) const;
 
+  const DelayEstimator* delay_estimator() const { return delay_estimator_; }
+
  protected:
   int64_t ComputeInfo(
       Node* node,
