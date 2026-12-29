@@ -1793,8 +1793,7 @@ TEST_F(ResourceSharingEquivalenceTest, CloneEquivalenceMapping) {
     XLS_ASSERT_OK_AND_ASSIGN(
         auto mappings, GetNodeEquivalenceMapper().ComputeMappings({src}, dst));
     ASSERT_TRUE(mappings.has_value());
-    XLS_ASSERT_OK_AND_ASSIGN(std::unique_ptr<EquivalenceMapping> clone_same,
-                             mappings->at(src)->Clone(std::nullopt));
+    std::unique_ptr<EquivalenceMapping> clone_same = mappings->at(src)->Clone();
     EXPECT_EQ(clone_same->src(), src);
     EXPECT_EQ(clone_same->dst(), mappings->at(src)->dst());
 
@@ -1810,7 +1809,7 @@ TEST_F(ResourceSharingEquivalenceTest, CloneEquivalenceMapping) {
         (mappings->at(src)->dst() == dst) ? src : mappings->at(src)->dst();
     EXPECT_EQ(clone_remapped->dst(), expected_remapped_dst);
 
-    // Missing node in non-empty remapping returns an error.
+    // Missing node in remapping returns an error.
     absl::flat_hash_map<Node*, Node*> incomplete_remapping = {
         {dst, src},
     };
@@ -1866,8 +1865,7 @@ TEST_F(ResourceSharingEquivalenceTest, CloneCompareToArithEquivalenceMapping) {
         std::optional<NodeToMappings> mappings,
         GetNodeEquivalenceMapper().ComputeMappings({src}, dst));
     ASSERT_TRUE(mappings.has_value());
-    XLS_ASSERT_OK_AND_ASSIGN(std::unique_ptr<EquivalenceMapping> clone_same,
-                             mappings->at(src)->Clone(std::nullopt));
+    std::unique_ptr<EquivalenceMapping> clone_same = mappings->at(src)->Clone();
     EXPECT_EQ(clone_same->src(), src);
     EXPECT_EQ(clone_same->dst(), mappings->at(src)->dst());
 
@@ -1879,7 +1877,8 @@ TEST_F(ResourceSharingEquivalenceTest, CloneCompareToArithEquivalenceMapping) {
         (mappings->at(src)->dst() == dst) ? src : mappings->at(src)->dst();
     EXPECT_EQ(clone_remapped->dst(), expected_dst);
 
-    // Omitting `orig_dst_` (even when `dst()` lives in `tmp_package_`) fails.
+    // Omitting `orig_dst_` (even when `dst()` lives in a temporary package)
+    // fails.
     absl::flat_hash_map<Node*, Node*> missing_orig_dst = {{src, dst}};
     EXPECT_THAT(mappings->at(src)->Clone(missing_orig_dst),
                 StatusIs(absl::StatusCode::kInternal));
@@ -1902,11 +1901,9 @@ TEST_F(ResourceSharingEquivalenceTest, CloneMultiplySplitter) {
     ASSERT_FALSE(decomp_mappings.empty());
     for (const std::shared_ptr<EquivalenceMapping>& decomp_mapping :
          decomp_mappings) {
-      EXPECT_THAT(
-          decomp_mapping->Clone(std::nullopt),
-          IsOkAndHolds(Pointee(AllOf(
-              Property(&EquivalenceMapping::src, node),
-              Property(&EquivalenceMapping::dst, decomp_mapping->dst())))));
+      std::unique_ptr<EquivalenceMapping> cloned = decomp_mapping->Clone();
+      EXPECT_EQ(cloned->src(), node);
+      EXPECT_EQ(cloned->dst(), decomp_mapping->dst());
     }
   }
 }
@@ -2803,6 +2800,111 @@ INSTANTIATE_TEST_SUITE_P(
     [](const ::testing::TestParamInfo<Op>& info) {
       return std::string(OpToString(info.param));
     });
+
+TEST_F(ResourceSharingEquivalenceTest,
+       ChainedMappingsAutoRetainAndRemapTempPackages) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue a4 = fb.Param("a4", p->GetBitsType(4));
+  BValue a12 = fb.Param("a12", p->GetBitsType(12));
+  BValue umul8 = fb.UMul(a4, a4, /*result_width=*/8);
+  BValue smul8 = fb.SMul(a4, a4, /*result_width=*/8);
+  BValue ult12 = fb.ULt(fb.SignExtend(a4, 12), a12);
+  XLS_ASSERT_OK(fb.BuildWithReturnValue(umul8).status());
+
+  NodeEquivalenceMapper& mapper = GetNodeEquivalenceMapper();
+  FakeAreaEstimator area;
+  const absl::flat_hash_map<Node*, Node*> empty_map;
+
+  // Decomposing a promoted temp multiply retains both temp packages across
+  // producer destruction and `Clone`, and `Clone` honors explicit remapping.
+  {
+    std::shared_ptr<EquivalenceMapping> chained_decomp;
+    Node* promoted_smul = nullptr;
+    {
+      XLS_ASSERT_OK_AND_ASSIGN(
+          std::optional<NodeToMappings> promoted,
+          mapper.ComputeMappings({umul8.node()}, smul8.node()));
+      ASSERT_TRUE(promoted.has_value());
+      promoted_smul = promoted->at(umul8.node())->dst();
+      XLS_ASSERT_OK_AND_ASSIGN(
+          std::vector<std::shared_ptr<EquivalenceMapping>> decomps,
+          mapper.ComputeDecompositions(promoted_smul));
+      ASSERT_FALSE(decomps.empty());
+      chained_decomp = decomps[0];
+    }
+    EXPECT_EQ(chained_decomp->src()->op(), Op::kSMul);
+    EXPECT_THAT(chained_decomp->Clone(absl::flat_hash_map<Node*, Node*>{
+                    {promoted_smul, smul8.node()}}),
+                IsOkAndHolds(
+                    Pointee(Property(&EquivalenceMapping::src, smul8.node()))));
+    XLS_ASSERT_OK_AND_ASSIGN(std::unique_ptr<EquivalenceMapping> cloned_decomp,
+                             chained_decomp->Clone(empty_map));
+    chained_decomp.reset();
+    EXPECT_EQ(cloned_decomp->src(), promoted_smul);
+    EXPECT_EQ(cloned_decomp->src()->op(), Op::kSMul);
+    EXPECT_EQ(cloned_decomp->dst()->BitCountOrDie(), 8);
+    std::unique_ptr<EquivalenceMapping> copied_decomp = cloned_decomp->Clone();
+    cloned_decomp.reset();
+    EXPECT_EQ(copied_decomp->src(), promoted_smul);
+    EXPECT_EQ(copied_decomp->src()->op(), Op::kSMul);
+    EXPECT_EQ(copied_decomp->dst()->BitCountOrDie(), 8);
+  }
+
+  // Cross-sign multiply mapping between parts from two distinct decompositions
+  // retains `src_`, promoted `dst_`, and `orig_dst_` temp packages.
+  {
+    std::unique_ptr<EquivalenceMapping> chained_mul;
+    {
+      auto first_op = [](const EquivalenceMapping& decomp, Op op) {
+        const auto& nodes = decomp.dst()->function_base()->nodes();
+        return *std::find_if(nodes.begin(), nodes.end(),
+                             [op](Node* n) { return n->op() == op; });
+      };
+      XLS_ASSERT_OK_AND_ASSIGN(
+          std::vector<std::shared_ptr<EquivalenceMapping>> u_decomps,
+          mapper.ComputeDecompositions(umul8.node()));
+      XLS_ASSERT_OK_AND_ASSIGN(
+          std::vector<std::shared_ptr<EquivalenceMapping>> s_decomps,
+          mapper.ComputeDecompositions(smul8.node()));
+      ASSERT_FALSE(u_decomps.empty());
+      ASSERT_FALSE(s_decomps.empty());
+      Node* u_part = first_op(*u_decomps[0], Op::kUMul);
+      Node* s_part = first_op(*s_decomps[0], Op::kSMul);
+      XLS_ASSERT_OK_AND_ASSIGN(std::optional<NodeToMappings> mappings,
+                               mapper.ComputeMappings({u_part}, s_part));
+      ASSERT_TRUE(mappings.has_value());
+      XLS_ASSERT_OK_AND_ASSIGN(chained_mul,
+                               mappings->at(u_part)->Clone(empty_map));
+    }
+    EXPECT_EQ(chained_mul->src()->op(), Op::kUMul);
+    EXPECT_EQ(chained_mul->dst()->op(), Op::kSMul);
+    XLS_EXPECT_OK(chained_mul->EstimateAreaOverhead(area, {}, nullptr));
+  }
+
+  // Widening a temp decomposition adder with `CompareToArith` retains temp
+  // `orig_dst_` for overhead estimation after the decomposition is dropped.
+  {
+    std::unique_ptr<EquivalenceMapping> chained_cmp;
+    {
+      XLS_ASSERT_OK_AND_ASSIGN(
+          std::vector<std::shared_ptr<EquivalenceMapping>> u_decomps,
+          mapper.ComputeDecompositions(umul8.node()));
+      ASSERT_FALSE(u_decomps.empty());
+      Node* temp_add = u_decomps[0]->dst();
+      XLS_ASSERT_OK_AND_ASSIGN(
+          std::optional<NodeToMappings> mappings,
+          mapper.ComputeMappings({ult12.node()}, temp_add));
+      ASSERT_TRUE(mappings.has_value());
+      XLS_ASSERT_OK_AND_ASSIGN(chained_cmp,
+                               mappings->at(ult12.node())
+                                   ->Clone(absl::flat_hash_map<Node*, Node*>{
+                                       {ult12.node(), ult12.node()}}));
+    }
+    EXPECT_EQ(chained_cmp->dst()->BitCountOrDie(), 12);
+    XLS_EXPECT_OK(chained_cmp->EstimateAreaOverhead(area, {}, nullptr));
+  }
+}
 
 }  // namespace
 }  // namespace xls
