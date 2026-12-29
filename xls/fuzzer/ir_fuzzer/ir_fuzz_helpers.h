@@ -108,7 +108,7 @@ class IrFuzzHelpers {
   static constexpr int64_t kMaxFuzzArraySize = 100;
 
   int64_t Bounded(int64_t value, int64_t left_bound, int64_t right_bound) const;
-  int64_t BoundedWidth(int64_t bit_width, int64_t left_bound = 1,
+  int64_t BoundedWidth(int64_t bit_width, int64_t left_bound = 0,
                        int64_t right_bound = kMaxFuzzBitWidth) const;
   int64_t BoundedTupleSize(int64_t tuple_size, int64_t left_bound = 0,
                            int64_t right_bound = kMaxFuzzTupleSize) const;
