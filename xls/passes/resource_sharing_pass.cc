@@ -78,6 +78,59 @@ namespace xls {
 namespace {
 using NodeToMappings =
     absl::flat_hash_map<Node*, std::unique_ptr<EquivalenceMapping>>;
+
+// Computes arrival times for IR nodes and decomposed parts. For a decomposed
+// part living in a temporary function, caches CriticalPathDelayAnalysis on that
+// temporary function and adds the parent node's maximum operand arrival time.
+//
+// NOTE: This class would not be needed if LazyNodeData supported multiple
+// functions, which CriticalPathDelayAnalysis is built upon.
+class NodeOrPartDelay {
+ public:
+  explicit NodeOrPartDelay(const CriticalPathDelayAnalysis& node_delay)
+      : node_delay_(node_delay) {}
+
+  int64_t GetDelay(Node* node,
+                   const std::optional<CompositionPart>& comp) const {
+    if (!comp.has_value()) {
+      return *node_delay_.GetInfo(node);
+    }
+    int64_t max_operand_delay = 0;
+    for (Node* operand : node->operands()) {
+      max_operand_delay =
+          std::max(max_operand_delay, *node_delay_.GetInfo(operand));
+    }
+    FunctionBase* decomp_fn = comp->part->function_base();
+    auto [it, inserted] =
+        decomp_delays_.try_emplace(decomp_fn, node_delay_.delay_estimator());
+    if (inserted) {
+      CHECK_OK(it->second.Attach(decomp_fn).status());
+    }
+    return max_operand_delay + *it->second.GetInfo(comp->part);
+  }
+
+  const CriticalPathDelayAnalysis& base_delay() const { return node_delay_; }
+
+  int64_t GetToDelay(const FoldingAction& action) const {
+    return GetDelay(action.GetTo(), action.to_composition());
+  }
+
+  int64_t GetFromDelay(const BinaryFoldingAction& action) const {
+    return GetDelay(action.GetFrom(), action.from_composition());
+  }
+
+  int64_t GetFromDelay(const NaryFoldingAction::NodeVisibility& from) const {
+    return GetDelay(from.node, from.composition);
+  }
+
+ private:
+  const CriticalPathDelayAnalysis& node_delay_;
+  // node_hash_map keeps CriticalPathDelayAnalysis addresses stable since
+  // LazyNodeData registers `this` as a ChangeListener.
+  mutable absl::node_hash_map<FunctionBase*, CriticalPathDelayAnalysis>
+      decomp_delays_;
+};
+
 }  // namespace
 
 /* static */ absl::StatusOr<std::optional<NodeToMappings>>
@@ -111,7 +164,7 @@ ResourceSharingPass::CompatibleNaryMappings(
 // merged into the group of @current_folding_actions.
 // NOTE: It is assumed all folding actions have the same destination.
 int64_t GetDelayIncrease(
-    const CriticalPathDelayAnalysis& node_delay,
+    const NodeOrPartDelay& node_delay,
     std::vector<BinaryFoldingAction*>& current_folding_actions,
     BinaryFoldingAction* next_folding_action = nullptr) {
   if (current_folding_actions.empty() && !next_folding_action) {
@@ -126,16 +179,17 @@ int64_t GetDelayIncrease(
   // If next_folding_action is not provided, we need to initialize min/max
   // delay to the first element in current_folding_actions.
   if (next_folding_action) {
-    int64_t to_delay = *node_delay.GetInfo(next_folding_action->GetTo());
-    int64_t from_delay = *node_delay.GetInfo(next_folding_action->GetFrom());
+    int64_t to_delay = node_delay.GetToDelay(*next_folding_action);
+    int64_t from_delay = node_delay.GetFromDelay(*next_folding_action);
     std::tie(min_delay, max_delay) = std::minmax(to_delay, from_delay);
   } else {
-    min_delay = *node_delay.GetInfo(current_folding_actions[0]->GetTo());
+    min_delay = node_delay.GetToDelay(*current_folding_actions[0]);
     max_delay = min_delay;
   }
   for (BinaryFoldingAction* folding : current_folding_actions) {
-    min_delay = std::min(min_delay, *node_delay.GetInfo(folding->GetFrom()));
-    max_delay = std::max(max_delay, *node_delay.GetInfo(folding->GetFrom()));
+    int64_t from_delay = node_delay.GetFromDelay(*folding);
+    min_delay = std::min(min_delay, from_delay);
+    max_delay = std::max(max_delay, from_delay);
   }
   return max_delay - min_delay;
 }
@@ -159,17 +213,14 @@ int64_t GetDelayIncrease(
 // This is because the last folding action (the less preferred one) often
 // creates a less beneficial folding due to the higher furthest-away source
 // (4 in the above example).
-double GetDelaySpreadBetweenNodes(Node* one, Node* other,
-                                  const CriticalPathDelayAnalysis& node_delay) {
-  int64_t one_delay = *node_delay.GetInfo(one);
-  int64_t other_delay = *node_delay.GetInfo(other);
+double SquaredDelayDifference(int64_t one_delay, int64_t other_delay) {
   return std::pow(static_cast<double>(one_delay - other_delay), 2);
 }
 
 double GetDelaySpread(BinaryFoldingAction* folding_action,
-                      const CriticalPathDelayAnalysis& node_delay) {
-  return GetDelaySpreadBetweenNodes(folding_action->GetFrom(),
-                                    folding_action->GetTo(), node_delay);
+                      const NodeOrPartDelay& node_delay) {
+  return SquaredDelayDifference(node_delay.GetFromDelay(*folding_action),
+                                node_delay.GetToDelay(*folding_action));
 }
 
 absl::Span<Node* const> GetCases(Node* select) {
@@ -328,6 +379,30 @@ struct VisibilityEdgesSinks {
   absl::flat_hash_set<Node*> sinks;
 };
 
+// Returns true if any node in `nodes` depends on a visibility edge's node or
+// feeds any control condition governing that edge's visibility.
+absl::StatusOr<bool> HasVisibilityEdgeDependency(
+    const NodeForwardDependencyAnalysis& nda,
+    const FoldingAction::VisibilityEdges& edges,
+    absl::Span<Node* const> nodes) {
+  for (const auto& edge : edges) {
+    if (absl::c_any_of(
+            nodes, [&](Node* n) { return nda.IsDependent(edge.node, n); })) {
+      VLOG(4) << "Folded node depends on visibility edge node: " << edge.node;
+      return true;
+    }
+    XLS_ASSIGN_OR_RETURN(
+        bool independent,
+        IsVisibilityIndependentOf(nda, edge.operand, edge.node, nodes));
+    if (!independent) {
+      VLOG(4) << "Visibility edge control condition depends on folded node: "
+              << edge.node;
+      return true;
+    }
+  }
+  return false;
+}
+
 // Holds the visibility info needed to build foldings in either direction.
 struct MutuallyExclusivePairVisibility {
   VisibilityEdgesSinks one;
@@ -359,23 +434,20 @@ struct MutuallyExclusivePairVisibility {
       return std::nullopt;
     }
 
-    auto has_edge_depended_on_by =
-        [&](const FoldingAction::VisibilityEdges& edges, Node* one_node,
-            Node* other_node) {
-          for (const auto& edge : edges) {
-            if (visibility.nda->IsDependent(edge.node, one_node) ||
-                visibility.nda->IsDependent(edge.node, other_node)) {
-              VLOG(4) << "Folded node depends on visibility edge node: "
-                      << edge.node;
-              return true;
-            }
-          }
-          return false;
-        };
-
-    // Ensure neither folded node depends on any visibility edge node.
-    if (has_edge_depended_on_by(pair_vis.one.edges, one_node, other_node) ||
-        has_edge_depended_on_by(pair_vis.other.edges, one_node, other_node)) {
+    // Ensure neither folded node depends on or feeds any visibility edge.
+    const std::array<Node*, 2> folded_nodes = {one_node, other_node};
+    XLS_ASSIGN_OR_RETURN(
+        bool one_has_dep,
+        HasVisibilityEdgeDependency(*visibility.nda, pair_vis.one.edges,
+                                    folded_nodes));
+    if (one_has_dep) {
+      return std::nullopt;
+    }
+    XLS_ASSIGN_OR_RETURN(
+        bool other_has_dep,
+        HasVisibilityEdgeDependency(*visibility.nda, pair_vis.other.edges,
+                                    folded_nodes));
+    if (other_has_dep) {
       return std::nullopt;
     }
     return pair_vis;
@@ -424,6 +496,82 @@ struct MutuallyExclusivePairVisibility {
     return absl::OkStatus();
   }
 };
+
+// Computes visibility edges and sinks for each source in `candidate_sources`
+// folding into `destination`, requiring each source to exclude all later
+// sources in `candidate_sources`, `destination`, and any
+// `prior_sources_of_destination` already folded into `destination`. Reuses each
+// source's precomputed edges/sinks when `single_select` covers all excluded
+// nodes or when only one node is excluded. Drops sources without valid
+// visibility or whose resulting edges have a dependency with any involved node.
+absl::StatusOr<std::vector<NaryFoldingAction::NodeVisibility>>
+BuildVisibilitiesForSourcesOfDestination(
+    absl::Span<const NaryFoldingAction::NodeVisibility> candidate_sources,
+    Node* destination, absl::Span<Node* const> prior_sources_of_destination,
+    const ResourceSharingPass::VisibilityAnalyses& visibility,
+    const ResourceSharingPass::Config& config) {
+  std::vector<NaryFoldingAction::NodeVisibility> visible_sources;
+  visible_sources.reserve(candidate_sources.size());
+  for (size_t i = 0; i < candidate_sources.size(); ++i) {
+    const NaryFoldingAction::NodeVisibility& source = candidate_sources[i];
+    std::vector<Node*> nodes_to_exclude;
+    nodes_to_exclude.reserve(candidate_sources.size() - i +
+                             prior_sources_of_destination.size() + 1);
+    for (size_t j = i + 1; j < candidate_sources.size(); ++j) {
+      nodes_to_exclude.push_back(candidate_sources[j].node);
+    }
+    nodes_to_exclude.push_back(destination);
+    nodes_to_exclude.insert(nodes_to_exclude.end(),
+                            prior_sources_of_destination.begin(),
+                            prior_sources_of_destination.end());
+
+    auto is_mut_excl_with = [&](const auto& analysis) -> bool {
+      return absl::c_all_of(nodes_to_exclude, [&](Node* other) {
+        return analysis.IsMutuallyExclusive(source.node, other);
+      });
+    };
+    FoldingAction::VisibilityEdges edges;
+    absl::flat_hash_set<Node*> sinks;
+    if (is_mut_excl_with(visibility.single_select) ||
+        nodes_to_exclude.size() == 1) {
+      edges = source.edges;
+      if (!edges.empty()) {
+        sinks = source.sinks;
+      }
+    }
+    if (edges.empty() && is_mut_excl_with(visibility.general)) {
+      XLS_ASSIGN_OR_RETURN(
+          edges,
+          visibility.general.GetEdgesForMutuallyExclusiveVisibilityExpr(
+              source.node, nodes_to_exclude, config.max_edges_to_handle));
+    }
+    if (edges.empty() && is_mut_excl_with(visibility.pairwise)) {
+      XLS_ASSIGN_OR_RETURN(
+          edges,
+          visibility.pairwise.GetEdgesForMutuallyExclusiveVisibilityExpr(
+              source.node, nodes_to_exclude, config.max_edges_to_handle));
+    }
+    if (edges.empty()) {
+      continue;
+    }
+    if (visibility.nda != nullptr) {
+      nodes_to_exclude.push_back(source.node);
+      XLS_ASSIGN_OR_RETURN(bool has_edge_dependency,
+                           HasVisibilityEdgeDependency(*visibility.nda, edges,
+                                                       nodes_to_exclude));
+      if (has_edge_dependency) {
+        continue;
+      }
+    }
+    visible_sources.push_back(NaryFoldingAction::NodeVisibility{
+        .node = source.node,
+        .edges = std::move(edges),
+        .sinks = std::move(sinks),
+        .composition = source.composition,
+    });
+  }
+  return visible_sources;
+}
 
 }  // namespace
 
@@ -602,67 +750,26 @@ ResourceSharingPass::MakeNaryFoldingAction(
     const VisibilityAnalyses& visibility, NodeToMappings mappings,
     const ResourceSharingPass::Config& config) {
   XLS_RET_CHECK_NE(subset_of_edges_to_n.size(), 0);
-  std::vector<NaryFoldingAction::NodeVisibility> froms;
-  froms.reserve(subset_of_edges_to_n.size());
-  for (int i = 0; i < subset_of_edges_to_n.size(); ++i) {
-    BinaryFoldingAction* binary_folding = subset_of_edges_to_n[i];
-    std::vector<Node*> rest_of_others;
-    for (int j = i + 1; j < subset_of_edges_to_n.size(); ++j) {
-      rest_of_others.push_back(subset_of_edges_to_n[j]->GetFrom());
-    }
-    rest_of_others.push_back(binary_folding->GetTo());
-
-    // Determine whether `binary_folding->GetFrom()` is provably mut excl with
-    // all of `rest_of_others` nodes as determined by each analysis variant.
-    auto is_mut_excl_with_analysis = [&](const auto& analysis) -> bool {
-      for (Node* other : rest_of_others) {
-        if (!analysis.IsMutuallyExclusive(binary_folding->GetFrom(), other)) {
-          return false;
-        }
-      }
-      return true;
-    };
-
-    absl::flat_hash_set<OperandVisibilityAnalysis::OperandNode> edges;
-    absl::flat_hash_set<Node*> sinks;
-    // If the source is describable by visibility on a single select, or if
-    // there is only one other node, we use the binary folding's edges.
-    if (is_mut_excl_with_analysis(visibility.single_select) ||
-        rest_of_others.size() == 1) {
-      edges = binary_folding->GetFromVisibilityEdges();
-      if (!edges.empty()) {
-        sinks = binary_folding->GetSinks();
-      }
-    }
-    // If not, try general visibility, and finally pairwise visibility.
-    if (edges.empty() && is_mut_excl_with_analysis(visibility.general)) {
-      XLS_ASSIGN_OR_RETURN(
-          edges, visibility.general.GetEdgesForMutuallyExclusiveVisibilityExpr(
-                     binary_folding->GetFrom(), rest_of_others,
-                     config.max_edges_to_handle));
-    }
-    if (edges.empty() && is_mut_excl_with_analysis(visibility.pairwise)) {
-      XLS_ASSIGN_OR_RETURN(
-          edges, visibility.pairwise.GetEdgesForMutuallyExclusiveVisibilityExpr(
-                     binary_folding->GetFrom(), rest_of_others,
-                     config.max_edges_to_handle));
-    }
-    if (!edges.empty()) {
-      froms.push_back(NaryFoldingAction::NodeVisibility{
-          .node = binary_folding->GetFrom(),
-          .edges = std::move(edges),
-          .sinks = std::move(sinks),
-          .composition = binary_folding->from_composition(),
-      });
-    }
+  std::vector<NaryFoldingAction::NodeVisibility> candidate_sources;
+  candidate_sources.reserve(subset_of_edges_to_n.size());
+  for (BinaryFoldingAction* edge : subset_of_edges_to_n) {
+    candidate_sources.push_back(NaryFoldingAction::NodeVisibility{
+        .node = edge->GetFrom(),
+        .edges = edge->GetFromVisibilityEdges(),
+        .sinks = edge->GetSinks(),
+        .composition = edge->from_composition(),
+    });
   }
+  XLS_ASSIGN_OR_RETURN(
+      std::vector<NaryFoldingAction::NodeVisibility> froms,
+      BuildVisibilitiesForSourcesOfDestination(
+          candidate_sources, subset_of_edges_to_n[0]->GetTo(),
+          /*prior_sources_of_destination=*/{}, visibility, config));
   XLS_RET_CHECK_GT(froms.size(), 0);
-  std::unique_ptr<NaryFoldingAction> new_action =
-      std::make_unique<NaryFoldingAction>(
-          std::move(froms), subset_of_edges_to_n[0]->GetTo(),
-          subset_of_edges_to_n[0]->GetToVisibilityEdges(), area_saved,
-          std::move(mappings), subset_of_edges_to_n[0]->to_composition());
-  return new_action;
+  return std::make_unique<NaryFoldingAction>(
+      std::move(froms), subset_of_edges_to_n[0]->GetTo(),
+      subset_of_edges_to_n[0]->GetToVisibilityEdges(), area_saved,
+      std::move(mappings), subset_of_edges_to_n[0]->to_composition());
 }
 
 // This function implements the heuristics that selects the sub-set of legal
@@ -823,12 +930,11 @@ bool CanFoldTogether(
   return false;
 }
 
-// Select the subset of folds. Note that the 'config' fields are not used in
-// favor of the explicit max* parameters.
-absl::StatusOr<NaryFoldEstimate> SelectSubsetOfFolds(
+namespace {
+
+absl::StatusOr<NaryFoldEstimate> SelectSubsetOfFoldsImpl(
     const std::vector<BinaryFoldingAction*>& possible_folds,
-    const AreaEstimator& area_estimator,
-    const CriticalPathDelayAnalysis& critical_path_delay,
+    const AreaEstimator& area_estimator, const NodeOrPartDelay& node_delay,
     VisibilityEstimator* visibility_estimator, double min_area,
     double max_delay_spread, uint64_t max_delay_increase,
     const ResourceSharingPass::Config& config) {
@@ -904,7 +1010,7 @@ absl::StatusOr<NaryFoldEstimate> SelectSubsetOfFolds(
       continue;
     }
 
-    double delay_spread = GetDelaySpread(folding, critical_path_delay);
+    double delay_spread = GetDelaySpread(folding, node_delay);
     if (total_spread + delay_spread > max_delay_spread) {
       VLOG(4) << "            Excluding the current source of the folding "
                  "action because delay spread is too large: "
@@ -914,7 +1020,7 @@ absl::StatusOr<NaryFoldEstimate> SelectSubsetOfFolds(
     total_spread += delay_spread;
 
     uint64_t delay_increase =
-        GetDelayIncrease(critical_path_delay, subset_of_folds, folding);
+        GetDelayIncrease(node_delay, subset_of_folds, folding);
     if (delay_increase + selector_cost.delay > max_delay_increase) {
       VLOG(4) << "            Excluding the current source of the folding "
                  "action because delay increase is too large: "
@@ -931,13 +1037,29 @@ absl::StatusOr<NaryFoldEstimate> SelectSubsetOfFolds(
         std::max(max_selector_delay_increase, selector_cost.delay);
   }
 
-  uint64_t total_delay_increase =
-      max_selector_delay_increase +
-      GetDelayIncrease(critical_path_delay, subset_of_folds);
+  uint64_t total_delay_increase = max_selector_delay_increase +
+                                  GetDelayIncrease(node_delay, subset_of_folds);
   return NaryFoldEstimate{.folds = subset_of_folds,
                           .area_saved = area_saved,
                           .delay_spread = total_spread,
                           .delay_increase = total_delay_increase};
+}
+
+}  // namespace
+
+// Select the subset of folds. Note that the 'config' fields are not used in
+// favor of the explicit max* parameters.
+absl::StatusOr<NaryFoldEstimate> SelectSubsetOfFolds(
+    const std::vector<BinaryFoldingAction*>& possible_folds,
+    const AreaEstimator& area_estimator,
+    const CriticalPathDelayAnalysis& critical_path_delay,
+    VisibilityEstimator* visibility_estimator, double min_area,
+    double max_delay_spread, uint64_t max_delay_increase,
+    const ResourceSharingPass::Config& config) {
+  NodeOrPartDelay node_delay(critical_path_delay);
+  return SelectSubsetOfFoldsImpl(possible_folds, area_estimator, node_delay,
+                                 visibility_estimator, min_area,
+                                 max_delay_spread, max_delay_increase, config);
 }
 
 // Batching limits for `ListOfFoldingActionsWithDestination`.
@@ -964,8 +1086,7 @@ ListOfFoldingActionsWithDestination(
     const absl::btree_set<ResourceSharingPass::MutuallyExclPair>&
         mutual_exclusivity,
     const ResourceSharingPass::VisibilityAnalyses& visibility,
-    const AreaEstimator& area_estimator,
-    const CriticalPathDelayAnalysis& critical_path_delay,
+    const AreaEstimator& area_estimator, const NodeOrPartDelay& node_delay,
     const NodeEquivalenceMapper& eq_mapper,
     const ResourceSharingPass::Config& config,
     VisibilityEstimator* visibility_estimator,
@@ -1039,11 +1160,11 @@ ListOfFoldingActionsWithDestination(
            "which will generate a profitable outcome";
     XLS_ASSIGN_OR_RETURN(
         NaryFoldEstimate estimate,
-        SelectSubsetOfFolds(subsets_of_edges_to_n[i], area_estimator,
-                            critical_path_delay, visibility_estimator,
-                            config.min_area_savings,
-                            config.max_delay_spread_squared,
-                            config.max_delay_increase_per_fold, config));
+        SelectSubsetOfFoldsImpl(subsets_of_edges_to_n[i], area_estimator,
+                                node_delay, visibility_estimator,
+                                config.min_area_savings,
+                                config.max_delay_spread_squared,
+                                config.max_delay_increase_per_fold, config));
 
     if (estimate.folds.empty()) {
       VLOG(4)
@@ -1123,6 +1244,26 @@ class FoldedNodeGroups {
     return it != part_to_parent_.end() ? it->second : part;
   }
 
+  // Returns sorted, distinct parent nodes folded with `key`, excluding `key`.
+  std::vector<Node*> FindOtherParentsInGroup(Node* key) {
+    auto group = FindParts(key);
+    if (!group.has_value()) {
+      return {};
+    }
+    absl::flat_hash_set<Node*> seen;
+    seen.reserve(group->size());
+    std::vector<Node*> parents;
+    parents.reserve(group->size());
+    for (Node* member : *group) {
+      Node* parent = ParentOf(member);
+      if (parent != key && seen.insert(parent).second) {
+        parents.push_back(parent);
+      }
+    }
+    absl::c_sort(parents, Node::NodeIdLessThan{});
+    return parents;
+  }
+
  private:
   // Adds `part` to union-find struct; populates node to part maps.
   void EnsureInserted(Node* part, Node* parent) {
@@ -1165,11 +1306,17 @@ absl::StatusOr<bool> WillToUseFrom(Node* from_part, Node* from_parent,
       dependency_queue.push({part, parent});
     }
   };
-  auto enqueue_folded_group = [&](Node* part) {
-    if (auto merged_parts = folded_parts.FindParts(part);
+  auto enqueue_folded = [&](Node* node) {
+    if (auto merged_parts = folded_parts.FindParts(node);
         merged_parts.has_value()) {
       for (Node* peer : *merged_parts) {
         enqueue(peer, folded_parts.ParentOf(peer));
+      }
+    }
+    if (auto child_parts = folded_parts.FindPartsOfParent(node);
+        child_parts.has_value()) {
+      for (Node* child_part : *child_parts) {
+        enqueue(child_part, node);
       }
     }
   };
@@ -1201,28 +1348,42 @@ absl::StatusOr<bool> WillToUseFrom(Node* from_part, Node* from_parent,
         return true;
       }
       for (Node* part_user : *part_users) {
-        enqueue_folded_group(part_user);
+        enqueue_folded(part_user);
       }
     } else {
-      enqueue_folded_group(current_parent);
-    }
-
-    // Traverse users of `current_parent`
-    for (Node* parent_user : *nda.GetInfo(current_parent)) {
-      // Ignore reflexivity; part level nda handles when both parts belong to
-      // the same parent node.
-      if (parent_user == current_parent) {
-        continue;
-      }
-      if (parent_user == to_parent) {
+      // Reaching an undecomposed IR node reaches any part of it (its inputs
+      // feed its decomposition) as well as its folded peers.
+      if (current_parent == to_parent) {
         return true;
       }
-      enqueue_folded_group(parent_user);
-      if (absl::optional_ref<const absl::flat_hash_set<Node*>> child_parts =
-              folded_parts.FindPartsOfParent(parent_user);
-          child_parts.has_value()) {
-        for (Node* child_part : *child_parts) {
-          enqueue_folded_group(child_part);
+      enqueue_folded(current_parent);
+    }
+
+    // Traverse users of `current_parent` (and, for a decomposed part of a
+    // destination that previously absorbed undecomposed sources, users of
+    // those sources).
+    auto traverse_parent_users = [&](Node* parent_node) {
+      for (Node* parent_user : *nda.GetInfo(parent_node)) {
+        // Ignore reflexivity; part level nda handles when both parts belong to
+        // the same parent node.
+        if (parent_user == parent_node) {
+          continue;
+        }
+        if (parent_user == to_parent) {
+          return true;
+        }
+        enqueue_folded(parent_user);
+      }
+      return false;
+    };
+    if (traverse_parent_users(current_parent)) {
+      return true;
+    }
+    if (current_part != current_parent) {
+      for (Node* prior_parent :
+           folded_parts.FindOtherParentsInGroup(current_parent)) {
+        if (traverse_parent_users(prior_parent)) {
+          return true;
         }
       }
     }
@@ -1239,13 +1400,17 @@ bool HasPriorFoldingChainConflict(
     FoldedNodeGroups& folded_part_groups,
     const absl::btree_set<ResourceSharingPass::MutuallyExclPair>&
         mutual_exclusivity) {
+  auto any_in_group = [&](Node* key, auto&& pred) {
+    auto parts = folded_part_groups.FindParts(key);
+    return parts.has_value() && absl::c_any_of(*parts, [&](Node* member_part) {
+             return pred(folded_part_groups.ParentOf(member_part));
+           });
+  };
   auto any_member = [&](Node* node, Node* part, auto&& pred) {
-    if (auto parts = folded_part_groups.FindParts(part); parts.has_value()) {
-      return absl::c_any_of(*parts, [&](Node* member_part) {
-        return pred(folded_part_groups.ParentOf(member_part));
-      });
-    }
-    return pred(node);
+    bool part_matches = folded_part_groups.FindParts(part).has_value()
+                            ? any_in_group(part, pred)
+                            : pred(node);
+    return part_matches || (part != node && any_in_group(node, pred));
   };
   auto conflicts_with_from = [&](Node* peer_node, Node* peer_part) {
     return any_member(from.node, from.GetNodeOrPart(), [&](Node* from_member) {
@@ -1333,6 +1498,17 @@ absl::StatusOr<NodeToMappings> CloneEquivalenceMappings(
   return legal_mappings;
 }
 
+// Returns the destination node resulting from an undecomposed `folding`
+// (either its equivalence-mapped virtual destination or `GetTo()` itself).
+Node* DestinationAfterFold(const NaryFoldingAction& folding) {
+  Node* to_node = folding.GetTo();
+  if (auto it = folding.mappings().find(to_node);
+      it != folding.mappings().end()) {
+    return it->second->dst();
+  }
+  return to_node;
+}
+
 }  // namespace
 
 absl::StatusOr<std::pair<std::vector<std::unique_ptr<NaryFoldingAction>>, bool>>
@@ -1343,7 +1519,8 @@ ResourceSharingPass::LegalizeSequenceOfFolding(
         mutual_exclusivity,
     const NodeBackwardDependencyAnalysis& nda,
     absl::optional_ref<const AreaEstimator> area_estimator,
-    const ResourceSharingPass::Config& config) {
+    const ResourceSharingPass::Config& config,
+    const VisibilityAnalyses& visibility) {
   if (potential_folding_actions_to_perform.empty()) {
     return std::make_pair(std::vector<std::unique_ptr<NaryFoldingAction>>(),
                           false);
@@ -1369,6 +1546,9 @@ ResourceSharingPass::LegalizeSequenceOfFolding(
   // Maps each parent IR node to the decomposition FunctionBase* committed by
   // prior accepted foldings, or nullptr if used undecomposed.
   absl::flat_hash_map<Node*, const FunctionBase*> node_decomposition;
+  // Maps a node that was the destination of a prior undecomposed fold to the
+  // destination node resulting from that fold (original or equivalence-mapped).
+  absl::flat_hash_map<Node*, Node*> destination_after_undecomposed_fold;
   auto decomposition_of =
       [](const std::optional<CompositionPart>& comp) -> const FunctionBase* {
     return comp.has_value() ? comp->part->function_base() : nullptr;
@@ -1376,8 +1556,25 @@ ResourceSharingPass::LegalizeSequenceOfFolding(
   auto has_incompatible_decomposition =
       [&](Node* node, const std::optional<CompositionPart>& comp) {
         auto it = node_decomposition.find(node);
-        return it != node_decomposition.end() &&
-               it->second != decomposition_of(comp);
+        if (it == node_decomposition.end()) {
+          return comp.has_value() &&
+                 !comp->mapping->src()->IsDefinitelyEqualTo(node);
+        }
+        return it->second != decomposition_of(comp);
+      };
+  // Allows decomposing a node that was previously the destination of an
+  // undecomposed fold.
+  auto can_decompose_destination_after_undecomposed_fold =
+      [&](Node* destination, const std::optional<CompositionPart>& comp) {
+        if (!comp.has_value() || prior_source_parts.contains(destination)) {
+          return false;
+        }
+        auto decomp_it = node_decomposition.find(destination);
+        auto after_it = destination_after_undecomposed_fold.find(destination);
+        return decomp_it != node_decomposition.end() &&
+               decomp_it->second == nullptr &&
+               after_it != destination_after_undecomposed_fold.end() &&
+               comp->mapping->src()->IsDefinitelyEqualTo(after_it->second);
       };
   for (const std::unique_ptr<NaryFoldingAction>& folding :
        potential_folding_actions_to_perform) {
@@ -1403,7 +1600,9 @@ ResourceSharingPass::LegalizeSequenceOfFolding(
     // nodes would have been merged with the previous fold's nodes upon the
     // construction of these n-ary folding actions.
     if (prior_dest_parts.contains(to_part) ||
-        has_incompatible_decomposition(to_node, folding->to_composition())) {
+        (has_incompatible_decomposition(to_node, folding->to_composition()) &&
+         !can_decompose_destination_after_undecomposed_fold(
+             to_node, folding->to_composition()))) {
       modified = true;
       continue;
     }
@@ -1412,26 +1611,33 @@ ResourceSharingPass::LegalizeSequenceOfFolding(
     std::vector<NaryFoldingAction::NodeVisibility> legal_froms;
     legal_froms.reserve(folding->GetNumberOfFroms());
     double area_saved = area_saved_without_overhead.value_or(0.0);
+    auto deduct_source_area = [&](Node* source_part) -> absl::Status {
+      if (area_estimator.has_value()) {
+        XLS_ASSIGN_OR_RETURN(
+            double area_of_source,
+            area_estimator->GetOperationAreaInSquareMicrons(source_part));
+        area_saved -= area_of_source;
+      }
+      return absl::OkStatus();
+    };
     for (const NaryFoldingAction::NodeVisibility& from : folding->GetFrom()) {
       Node* source = from.node;
       Node* source_part = from.GetNodeOrPart();
       // Ensure `source` isn't folded into multiple destinations (unless
-      // decomposed, in which case distinct parts can fold separately) and uses
-      // a consistent decomposition with prior folds.
+      // decomposed, in which case distinct parts can fold separately), uses a
+      // consistent decomposition, and does not decompose a prior undecomposed
+      // destination as a source (earlier sources folded into it only excluded
+      // that destination, not this action's destination).
       if (prior_source_parts.contains(source_part) ||
-          has_incompatible_decomposition(source, from.composition)) {
+          has_incompatible_decomposition(source, from.composition) ||
+          (from.composition.has_value() &&
+           destination_after_undecomposed_fold.contains(source))) {
         VLOG(4)
             << "      Excluding the following source because it was already "
                "considered as a source of a previous n-ary folding action: ";
         VLOG(4) << "        " << source->ToString();
 
-        if (area_estimator.has_value()) {
-          // Reduce the area saved
-          XLS_ASSIGN_OR_RETURN(
-              double area_of_source,
-              area_estimator->GetOperationAreaInSquareMicrons(source_part));
-          area_saved -= area_of_source;
-        }
+        XLS_RETURN_IF_ERROR(deduct_source_area(source_part));
         modified = true;
         continue;
       }
@@ -1441,6 +1647,7 @@ ResourceSharingPass::LegalizeSequenceOfFolding(
       if (HasPriorFoldingChainConflict(from, to_node, to_part, legal_froms,
                                        folded_part_groups,
                                        mutual_exclusivity)) {
+        XLS_RETURN_IF_ERROR(deduct_source_area(source_part));
         modified = true;
         continue;
       }
@@ -1451,12 +1658,44 @@ ResourceSharingPass::LegalizeSequenceOfFolding(
           DoesSourceCauseCycle(from, to_node, to_part, legal_froms, nda,
                                folded_part_groups, decomp_ndas));
       if (causes_cycle) {
+        XLS_RETURN_IF_ERROR(deduct_source_area(source_part));
         modified = true;
         continue;
       }
 
       // The current from is legal
       legal_froms.push_back(from);
+    }
+
+    // When decomposing a destination that already absorbed sources from prior
+    // undecomposed folds, recompute source visibilities to exclude those prior
+    // sources as well.
+    if (!legal_froms.empty() && folding->to_composition().has_value()) {
+      std::vector<Node*> prior_sources_of_destination =
+          folded_part_groups.FindOtherParentsInGroup(to_node);
+      if (!prior_sources_of_destination.empty()) {
+        XLS_ASSIGN_OR_RETURN(
+            std::vector<NaryFoldingAction::NodeVisibility> visible_froms,
+            BuildVisibilitiesForSourcesOfDestination(
+                legal_froms, to_node, prior_sources_of_destination, visibility,
+                config));
+
+        // Deduct area of sources that are no longer legal.
+        if (visible_froms.size() < legal_froms.size()) {
+          size_t kept_idx = 0;
+          for (const NaryFoldingAction::NodeVisibility& from : legal_froms) {
+            if (kept_idx < visible_froms.size() &&
+                visible_froms[kept_idx].GetNodeOrPart() ==
+                    from.GetNodeOrPart()) {
+              ++kept_idx;
+              continue;
+            }
+            XLS_RETURN_IF_ERROR(deduct_source_area(from.GetNodeOrPart()));
+          }
+          modified = true;
+        }
+        legal_froms = std::move(visible_froms);
+      }
     }
     if (legal_froms.empty()) {
       VLOG(4) << "      Excluding the current n-ary folding because it has no "
@@ -1468,6 +1707,10 @@ ResourceSharingPass::LegalizeSequenceOfFolding(
     // Track merged parts and committed decompositions and used parts.
     prior_dest_parts.insert(to_part);
     node_decomposition[to_node] = decomposition_of(folding->to_composition());
+    if (!folding->to_composition().has_value()) {
+      destination_after_undecomposed_fold[to_node] =
+          DestinationAfterFold(*folding);
+    }
     for (const NaryFoldingAction::NodeVisibility& from : legal_froms) {
       Node* from_part = from.GetNodeOrPart();
       prior_source_parts.insert(from_part);
@@ -1574,13 +1817,12 @@ ResourceSharingPass::LegalizeBinaryFoldingActions(
   XLS_RETURN_IF_ERROR(SortFoldingActionsByDescendingNodeArea(
       f, folding_actions_to_perform, nary_to_area));
 
-  bool sequence_modified = false;
-  XLS_ASSIGN_OR_RETURN(std::tie(folding_actions_to_perform, sequence_modified),
-                       LegalizeSequenceOfFolding(
-                           folding_actions_to_perform, mutual_exclusivity,
-                           *visibility.nda_backwards, std::nullopt, config));
-  return std::make_pair(std::move(folding_actions_to_perform),
-                        modified || sequence_modified);
+  XLS_ASSIGN_OR_RETURN(
+      (auto [legalized, sequence_modified]),
+      LegalizeSequenceOfFolding(folding_actions_to_perform, mutual_exclusivity,
+                                *visibility.nda_backwards, std::nullopt, config,
+                                visibility));
+  return std::make_pair(std::move(legalized), modified || sequence_modified);
 }
 
 namespace {
@@ -1597,18 +1839,16 @@ struct ActionTiming {
 
 // Returns the delay increase and delay spread for the given folding action.
 ActionTiming ComputeActionTiming(const NaryFoldingAction& folding,
-                                 const CriticalPathDelayAnalysis& node_delay) {
-  // Get the information about the destination of the folding.
-  Node* to = folding.GetTo();
-  int64_t to_delay = *node_delay.GetInfo(to);
+                                 const NodeOrPartDelay& node_delay) {
+  int64_t to_delay = node_delay.GetToDelay(folding);
 
   double delay_spread = 0.0;
   // Estimate the delay increase for the destination of the folding.
   int64_t min_delay = to_delay;
   int64_t max_delay = to_delay;
   for (const NaryFoldingAction::NodeVisibility& from : folding.GetFrom()) {
-    delay_spread += GetDelaySpreadBetweenNodes(from.node, to, node_delay);
-    int64_t from_delay = *node_delay.GetInfo(from.node);
+    int64_t from_delay = node_delay.GetFromDelay(from);
+    delay_spread += SquaredDelayDifference(from_delay, to_delay);
     min_delay = std::min(min_delay, from_delay);
     max_delay = std::max(max_delay, from_delay);
   }
@@ -1903,17 +2143,17 @@ absl::StatusOr<NaryFolds> OrderProfitableFoldingGroups(
     const absl::btree_set<ResourceSharingPass::MutuallyExclPair>&
         mutual_exclusivity,
     const NodeBackwardDependencyAnalysis& nda,
-    const AreaEstimator& area_estimator,
-    const CriticalPathDelayAnalysis& critical_path_delay,
+    const ResourceSharingPass::VisibilityAnalyses& visibility,
+    const AreaEstimator& area_estimator, const NodeOrPartDelay& node_delay,
     const DecompOverheadMap& decomp_overheads,
     const ResourceSharingPass::Config& config) {
   std::vector<FoldingGroup> profitable_groups;
   for (NaryFolds& group : GroupActionsBySharedDecomp(std::move(actions))) {
     if (!ActionDecompFuncs(*group.front()).empty()) {
-      XLS_ASSIGN_OR_RETURN(
-          std::tie(group, std::ignore),
-          ResourceSharingPass::LegalizeSequenceOfFolding(
-              group, mutual_exclusivity, nda, area_estimator, config));
+      XLS_ASSIGN_OR_RETURN(std::tie(group, std::ignore),
+                           ResourceSharingPass::LegalizeSequenceOfFolding(
+                               group, mutual_exclusivity, nda, area_estimator,
+                               config, visibility));
     }
     for (FoldingGroup& kept : PruneUnprofitableDecompositions(
              std::move(group), decomp_overheads, config.min_area_savings)) {
@@ -1927,7 +2167,7 @@ absl::StatusOr<NaryFolds> OrderProfitableFoldingGroups(
         return *g.actions.front();
       },
       [&](const NaryFoldingAction& f) {
-        return ComputeActionTiming(f, critical_path_delay);
+        return ComputeActionTiming(f, node_delay);
       });
 
   NaryFolds ordered;
@@ -1941,13 +2181,13 @@ absl::StatusOr<NaryFolds> OrderProfitableFoldingGroups(
 
 // Returns the prefix/subset of `group` whose cumulative delay increase fits
 // within `remaining_budget`.
-NaryFolds FilterGroupByDelayBudget(
-    NaryFolds group, const CriticalPathDelayAnalysis& critical_path_delay,
-    uint64_t remaining_budget) {
+NaryFolds FilterGroupByDelayBudget(NaryFolds group,
+                                   const NodeOrPartDelay& node_delay,
+                                   uint64_t remaining_budget) {
   NaryFolds within_budget;
   for (std::unique_ptr<NaryFoldingAction>& action : group) {
     uint64_t delay_increase =
-        ComputeActionTiming(*action, critical_path_delay).delay_increase;
+        ComputeActionTiming(*action, node_delay).delay_increase;
     if (delay_increase <= remaining_budget) {
       remaining_budget -= delay_increase;
       within_budget.push_back(std::move(action));
@@ -1987,8 +2227,7 @@ size_t EraseActionsWithDecomps(
 // returns those pruned decompositions so the caller can remove them from
 // candidates and re-legalize before judging lower-ranked groups.
 absl::StatusOr<std::pair<NaryFolds, absl::flat_hash_set<FunctionBase*>>>
-BudgetAndPruneGroups(NaryFolds legalized,
-                     const CriticalPathDelayAnalysis& critical_path_delay,
+BudgetAndPruneGroups(NaryFolds legalized, const NodeOrPartDelay& node_delay,
                      const DecompOverheadMap& decomp_overheads,
                      const ResourceSharingPass::Config& config) {
   NaryFolds selected;
@@ -1996,7 +2235,7 @@ BudgetAndPruneGroups(NaryFolds legalized,
   for (NaryFolds& group : GroupActionsBySharedDecomp(std::move(legalized))) {
     absl::flat_hash_set<FunctionBase*> group_decomps = CollectDecomps(group);
     NaryFolds within_budget = FilterGroupByDelayBudget(
-        std::move(group), critical_path_delay, remaining_budget);
+        std::move(group), node_delay, remaining_budget);
 
     absl::flat_hash_set<FunctionBase*> kept_decomps;
     for (FoldingGroup& kept : PruneUnprofitableDecompositions(
@@ -2007,7 +2246,7 @@ BudgetAndPruneGroups(NaryFolds legalized,
           kept_decomps.insert(decomp_fn);
         });
         uint64_t delay_increase =
-            ComputeActionTiming(*action, critical_path_delay).delay_increase;
+            ComputeActionTiming(*action, node_delay).delay_increase;
         XLS_RET_CHECK_LE(delay_increase, remaining_budget);
         remaining_budget -= delay_increase;
         selected.push_back(std::move(action));
@@ -2038,36 +2277,35 @@ absl::StatusOr<NaryFolds> LegalizeAndFilterByDelayBudget(
     const absl::btree_set<ResourceSharingPass::MutuallyExclPair>&
         mutual_exclusivity,
     const NodeBackwardDependencyAnalysis& nda,
-    const AreaEstimator& area_estimator,
-    const CriticalPathDelayAnalysis& critical_path_delay,
+    const ResourceSharingPass::VisibilityAnalyses& visibility,
+    const AreaEstimator& area_estimator, const NodeOrPartDelay& node_delay,
     absl::optional_ref<const DecompOverheadMap> decomp_overheads,
     const ResourceSharingPass::Config& config) {
   if (!decomp_overheads.has_value() || decomp_overheads->empty()) {
-    XLS_ASSIGN_OR_RETURN(
-        std::tie(actions, std::ignore),
-        ResourceSharingPass::LegalizeSequenceOfFolding(
-            actions, mutual_exclusivity, nda, area_estimator, config));
-    return FilterGroupByDelayBudget(std::move(actions), critical_path_delay,
+    XLS_ASSIGN_OR_RETURN(std::tie(actions, std::ignore),
+                         ResourceSharingPass::LegalizeSequenceOfFolding(
+                             actions, mutual_exclusivity, nda, area_estimator,
+                             config, visibility));
+    return FilterGroupByDelayBudget(std::move(actions), node_delay,
                                     config.max_delay_increase);
   }
 
   XLS_ASSIGN_OR_RETURN(
       NaryFolds candidates,
       OrderProfitableFoldingGroups(std::move(actions), mutual_exclusivity, nda,
-                                   area_estimator, critical_path_delay,
+                                   visibility, area_estimator, node_delay,
                                    *decomp_overheads, config));
 
   // Each iteration either finishes with no pruned decompositions or erases at
   // least one candidate action referencing a pruned decomposition.
   while (!candidates.empty()) {
-    XLS_ASSIGN_OR_RETURN(
-        (auto [legalized, unused]),
-        ResourceSharingPass::LegalizeSequenceOfFolding(
-            candidates, mutual_exclusivity, nda, area_estimator, config));
-    XLS_ASSIGN_OR_RETURN(
-        (auto [selected, pruned_decomps]),
-        BudgetAndPruneGroups(std::move(legalized), critical_path_delay,
-                             *decomp_overheads, config));
+    XLS_ASSIGN_OR_RETURN((auto [legalized, unused]),
+                         ResourceSharingPass::LegalizeSequenceOfFolding(
+                             candidates, mutual_exclusivity, nda,
+                             area_estimator, config, visibility));
+    XLS_ASSIGN_OR_RETURN((auto [selected, pruned_decomps]),
+                         BudgetAndPruneGroups(std::move(legalized), node_delay,
+                                              *decomp_overheads, config));
     if (pruned_decomps.empty()) {
       return std::move(selected);
     }
@@ -2149,8 +2387,7 @@ SelectFoldingActionsBasedOnInDegree(
     const absl::btree_set<ResourceSharingPass::MutuallyExclPair>&
         mutual_exclusivity,
     const ResourceSharingPass::VisibilityAnalyses& visibility,
-    const AreaEstimator& area_estimator,
-    const CriticalPathDelayAnalysis& critical_path_delay,
+    const AreaEstimator& area_estimator, const NodeOrPartDelay& node_delay,
     const NodeEquivalenceMapper& eq_mapper,
     const ResourceSharingPass::Config& config,
     VisibilityEstimator* visibility_estimator) {
@@ -2172,7 +2409,7 @@ SelectFoldingActionsBasedOnInDegree(
             foldings_with_n_as_destination,
         ListOfFoldingActionsWithDestination(
             dest.destination, std::move(dest.edges), mutual_exclusivity,
-            visibility, area_estimator, critical_path_delay, eq_mapper, config,
+            visibility, area_estimator, node_delay, eq_mapper, config,
             visibility_estimator));
 
     // Append such list to the list of all profitable n-ary folding actions.
@@ -2187,7 +2424,8 @@ SelectFoldingActionsBasedOnInDegree(
   // Perform timing analysis, which will be used to decide which folding actions
   // to perform to maximize area while minimizing the risk of making the
   // overall critical path unacceptably worst.
-  TimingAnalysis ta{potential_folding_actions_to_perform, critical_path_delay};
+  TimingAnalysis ta{potential_folding_actions_to_perform,
+                    node_delay.base_delay()};
 
   // Filter out folding actions that are likely to generate timing problems
   std::vector<std::unique_ptr<NaryFoldingAction>>
@@ -2211,12 +2449,10 @@ SelectFoldingActionsBasedOnInDegree(
     for (const std::unique_ptr<NaryFoldingAction>& folding :
          potential_folding_actions_to_perform_without_timing_problems) {
       VLOG(5) << "";
-      VLOG(5) << "    To [delay="
-              << *critical_path_delay.GetInfo(folding->GetTo()) << "] "
+      VLOG(5) << "    To [delay=" << node_delay.GetToDelay(*folding) << "] "
               << folding->GetTo()->ToString();
       for (const NaryFoldingAction::NodeVisibility& from : folding->GetFrom()) {
-        VLOG(5) << "      From [delay="
-                << *critical_path_delay.GetInfo(from.node) << "] "
+        VLOG(5) << "      From [delay=" << node_delay.GetFromDelay(from) << "] "
                 << from.node->ToString();
       }
       VLOG(5) << "      Area savings = " << folding->area_saved();
@@ -2245,8 +2481,7 @@ SelectAllFoldingActions(
     const absl::btree_set<ResourceSharingPass::MutuallyExclPair>&
         mutual_exclusivity,
     const ResourceSharingPass::VisibilityAnalyses& visibility,
-    const AreaEstimator& area_estimator,
-    const CriticalPathDelayAnalysis& critical_path_delay,
+    const AreaEstimator& area_estimator, const NodeOrPartDelay& node_delay,
     const NodeEquivalenceMapper& eq_mapper,
     const ResourceSharingPass::Config& config,
     VisibilityEstimator* visibility_estimator) {
@@ -2276,14 +2511,13 @@ SelectAllFoldingActions(
   };
   for (DestinationEdges& dest : destinations) {
     // Generate the list of legal n-ary folding actions to the destination.
-    XLS_ASSIGN_OR_RETURN(
-        std::vector<std::unique_ptr<NaryFoldingAction>>
-            foldings_with_n_as_destination,
-        ListOfFoldingActionsWithDestination(
-            dest.destination, std::move(dest.edges), mutual_exclusivity,
-            visibility, area_estimator, critical_path_delay, eq_mapper,
-            unlimited_delay_area_config, visibility_estimator,
-            unlimited_batches));
+    XLS_ASSIGN_OR_RETURN(std::vector<std::unique_ptr<NaryFoldingAction>>
+                             foldings_with_n_as_destination,
+                         ListOfFoldingActionsWithDestination(
+                             dest.destination, std::move(dest.edges),
+                             mutual_exclusivity, visibility, area_estimator,
+                             node_delay, eq_mapper, unlimited_delay_area_config,
+                             visibility_estimator, unlimited_batches));
 
     // Append such list to the list of all profitable n-ary folding actions.
     for (std::unique_ptr<NaryFoldingAction>& folding :
@@ -2306,7 +2540,8 @@ SelectAllFoldingActions(
 
   // Sort the list of n-ary folding actions to give priority to those that will
   // save more area
-  TimingAnalysis ta{potential_folding_actions_to_perform, critical_path_delay};
+  TimingAnalysis ta{potential_folding_actions_to_perform,
+                    node_delay.base_delay()};
   SortFoldingActionsInDescendingOrderOfTheirAreaSavings(
       potential_folding_actions_to_perform, ta);
 
@@ -2415,6 +2650,7 @@ SelectFoldingActions(
   XLS_RETURN_IF_ERROR(VerifyUniqueCompositionIds(folding_graph->GetEdges()));
   std::vector<std::unique_ptr<NaryFoldingAction>> folding_actions_to_perform;
   std::optional<DecompOverheadMap> decomp_overheads;
+  NodeOrPartDelay node_delay(critical_path_delay);
   VLOG(3) << "Choosing the best folding actions";
 
   // Decide the sub-set of legal folding actions to perform
@@ -2426,7 +2662,7 @@ SelectFoldingActions(
       XLS_ASSIGN_OR_RETURN(folding_actions_to_perform,
                            SelectFoldingActionsBasedOnInDegree(
                                context, folding_graph, mutual_exclusivity,
-                               visibility, area_estimator, critical_path_delay,
+                               visibility, area_estimator, node_delay,
                                eq_mapper, config, visibility_estimator));
       break;
     }
@@ -2447,11 +2683,11 @@ SelectFoldingActions(
     }
 
     case ResourceSharingPass::ProfitabilityGuard::kAlways: {
-      XLS_ASSIGN_OR_RETURN(folding_actions_to_perform,
-                           SelectAllFoldingActions(
-                               context, folding_graph, mutual_exclusivity,
-                               visibility, area_estimator, critical_path_delay,
-                               eq_mapper, config, visibility_estimator));
+      XLS_ASSIGN_OR_RETURN(
+          folding_actions_to_perform,
+          SelectAllFoldingActions(context, folding_graph, mutual_exclusivity,
+                                  visibility, area_estimator, node_delay,
+                                  eq_mapper, config, visibility_estimator));
       break;
     }
   }
@@ -2467,7 +2703,7 @@ SelectFoldingActions(
       folding_actions_to_perform,
       LegalizeAndFilterByDelayBudget(
           std::move(folding_actions_to_perform), mutual_exclusivity, nda,
-          area_estimator, critical_path_delay,
+          visibility, area_estimator, node_delay,
           decomp_overheads.has_value()
               ? absl::optional_ref<const DecompOverheadMap>(*decomp_overheads)
               : std::nullopt,
@@ -2479,7 +2715,7 @@ SelectFoldingActions(
             << " folding actions to perform";
     for (const std::unique_ptr<NaryFoldingAction>& folding :
          folding_actions_to_perform) {
-      ActionTiming timing = ComputeActionTiming(*folding, critical_path_delay);
+      ActionTiming timing = ComputeActionTiming(*folding, node_delay);
       VLOG(2) << "    To: " << folding->GetTo()->ToString();
       for (const NaryFoldingAction::NodeVisibility& from : folding->GetFrom()) {
         VLOG(2) << "      From: " << from.node->ToString();
@@ -2589,16 +2825,27 @@ PrecomputeVisibilityExpressions(
   return precomputed_from_used;
 }
 
+Node* ResolveReplacedNode(
+    Node* initial, const absl::flat_hash_map<Node*, Node*>& replaced_nodes) {
+  Node* current = initial;
+  for (auto it = replaced_nodes.find(current); it != replaced_nodes.end();
+       it = replaced_nodes.find(current)) {
+    current = it->second;
+  }
+  return current;
+}
+
 // Materializes any unrealized decompositions referenced by `folding`, records
-// newly decomposed original nodes in `decomposed_nodes_to_remove`, and returns
-// a new `NaryFoldingAction` referencing the realized nodes (or `nullptr` if
-// `folding` references no decompositions).
+// newly decomposed nodes in `decomposed_nodes_to_remove`, propagates any
+// accumulated visibilities onto realized parts, and returns a new
+// `NaryFoldingAction` referencing the realized nodes (or `nullptr` if `folding`
+// references no decompositions).
 absl::StatusOr<std::unique_ptr<NaryFoldingAction>> RealizeActionDecompositions(
     FunctionBase* f, const NaryFoldingAction& folding,
     absl::flat_hash_map<Node*, Node*>& part_to_realized,
-    absl::flat_hash_map<Node*, Node*>& renaming_done_by_previous_folding,
+    absl::flat_hash_map<Node*, Node*>& replaced_nodes,
     absl::flat_hash_set<Node*>& decomposed_nodes_to_remove,
-    const absl::flat_hash_set<Node*>& mutated_destinations) {
+    absl::flat_hash_map<Node*, std::vector<Node*>>& accumulated_vis_exprs) {
   bool has_decomposition =
       folding.to_composition().has_value() ||
       absl::c_any_of(folding.GetFrom(),
@@ -2609,32 +2856,41 @@ absl::StatusOr<std::unique_ptr<NaryFoldingAction>> RealizeActionDecompositions(
     return nullptr;
   }
 
-  // Decomposes `node` using `comp` equivalence mapping and replaces `node` with
-  // the decomposition output, tracking newly created nodes.
+  // Decomposes `node` (or its in-place replacement if previously promoted as a
+  // destination) using `comp` and replaces uses with the decomposition output.
   auto get_realized_part =
       [&](Node* node, const CompositionPart& comp) -> absl::StatusOr<Node*> {
     auto it = part_to_realized.find(comp.part);
     if (it == part_to_realized.end()) {
-      if (decomposed_nodes_to_remove.contains(node)) {
+      Node* target = ResolveReplacedNode(node, replaced_nodes);
+      if (decomposed_nodes_to_remove.contains(node) ||
+          decomposed_nodes_to_remove.contains(target)) {
         return absl::InternalError(absl::StrFormat(
             "Cannot decompose node %s because it was already decomposed; "
             "conflicting decompositions of the same node are not supported",
             node->ToString()));
       }
-      if (mutated_destinations.contains(node)) {
+      if (!comp.mapping->src()->IsDefinitelyEqualTo(target)) {
         return absl::InternalError(absl::StrFormat(
-            "Cannot decompose node %s because it was already mutated by a "
-            "previous folding action",
-            node->ToString()));
+            "Cannot decompose node %s because decomposition source %s does not "
+            "match its current type",
+            target->ToString(), comp.mapping->src()->ToString()));
       }
 
       absl::flat_hash_map<Node*, Node*> newly_realized;
       XLS_ASSIGN_OR_RETURN(
           Node * decomp_output,
-          CloneWithMapping(node, *comp.mapping, newly_realized));
-      XLS_RETURN_IF_ERROR(node->ReplaceUsesWith(decomp_output));
-      renaming_done_by_previous_folding[node] = decomp_output;
+          CloneWithMapping(target, *comp.mapping, newly_realized));
+      XLS_RETURN_IF_ERROR(target->ReplaceUsesWith(decomp_output));
+      replaced_nodes[target] = decomp_output;
       decomposed_nodes_to_remove.insert(node);
+      decomposed_nodes_to_remove.insert(target);
+      if (auto vis_it = accumulated_vis_exprs.extract(target);
+          !vis_it.empty()) {
+        for (const auto& [tmp_part, realized_part] : newly_realized) {
+          accumulated_vis_exprs[realized_part] = vis_it.mapped();
+        }
+      }
       part_to_realized.merge(newly_realized);
       it = part_to_realized.find(comp.part);
       XLS_RET_CHECK(it != part_to_realized.end());
@@ -2706,19 +2962,11 @@ struct MappedFoldingAction {
   std::vector<MappedNode> froms;
 };
 
-// Resolves renamed nodes and applies operand equivalence mappings for a
+// Resolves replaced nodes and applies operand equivalence mappings for a
 // folding's destination and sources.
 absl::StatusOr<MappedFoldingAction> MapFoldingAction(
     FunctionBase* f, const NaryFoldingAction& folding,
-    const absl::flat_hash_map<Node*, Node*>&
-        renaming_done_by_previous_folding) {
-  std::function<Node*(Node*)> final_renamed_node = [&](Node* initial) -> Node* {
-    if (auto it = renaming_done_by_previous_folding.find(initial);
-        it != renaming_done_by_previous_folding.end()) {
-      return final_renamed_node(it->second);
-    }
-    return initial;
-  };
+    const absl::flat_hash_map<Node*, Node*>& replaced_nodes) {
   auto map_node = [&](Node* mapping_key,
                       Node* node) -> absl::StatusOr<MappedNode> {
     MappedNode mapped{.node = node};
@@ -2735,15 +2983,15 @@ absl::StatusOr<MappedFoldingAction> MapFoldingAction(
     return mapped;
   };
 
-  Node* target_to_node = final_renamed_node(folding.GetTo());
+  Node* target_to_node = ResolveReplacedNode(folding.GetTo(), replaced_nodes);
   XLS_ASSIGN_OR_RETURN(MappedNode to, map_node(target_to_node, target_to_node));
 
   std::vector<MappedNode> froms;
   froms.reserve(folding.GetFrom().size());
   for (const NaryFoldingAction::NodeVisibility& from : folding.GetFrom()) {
-    Node* renamed_node = final_renamed_node(from.node);
+    Node* current_source = ResolveReplacedNode(from.node, replaced_nodes);
     XLS_ASSIGN_OR_RETURN(MappedNode mapped_from,
-                         map_node(from.node, renamed_node));
+                         map_node(from.node, current_source));
     froms.push_back(std::move(mapped_from));
   }
   XLS_RET_CHECK(!froms.empty());
@@ -2857,13 +3105,14 @@ absl::StatusOr<std::vector<Node*>> SelectFoldedOperands(
 
 // Updates or clones the folding target with `new_operands`, applies output
 // equivalence mappings, replaces uses of folded nodes, records them in
-// `folded_nodes_to_remove` for deferred removal, records the performed
-// renamings in `renaming_done_by_previous_folding`, and returns the unified
-// target node.
+// `folded_nodes_to_remove` for deferred removal, records absorbed sources in
+// `folded_sources` and promoted destination replacements in `replaced_nodes`,
+// and returns the unified target node.
 absl::StatusOr<Node*> UpdateTargetAndReplaceUses(
     FunctionBase* f, const MappedFoldingAction& folding,
     absl::Span<Node* const> new_operands,
-    absl::flat_hash_map<Node*, Node*>& renaming_done_by_previous_folding,
+    absl::flat_hash_map<Node*, Node*>& replaced_nodes,
+    absl::flat_hash_set<Node*>& folded_sources,
     absl::flat_hash_set<Node*>& folded_nodes_to_remove) {
   Node* unified_node = nullptr;
   if (folding.to.mapping != nullptr) {
@@ -2887,14 +3136,15 @@ absl::StatusOr<Node*> UpdateTargetAndReplaceUses(
     }
     XLS_RETURN_IF_ERROR(mapped.node->ReplaceUsesWith(replacement));
     folded_nodes_to_remove.insert(mapped.node);
-    renaming_done_by_previous_folding[mapped.node] = unified_node;
     return absl::OkStatus();
   };
   for (const MappedNode& from : folding.froms) {
     XLS_RETURN_IF_ERROR(replace_and_defer_removal(from));
+    folded_sources.insert(from.node);
   }
   if (folding.to.mapping != nullptr) {
     XLS_RETURN_IF_ERROR(replace_and_defer_removal(folding.to));
+    replaced_nodes[folding.to.node] = unified_node;
   }
   return unified_node;
 }
@@ -2982,22 +3232,19 @@ ResourceSharingPass::PerformFoldingActions(
   // visibility expression alive across folding steps.
   absl::flat_hash_set<Node*> decomposed_nodes_to_remove;
   absl::flat_hash_set<Node*> folded_nodes_to_remove;
-  // Destinations that are mutated by a folding action. Used to avoid
-  // decomposing a node already folded with. This may not be a necessary
-  // restriction imposed by transformation, but it is currently assumed.
-  absl::flat_hash_set<Node*> mutated_destinations;
-  // Tracks the destination node for each folded source node and the modified
-  // node for destinations that have been equivalence mapped to support the
-  // sources folded into it. Used to prevent chain folding these nodes. These
-  // limitations simplify the transformation implementation.
-  absl::flat_hash_map<Node*, Node*> renaming_done_by_previous_folding;
+  // Nodes absorbed as sources of an earlier folding action.
+  absl::flat_hash_set<Node*> folded_sources;
+  // Nodes replaced in place: a destination mapped to a unified node, or a node
+  // replaced by its decomposition output.
+  absl::flat_hash_map<Node*, Node*> replaced_nodes;
 
   auto is_already_folded = [&](Node* node,
                                const std::optional<CompositionPart>& comp) {
     if (comp.has_value()) {
       if (auto it = part_to_realized.find(comp->part);
           it != part_to_realized.end()) {
-        return renaming_done_by_previous_folding.contains(it->second);
+        return folded_sources.contains(it->second) ||
+               replaced_nodes.contains(it->second);
       }
       // If the node was already decomposed BUT this composition `comp` was not
       // realized, we have a conflicting decomposition. Defer erroring out until
@@ -3005,8 +3252,11 @@ ResourceSharingPass::PerformFoldingActions(
       if (decomposed_nodes_to_remove.contains(node)) {
         return false;
       }
+      // Any live node (including a destination previously replaced by a
+      // unified node) may be decomposed unless it was folded away as a source.
+      return folded_sources.contains(node);
     }
-    return renaming_done_by_previous_folding.contains(node);
+    return folded_sources.contains(node) || replaced_nodes.contains(node);
   };
 
   // Accumulated visibility expressions for each node, i.e. OR-ing these covers
@@ -3027,14 +3277,13 @@ ResourceSharingPass::PerformFoldingActions(
     }
     XLS_ASSIGN_OR_RETURN(
         std::unique_ptr<NaryFoldingAction> realized_folding,
-        RealizeActionDecompositions(
-            f, *folding, part_to_realized, renaming_done_by_previous_folding,
-            decomposed_nodes_to_remove, mutated_destinations));
+        RealizeActionDecompositions(f, *folding, part_to_realized,
+                                    replaced_nodes, decomposed_nodes_to_remove,
+                                    accumulated_vis_exprs));
     const NaryFoldingAction& active_folding =
         realized_folding != nullptr ? *realized_folding : *folding;
-    XLS_ASSIGN_OR_RETURN(
-        MappedFoldingAction mapped_folding,
-        MapFoldingAction(f, active_folding, renaming_done_by_previous_folding));
+    XLS_ASSIGN_OR_RETURN(MappedFoldingAction mapped_folding,
+                         MapFoldingAction(f, active_folding, replaced_nodes));
 
     XLS_ASSIGN_OR_RETURN(
         std::vector<Node*> from_used_expressions,
@@ -3064,12 +3313,10 @@ ResourceSharingPass::PerformFoldingActions(
     VLOG(3) << "      Step 2: update the target of the folding transformation "
                "and replace uses of the folded nodes";
     Node* prev_to_node = mapped_folding.to.node;
-    XLS_ASSIGN_OR_RETURN(
-        Node * unified_node,
-        UpdateTargetAndReplaceUses(f, mapped_folding, new_operands,
-                                   renaming_done_by_previous_folding,
-                                   folded_nodes_to_remove));
-    mutated_destinations.insert(prev_to_node);
+    XLS_ASSIGN_OR_RETURN(Node * unified_node,
+                         UpdateTargetAndReplaceUses(
+                             f, mapped_folding, new_operands, replaced_nodes,
+                             folded_sources, folded_nodes_to_remove));
     XLS_RETURN_IF_ERROR(TransferAccumulatedVisibility(
         prev_to_node, unified_node, accumulated_vis_exprs));
     VLOG(3) << "      Folding completed";
@@ -3239,8 +3486,9 @@ absl::StatusOr<bool> ResourceSharingPass::RunOnFunctionBaseInternal(
 TimingAnalysis::TimingAnalysis(
     const std::vector<std::unique_ptr<NaryFoldingAction>>& folding_actions,
     const CriticalPathDelayAnalysis& node_delay) {
+  NodeOrPartDelay part_delay(node_delay);
   for (const std::unique_ptr<NaryFoldingAction>& folding : folding_actions) {
-    ActionTiming timing = ComputeActionTiming(*folding, node_delay);
+    ActionTiming timing = ComputeActionTiming(*folding, part_delay);
     delay_spread_[folding.get()] = timing.delay_spread;
     delay_increase_[folding.get()] = timing.delay_increase;
   }
