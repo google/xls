@@ -498,17 +498,36 @@ def xls_synthesis_metrics(
         **kwargs
     )
 
-def xls_dslx_fmt_test_macro(name, src, opportunistic_postcondition = False):
-    """Creates a test target that confirms `src` is auto-formatted.
+def xls_dslx_fmt_test_macro(name, src = None, srcs = None, opportunistic_postcondition = False):
+    """Creates a test target that confirms `src` (or each of `srcs`) is auto-formatted.
+
+    Exactly one of `src` or `srcs` must be set.
 
     Args:
-        name: Name of the (diff) test target this will emit.
+        name: Name of the (diff) test target this will emit. With `srcs`, this
+            is a test_suite wrapping one diff test per source file.
         src: Source file to auto-format.
+        srcs: List of source files to auto-format; one diff test is created
+            per file.
         opportunistic_postcondition: Flag that checks whether the output text
             is highly similar to the input text. Note that sometimes this /can/
             flag an error for some set of valid auto-formattings, so is
             intended primarily for use as a development/debugging tool.
     """
+    if (src == None) == (srcs == None):
+        fail("xls_dslx_fmt_test: exactly one of 'src' or 'srcs' must be set")
+    if srcs != None:
+        list_type_check("srcs", srcs)
+        tests = []
+        for f in srcs:
+            test_name = name + "_" + f.replace("/", "_").replace(".", "_")
+            _xls_dslx_fmt_test_one(test_name, f, opportunistic_postcondition)
+            tests.append(test_name)
+        native.test_suite(name = name, tests = tests)
+    else:
+        _xls_dslx_fmt_test_one(name, src, opportunistic_postcondition)
+
+def _xls_dslx_fmt_test_one(name, src, opportunistic_postcondition):
     out = name + ".fmt.x"
     flag = "--opportunistic_postcondition" if opportunistic_postcondition else ""
     cmd = "$(execpath %s) %s $< > $@" % (Label(DEFAULT_DSLX_FMT_TARGET), flag)
