@@ -26,6 +26,7 @@
 
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/ascii.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
@@ -39,6 +40,7 @@
 #include "xls/dslx/domain_utils.h"
 #include "xls/dslx/frontend/ast.h"
 #include "xls/dslx/frontend/module.h"
+#include "xls/dslx/frontend/tabulate_utils.h"
 #include "xls/dslx/import_data.h"
 #include "xls/dslx/interp_value.h"
 #include "xls/dslx/parse_and_typecheck.h"
@@ -163,6 +165,15 @@ absl::StatusOr<std::vector<ColumnSpec>> BuildColumns(
     });
   }
   return columns;
+}
+
+absl::StatusOr<std::vector<std::string>> ParseTabulateHeaders(
+    std::string_view headers) {
+  if (absl::StripAsciiWhitespace(headers).empty()) {
+    return absl::InvalidArgumentError(
+        "tabulate attribute 'headers' cannot be empty");
+  }
+  return SplitPipeDelimitedRow(headers);
 }
 
 // Evaluates `fn` on each input row and appends the unpacked return value(s)
@@ -309,6 +320,20 @@ absl::StatusOr<std::string> TabulateFunction(ImportData* import_data,
 
   XLS_ASSIGN_OR_RETURN(std::vector<ColumnSpec> columns,
                        BuildColumns(*fn, fn_type));
+  if (std::optional<std::string_view> headers = GetTabulateHeaders(*fn);
+      headers.has_value()) {
+    XLS_ASSIGN_OR_RETURN(std::vector<std::string> parsed_headers,
+                         ParseTabulateHeaders(*headers));
+    if (parsed_headers.size() != columns.size()) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "tabulate attribute header count (%d) does not match column count "
+          "(%d) for function `%s`",
+          parsed_headers.size(), columns.size(), fn->identifier()));
+    }
+    for (size_t i = 0; i < columns.size(); ++i) {
+      columns[i].name = std::move(parsed_headers[i]);
+    }
+  }
   XLS_ASSIGN_OR_RETURN(
       std::vector<std::vector<InterpValue>> rows,
       EnumerateFunctionDomains(import_data, tm.type_info, *fn, fn_type,
