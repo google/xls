@@ -111,13 +111,8 @@ class TypecheckMainTest(absltest.TestCase):
     content = """fn f(x: bool, y: bool) -> bool {
       match x { y => y, _ => false }
     }"""
-    result = self._run_typecheck_main(content)
-    self.assertNotIn('compares against the outer binding', result.stderr)
-
     with self.assertRaises(subp.CalledProcessError) as error:
-      self._run_typecheck_main(
-          content, ['--enable_warnings=non_const_match_pattern']
-      )
+      self._run_typecheck_main(content)
     self.assertIn('compares against the outer binding', error.exception.stderr)
 
     result = self._run_typecheck_main(
