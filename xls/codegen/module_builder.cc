@@ -1316,45 +1316,58 @@ absl::StatusOr<Display*> ModuleBuilder::EmitTrace(
 
 absl::StatusOr<IndexableExpression*> ModuleBuilder::EmitGate(
     xls::Gate* gate, Expression* condition, Expression* data) {
-  // Only bits-typed or tuple-typed data supported.
-  // TODO(https://github.com/google/xls/issues/463) 2021/07/20 Add support for
-  // array types.
-  if (!gate->GetType()->IsBits() && !gate->GetType()->IsTuple()) {
+  Type* gate_type = gate->GetType();
+  if (!gate_type->IsBits() && !gate_type->IsTuple() && !gate_type->IsArray()) {
     return absl::UnimplementedError(absl::StrFormat(
-        "Gate operation only supported for bits and tuple types, has type: %s",
-        gate->GetType()->ToString()));
+        "Gate operation only supported for bits, tuple, and array types, has "
+        "type: %s",
+        gate_type->ToString()));
   }
+  XLS_RET_CHECK_GT(gate_type->GetFlatBitCount(), 0);
 
   XLS_ASSIGN_OR_RETURN(
-      LogicRef * ref,
-      DeclareVariable(gate->GetName(), gate->GetType(), gate->loc()));
+      LogicRef * ref, DeclareVariable(gate->GetName(), gate_type, gate->loc()));
 
   if (gate->gate_type() == GateType::kObservableGate) {
     // Observable gates don't perform zero-clamping; they can be evaluated as
     // identity operations.
-    XLS_RETURN_IF_ERROR(Assign(ref, data, gate->GetType()));
+    XLS_RETURN_IF_ERROR(Assign(ref, data, gate_type));
     return ref;
   }
 
-  // Emit the gate as an AND of the (potentially replicated) condition and the
-  // data. For example:
-  //
-  //   wire gated_data [31:0];
-  //   assign gated_data = {32{condition}} & data;
-  //
-  Expression* gate_expr;
-  if (gate->GetType()->GetFlatBitCount() == 1) {
-    // Data is a single bit. Just AND with the condition.
-    gate_expr = file_->BitwiseAnd(condition, data, gate->loc());
-  } else {
+  int64_t element_width = gate_type->IsArray()
+                              ? NestedElementWidth(gate_type->AsArrayOrDie())
+                              : gate_type->GetFlatBitCount();
+  XLS_RET_CHECK_GT(element_width, 0);
+
+  auto gate_element = [&](absl::Span<Expression* const> element_inputs) {
+    Expression* element_data = element_inputs[0];
+    if (element_width == 1) {
+      // Data is a single bit. Just AND with the condition.
+      return file_->BitwiseAnd(condition, element_data, gate->loc());
+    }
     // Data is wider than a single bit. Replicate the condition to match the
     // width of the data.
-    gate_expr =
-        file_->BitwiseAnd(file_->Concat(gate->GetType()->GetFlatBitCount(),
-                                        {condition}, gate->loc()),
-                          data, gate->loc());
-  }
-  XLS_RETURN_IF_ERROR(Assign(ref, gate_expr, gate->GetType()));
+    return file_->BitwiseAnd(
+        file_->Concat(element_width, {condition}, gate->loc()), element_data,
+        gate->loc());
+  };
+
+  // Emit the gate as an AND of the (potentially replicated) condition and the
+  // data (element-by-element for arrays). For example:
+  //
+  //   wire [31:0] gated_data;
+  //   assign gated_data = {32{condition}} & data;
+  //
+  // sv_array_expr is false because bitwise AND of replicated condition and
+  // unpacked array is invalid in SystemVerilog.
+  XLS_RETURN_IF_ERROR(AddAssignmentToGeneratedExpression(
+      gate_type, /*lhs=*/ref, /*inputs=*/{data}, gate_element,
+      /*add_assignment=*/
+      [&](Expression* lhs, Expression* rhs) {
+        assignment_section()->Add<ContinuousAssignment>(gate->loc(), lhs, rhs);
+      },
+      /*sv_array_expr=*/false));
   return ref;
 }
 

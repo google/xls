@@ -1641,13 +1641,144 @@ TEST_P(VerilogConversionTest, GatedArrayType) {
   BlockBuilder b(TestBaseName(), &package);
   BValue cond = b.InputPort("cond", package.GetBitsType(1));
   BValue x = b.InputPort("x", package.GetArrayType(7, package.GetBitsType(32)));
-  b.Gate(cond, x, SourceInfo(), "gated_x");
+  BValue gated_x = b.Gate(cond, x, SourceInfo(), "gated_x");
+  b.OutputPort("out", gated_x);
   XLS_ASSERT_OK_AND_ASSIGN(Block * block, b.Build());
 
-  EXPECT_THAT(GenerateVerilog(block, codegen_options()),
-              StatusIs(absl::StatusCode::kUnimplemented,
-                       HasSubstr("Gate operation only supported for bits and "
-                                 "tuple types, has type: bits[32][7]")));
+  {
+    // No format string.
+    XLS_ASSERT_OK_AND_ASSIGN(std::string verilog,
+                             GenerateVerilog(block, codegen_options()));
+    XLS_ASSERT_OK_AND_ASSIGN(ModuleSignature sig,
+                             GenerateSignature(codegen_options(), block));
+    if (UseSystemVerilog()) {
+      EXPECT_THAT(verilog, HasSubstr("wire [31:0] gated_x[7];"));
+    } else {
+      EXPECT_THAT(verilog, HasSubstr("wire [31:0] gated_x[0:6];"));
+    }
+    for (int64_t i = 0; i < 7; ++i) {
+      EXPECT_THAT(
+          verilog,
+          HasSubstr(absl::StrFormat(
+              "assign gated_x[%d] = {32{cond}} & x_unflattened[%d];", i, i)));
+    }
+
+    XLS_ASSERT_OK_AND_ASSIGN(std::unique_ptr<ModuleTestbench> tb,
+                             NewModuleTestbench(verilog, sig));
+    XLS_ASSERT_OK_AND_ASSIGN(
+        ModuleTestbenchThread * tbt,
+        tb->CreateThreadDrivingAllInputs("main", ZeroOrX::kX));
+    SequentialBlock& seq = tbt->MainBlock();
+    Bits pattern = Bits::AllOnes(224);
+    seq.Set("cond", 1).Set("x", pattern);
+    seq.AtEndOfCycle().ExpectEq("out", pattern);
+    seq.Set("cond", 0).Set("x", pattern);
+    seq.AtEndOfCycle().ExpectEq("out", UBits(0, 224));
+    XLS_ASSERT_OK(tb->Run());
+  }
+
+  {
+    // With format string.
+    EXPECT_THAT(
+        GenerateVerilog(
+            block,
+            codegen_options().SetOpOverride(
+                Op::kGate,
+                OpOverrideGateAssignment(
+                    R"(my_and {output} [{width}-1:0] = my_and({condition}, {input}))"))),
+        StatusIs(
+            absl::StatusCode::kUnimplemented,
+            HasSubstr("Gate format override is not supported for array types, "
+                      "has type: bits[32][7]")));
+  }
+}
+
+TEST_P(VerilogConversionTest, GatedMultidimensionalAndNestedArrayTypes) {
+  Package package(TestBaseName());
+  BlockBuilder b(TestBaseName(), &package);
+  BValue cond = b.InputPort("cond", package.GetBitsType(1));
+  BValue bits_2d = b.InputPort(
+      "bits_2d",
+      package.GetArrayType(2, package.GetArrayType(3, package.GetBitsType(1))));
+  BValue tuple_arr = b.InputPort(
+      "tuple_arr",
+      package.GetArrayType(2, package.GetTupleType({package.GetBitsType(8),
+                                                    package.GetBitsType(4)})));
+  BValue arr_in_tuple = b.InputPort(
+      "arr_in_tuple",
+      package.GetTupleType({package.GetArrayType(2, package.GetBitsType(8)),
+                            package.GetBitsType(4)}));
+  BValue obs_arr =
+      b.InputPort("obs_arr", package.GetArrayType(2, package.GetBitsType(16)));
+  BValue empty_arr = b.InputPort(
+      "empty_arr", package.GetArrayType(0, package.GetBitsType(32)));
+  BValue zero_elem_arr = b.InputPort(
+      "zero_elem_arr", package.GetArrayType(3, package.GetBitsType(0)));
+
+  b.Gate(cond, bits_2d, SourceInfo(), "gated_bits_2d");
+  b.Gate(cond, tuple_arr, SourceInfo(), "gated_tuple_arr");
+  b.Gate(cond, arr_in_tuple, SourceInfo(), "gated_arr_in_tuple");
+  b.Gate(cond, obs_arr, GateType::kObservableGate, SourceInfo(),
+         "obs_gated_arr");
+  b.Gate(cond, empty_arr, SourceInfo(), "gated_empty_arr");
+  b.Gate(cond, zero_elem_arr, SourceInfo(), "gated_zero_elem_arr");
+  XLS_ASSERT_OK_AND_ASSIGN(Block * block, b.Build());
+
+  XLS_ASSERT_OK_AND_ASSIGN(std::string verilog,
+                           GenerateVerilog(block, codegen_options()));
+  if (UseSystemVerilog()) {
+    EXPECT_THAT(verilog, HasSubstr("wire gated_bits_2d[2][3];"));
+    EXPECT_THAT(verilog, HasSubstr("wire [11:0] gated_tuple_arr[2];"));
+    EXPECT_THAT(verilog,
+                HasSubstr("assign obs_gated_arr = obs_arr_unflattened;"));
+  } else {
+    EXPECT_THAT(verilog, HasSubstr("wire gated_bits_2d[0:1][0:2];"));
+    EXPECT_THAT(verilog, HasSubstr("wire [11:0] gated_tuple_arr[0:1];"));
+    EXPECT_THAT(verilog,
+                HasSubstr("assign obs_gated_arr[0] = obs_arr_unflattened[0];"));
+    EXPECT_THAT(verilog,
+                HasSubstr("assign obs_gated_arr[1] = obs_arr_unflattened[1];"));
+  }
+  EXPECT_THAT(
+      verilog,
+      HasSubstr(
+          "assign gated_bits_2d[0][0] = cond & bits_2d_unflattened[0][0];"));
+  EXPECT_THAT(
+      verilog,
+      HasSubstr(
+          "assign gated_bits_2d[1][2] = cond & bits_2d_unflattened[1][2];"));
+  EXPECT_THAT(verilog, HasSubstr("assign gated_tuple_arr[0] = {12{cond}} & "
+                                 "tuple_arr_unflattened[0];"));
+  EXPECT_THAT(verilog, HasSubstr("assign gated_tuple_arr[1] = {12{cond}} & "
+                                 "tuple_arr_unflattened[1];"));
+  EXPECT_THAT(verilog, HasSubstr("wire [19:0] gated_arr_in_tuple;"));
+  EXPECT_THAT(
+      verilog,
+      HasSubstr("assign gated_arr_in_tuple = {20{cond}} & arr_in_tuple;"));
+  EXPECT_THAT(verilog, Not(HasSubstr("gated_empty_arr")));
+  EXPECT_THAT(verilog, Not(HasSubstr("gated_zero_elem_arr")));
+}
+
+TEST_P(VerilogConversionTest, GatedArrayWithNonTrivialCondition) {
+  Package package(TestBaseName());
+  BlockBuilder b(TestBaseName(), &package);
+  BValue a = b.InputPort("a", package.GetBitsType(1));
+  BValue c = b.InputPort("c", package.GetBitsType(1));
+  BValue cond = b.And(a, c);
+  BValue x = b.InputPort("x", package.GetArrayType(3, package.GetBitsType(8)));
+  BValue gated_x = b.Gate(cond, x, SourceInfo(), "gated_x");
+  b.OutputPort("out", gated_x);
+  XLS_ASSERT_OK_AND_ASSIGN(Block * block, b.Build());
+
+  XLS_ASSERT_OK_AND_ASSIGN(std::string verilog,
+                           GenerateVerilog(block, codegen_options()));
+  EXPECT_THAT(verilog, HasSubstr("assign and_3 = a & c;"));
+  for (int64_t i = 0; i < 3; ++i) {
+    EXPECT_THAT(
+        verilog,
+        HasSubstr(absl::StrFormat(
+            "assign gated_x[%d] = {8{and_3}} & x_unflattened[%d];", i, i)));
+  }
 }
 
 TEST_P(VerilogConversionTest, InstantiatedBlock) {

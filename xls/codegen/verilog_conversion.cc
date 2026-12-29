@@ -638,6 +638,10 @@ class BlockGenerator {
         return !n->GetType()->IsBits();
       case Op::kAssert:
         return true;
+      case Op::kGate:
+        return n->GetType()->IsArray() &&
+               n->As<Gate>()->gate_type() == GateType::kZeroGate &&
+               operand_no == Gate::kConditionOperand;
       default:
         return false;
     }
@@ -740,6 +744,11 @@ class BlockGenerator {
       if (node->op() == Op::kGate &&
           node->As<Gate>()->gate_type() == GateType::kObservableGate) {
         op_override = std::nullopt;
+      }
+
+      if (node->op() == Op::kGate && !IsRepresentable(node->GetType())) {
+        node_exprs_[node] = UnrepresentedSentinel();
+        continue;
       }
 
       if (op_override.has_value()) {
@@ -860,18 +869,17 @@ class BlockGenerator {
           break;
         }
         case Op::kGate: {
-          CHECK_EQ(node->operands().size(), 2);
-          const NodeRepresentation& data =
-              node_exprs_.at(node->operands().at(0));
+          Gate* gate = node->As<Gate>();
           const NodeRepresentation& condition =
-              node_exprs_.at(node->operands().at(1));
-          if (!std::holds_alternative<Expression*>(data)) {
+              node_exprs_.at(gate->condition());
+          const NodeRepresentation& data = node_exprs_.at(gate->data());
+          if (!std::holds_alternative<Expression*>(condition)) {
             return absl::InvalidArgumentError(
                 absl::StrFormat("Unable to generate code for gate node %s, has "
-                                "unrepresentable data",
+                                "unrepresentable condition",
                                 node->GetName()));
           }
-          if (!std::holds_alternative<Expression*>(condition)) {
+          if (!std::holds_alternative<Expression*>(data)) {
             return absl::InvalidArgumentError(
                 absl::StrFormat("Unable to generate code for gate node %s, has "
                                 "unrepresentable data",
@@ -879,8 +887,8 @@ class BlockGenerator {
           }
           XLS_ASSIGN_OR_RETURN(
               node_exprs_[node],
-              mb_.EmitGate(node->As<Gate>(), std::get<Expression*>(data),
-                           std::get<Expression*>(condition)));
+              mb_.EmitGate(gate, std::get<Expression*>(condition),
+                           std::get<Expression*>(data)));
 
           continue;
         }
