@@ -220,13 +220,15 @@ absl::Status YosysSynthesisServiceImpl::RunSynthesis(
   // Invoke yosys to generate netlist.
   std::filesystem::path synth_json_path = temp_dir_path / "netlist.json";
   std::filesystem::path synth_verilog_path = temp_dir_path / "output.v";
+  std::filesystem::path stats_json_path = temp_dir_path / "stats.json";
   std::pair<std::string, std::string> string_pair;
 
   if (!synthesis_target_.empty()) {
     // Yosys for Nextpnr backend
-    std::string yosys_cmd =
-        absl::StrFormat("synth_%s -top %s -json %s", synthesis_target_,
-                        request->top_module_name(), synth_json_path.string());
+    std::string yosys_cmd = absl::StrFormat(
+        "synth_%s -top %s -json %s; tee -q -o %s stat -json -top %s",
+        synthesis_target_, request->top_module_name(), synth_json_path.string(),
+        stats_json_path.string(), request->top_module_name());
     LOG(INFO) << "yosys cmd: " << yosys_cmd;
     XLS_ASSIGN_OR_RETURN(
         string_pair,
@@ -238,7 +240,6 @@ absl::Status YosysSynthesisServiceImpl::RunSynthesis(
     XLS_RETURN_IF_ERROR(
         SetFileContents(abc_constr_path, BuildAbcConstraints(request)));
     std::filesystem::path yosys_tcl_path = temp_dir_path / "yosys.tcl";
-    std::filesystem::path stats_json_path = temp_dir_path / "stats.json";
     std::string yosys_tcl =
         BuildYosysTcl(request, abc_constr_path, verilog_path, synth_json_path,
                       synth_verilog_path, stats_json_path);
@@ -262,7 +263,7 @@ absl::Status YosysSynthesisServiceImpl::RunSynthesis(
 
   // Add stats in response.
   XLS_ASSIGN_OR_RETURN(std::string stats_json_content,
-                       GetFileContents(temp_dir_path / "stats.json"));
+                       GetFileContents(stats_json_path));
   XLS_ASSIGN_OR_RETURN(YosysSynthesisStatistics parse_stats,
                        ParseYosysJsonOutput(stats_json_content));
   XLS_RET_CHECK(!result->has_instance_count());
