@@ -30,6 +30,7 @@
 #include "absl/base/no_destructor.h"
 #include "absl/base/thread_annotations.h"
 #include "absl/container/flat_hash_map.h"
+#include "absl/functional/function_ref.h"
 #include "absl/log/check.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
@@ -162,13 +163,9 @@ class BitwidthExtendingEquivalenceMapping : public EquivalenceMapping {
 
   using EquivalenceMapping::EquivalenceMapping;
 
-  absl::StatusOr<std::unique_ptr<EquivalenceMapping>> Clone(
-      absl::optional_ref<const absl::flat_hash_map<Node*, Node*>>
-          original_node_to_clone) const override {
-    XLS_ASSIGN_OR_RETURN(Node * new_src, MapNode(src_, original_node_to_clone));
-    XLS_ASSIGN_OR_RETURN(Node * new_dst, MapNode(dst_, original_node_to_clone));
-    return std::make_unique<BitwidthExtendingEquivalenceMapping>(
-        new_src, new_dst, tmp_package_);
+  absl::StatusOr<std::unique_ptr<EquivalenceMapping>> CloneWithMapper(
+      absl::FunctionRef<absl::StatusOr<Node*>(Node*)> map_node) const override {
+    return CloneEqMapping(this, map_node);
   }
 
   absl::StatusOr<bool> RequiresOperandTransformation() const override {
@@ -244,10 +241,9 @@ class AddSubEquivalenceMapping : public EquivalenceMapping {
 
   using EquivalenceMapping::EquivalenceMapping;
 
-  absl::StatusOr<std::unique_ptr<EquivalenceMapping>> Clone(
-      absl::optional_ref<const absl::flat_hash_map<Node*, Node*>>
-          original_node_to_clone) const override {
-    return CloneEqMapping(this, original_node_to_clone);
+  absl::StatusOr<std::unique_ptr<EquivalenceMapping>> CloneWithMapper(
+      absl::FunctionRef<absl::StatusOr<Node*>(Node*)> map_node) const override {
+    return CloneEqMapping(this, map_node);
   }
 
   absl::StatusOr<bool> RequiresOperandTransformation() const override {
@@ -415,10 +411,9 @@ class ComparatorEquivalenceMapping : public EquivalenceMapping {
 
   using EquivalenceMapping::EquivalenceMapping;
 
-  absl::StatusOr<std::unique_ptr<EquivalenceMapping>> Clone(
-      absl::optional_ref<const absl::flat_hash_map<Node*, Node*>>
-          original_node_to_clone) const override {
-    return CloneEqMapping(this, original_node_to_clone);
+  absl::StatusOr<std::unique_ptr<EquivalenceMapping>> CloneWithMapper(
+      absl::FunctionRef<absl::StatusOr<Node*>(Node*)> map_node) const override {
+    return CloneEqMapping(this, map_node);
   }
 
   bool RequiresMsbSwap() const {
@@ -534,14 +529,23 @@ class ComparatorEquivalenceMapping : public EquivalenceMapping {
   }
 };
 
+// Temporary `Package` holding synthetic equivalence-mapping destinations and
+// decompositions. `EquivalenceMapping` auto-retains any `TempPackage`
+// referenced by its nodes via `dynamic_cast` and `shared_from_this()`.
+class TempPackage : public Package,
+                    public std::enable_shared_from_this<TempPackage> {
+ public:
+  using Package::Package;
+};
+
 struct PackageAndNode {
-  std::shared_ptr<Package> package;
+  std::shared_ptr<TempPackage> package;
   Node* node;
 };
 
 template <typename BuilderFn>
 absl::StatusOr<PackageAndNode> CreateModifiedDstAndPackage(BuilderFn builder) {
-  auto tmp_package = std::make_shared<Package>("tmp_package");
+  auto tmp_package = std::make_shared<TempPackage>("tmp_package");
   FunctionBuilder fb("tmp_fn", tmp_package.get());
   BValue modified_dst = builder(tmp_package.get(), fb);
   XLS_RETURN_IF_ERROR(fb.Build().status());
@@ -673,45 +677,44 @@ class MulEquivalenceMapping : public EquivalenceMapping {
                               target_w1 != d_w1 ||
                               target_out != dst->BitCountOrDie();
     Node* unified_dst = dst;
-    std::shared_ptr<Package> tmp_pkg = nullptr;
+    std::shared_ptr<TempPackage> tmp_pkg_guard;
     if (needs_modified_dst) {
       XLS_ASSIGN_OR_RETURN((PackageAndNode p_and_mul),
                            CreateModifiedArithOpPackage(target_op, target_w0,
                                                         target_w1, target_out));
       unified_dst = p_and_mul.node;
-      tmp_pkg = std::move(p_and_mul.package);
+      tmp_pkg_guard = std::move(p_and_mul.package);
     }
 
     NodeToMappings mappings;
     mappings.reserve(sources.size() + (needs_modified_dst ? 1 : 0));
     for (size_t i = 0; i < sources.size(); ++i) {
       mappings[sources[i]] = std::make_unique<MulEquivalenceMapping>(
-          sources[i], unified_dst, tmp_pkg, dst, swap_for_src[i]);
+          sources[i], unified_dst, dst, swap_for_src[i]);
     }
     if (needs_modified_dst) {
       mappings[dst] = std::make_unique<MulEquivalenceMapping>(
-          dst, unified_dst, tmp_pkg, dst, /*swap_operands=*/false);
+          dst, unified_dst, dst, /*swap_operands=*/false);
     }
     return mappings;
   }
 
   MulEquivalenceMapping(Node* src, Node* dst,
-                        std::shared_ptr<Package> tmp_package = nullptr,
                         std::optional<Node*> orig_dst = std::nullopt,
                         bool swap_operands = false)
-      : EquivalenceMapping(src, dst, std::move(tmp_package)),
+      : EquivalenceMapping(src, dst),
         orig_dst_(orig_dst.value_or(dst)),
-        swap_operands_(swap_operands) {}
+        swap_operands_(swap_operands) {
+    RetainPackageIfTemp(orig_dst_);
+  }
 
-  absl::StatusOr<std::unique_ptr<EquivalenceMapping>> Clone(
-      absl::optional_ref<const absl::flat_hash_map<Node*, Node*>>
-          original_node_to_clone) const override {
-    XLS_ASSIGN_OR_RETURN(Node * new_src, MapNode(src_, original_node_to_clone));
-    XLS_ASSIGN_OR_RETURN(Node * new_dst, MapNode(dst_, original_node_to_clone));
-    XLS_ASSIGN_OR_RETURN(Node * new_orig_dst,
-                         MapNode(orig_dst_, original_node_to_clone));
+  absl::StatusOr<std::unique_ptr<EquivalenceMapping>> CloneWithMapper(
+      absl::FunctionRef<absl::StatusOr<Node*>(Node*)> map_node) const override {
+    XLS_ASSIGN_OR_RETURN(Node * new_src, map_node(src_));
+    XLS_ASSIGN_OR_RETURN(Node * new_dst, map_node(dst_));
+    XLS_ASSIGN_OR_RETURN(Node * new_orig_dst, map_node(orig_dst_));
     return std::make_unique<MulEquivalenceMapping>(
-        new_src, new_dst, tmp_package_, new_orig_dst, swap_operands_);
+        new_src, new_dst, new_orig_dst, swap_operands_);
   }
 
   absl::StatusOr<bool> RequiresOperandTransformation() const override {
@@ -842,34 +845,31 @@ class CompareToArithEquivalenceMapping : public EquivalenceMapping {
     }
 
     if (target_width == dst->BitCountOrDie()) {
-      return MapSourcesToDest(sources, dst, /*tmp_package=*/nullptr,
-                              /*orig_dst=*/dst);
+      return MapSourcesToDest(sources, dst, /*orig_dst=*/dst);
     }
 
     XLS_ASSIGN_OR_RETURN(PackageAndNode p_and_dst,
                          CreatePaddedAddOrSubPackage(dst->op(), target_width));
-    NodeToMappings mappings = MapSourcesToDest(
-        sources, p_and_dst.node, p_and_dst.package, /*orig_dst=*/dst);
+    NodeToMappings mappings =
+        MapSourcesToDest(sources, p_and_dst.node, /*orig_dst=*/dst);
     mappings[dst] = std::make_unique<BitwidthExtendingEquivalenceMapping>(
-        dst, p_and_dst.node, p_and_dst.package);
+        dst, p_and_dst.node);
     return mappings;
   }
 
-  CompareToArithEquivalenceMapping(
-      Node* src, Node* dst, std::shared_ptr<Package> tmp_package = nullptr,
-      std::optional<Node*> orig_dst = std::nullopt)
-      : EquivalenceMapping(src, dst, std::move(tmp_package)),
-        orig_dst_(orig_dst.value_or(dst)) {}
+  CompareToArithEquivalenceMapping(Node* src, Node* dst,
+                                   std::optional<Node*> orig_dst = std::nullopt)
+      : EquivalenceMapping(src, dst), orig_dst_(orig_dst.value_or(dst)) {
+    RetainPackageIfTemp(orig_dst_);
+  }
 
-  absl::StatusOr<std::unique_ptr<EquivalenceMapping>> Clone(
-      absl::optional_ref<const absl::flat_hash_map<Node*, Node*>>
-          original_node_to_clone) const override {
-    XLS_ASSIGN_OR_RETURN(Node * new_src, MapNode(src_, original_node_to_clone));
-    XLS_ASSIGN_OR_RETURN(Node * new_dst, MapNode(dst_, original_node_to_clone));
-    XLS_ASSIGN_OR_RETURN(Node * new_orig_dst,
-                         MapNode(orig_dst_, original_node_to_clone));
-    return std::make_unique<CompareToArithEquivalenceMapping>(
-        new_src, new_dst, tmp_package_, new_orig_dst);
+  absl::StatusOr<std::unique_ptr<EquivalenceMapping>> CloneWithMapper(
+      absl::FunctionRef<absl::StatusOr<Node*>(Node*)> map_node) const override {
+    XLS_ASSIGN_OR_RETURN(Node * new_src, map_node(src_));
+    XLS_ASSIGN_OR_RETURN(Node * new_dst, map_node(dst_));
+    XLS_ASSIGN_OR_RETURN(Node * new_orig_dst, map_node(orig_dst_));
+    return std::make_unique<CompareToArithEquivalenceMapping>(new_src, new_dst,
+                                                              new_orig_dst);
   }
 
   absl::StatusOr<bool> RequiresOperandTransformation() const override {
@@ -1238,23 +1238,21 @@ class CompareToArithEquivalenceMapping : public EquivalenceMapping {
     return ComparatorEquivalenceMapping::RequiresOperandSwap(src_op, base_lt);
   }
 
-  static NodeToMappings MapSourcesToDest(
-      absl::Span<Node* const> sources, Node* dst,
-      const std::shared_ptr<Package>& tmp_package, Node* orig_dst) {
+  static NodeToMappings MapSourcesToDest(absl::Span<Node* const> sources,
+                                         Node* dst, Node* orig_dst) {
     NodeToMappings mappings;
-    mappings.reserve(sources.size() + (tmp_package != nullptr ? 1 : 0));
+    mappings.reserve(sources.size() + (dst != orig_dst ? 1 : 0));
     for (Node* src : sources) {
       if (src->OpIn({Op::kAdd, Op::kSub})) {
         if (src->op() == dst->op()) {
-          mappings[src] = std::make_unique<BitwidthExtendingEquivalenceMapping>(
-              src, dst, tmp_package);
-        } else {
           mappings[src] =
-              std::make_unique<AddSubEquivalenceMapping>(src, dst, tmp_package);
+              std::make_unique<BitwidthExtendingEquivalenceMapping>(src, dst);
+        } else {
+          mappings[src] = std::make_unique<AddSubEquivalenceMapping>(src, dst);
         }
       } else {
         mappings[src] = std::make_unique<CompareToArithEquivalenceMapping>(
-            src, dst, tmp_package, orig_dst);
+            src, dst, orig_dst);
       }
     }
     return mappings;
@@ -1337,7 +1335,7 @@ class ShiftEquivalenceMapping : public EquivalenceMapping {
     bool needs_dst_wider = needs_msb_padding || needs_shift_amt_wider;
 
     if (!needs_dst_wider) {
-      return MapSourcesToDest(sources, dst, /*tmp_package=*/nullptr);
+      return MapSourcesToDest(sources, dst);
     }
 
     int64_t target_val_width =
@@ -1345,19 +1343,17 @@ class ShiftEquivalenceMapping : public EquivalenceMapping {
     XLS_ASSIGN_OR_RETURN(
         (PackageAndNode p_and_dst),
         CreateModifiedShiftPackage(dst, target_val_width, target_shift_width));
-    NodeToMappings mappings =
-        MapSourcesToDest(sources, p_and_dst.node, p_and_dst.package);
+    NodeToMappings mappings = MapSourcesToDest(sources, p_and_dst.node);
     mappings[dst] = std::make_unique<BitwidthExtendingEquivalenceMapping>(
-        dst, p_and_dst.node, p_and_dst.package);
+        dst, p_and_dst.node);
     return mappings;
   }
 
   using EquivalenceMapping::EquivalenceMapping;
 
-  absl::StatusOr<std::unique_ptr<EquivalenceMapping>> Clone(
-      absl::optional_ref<const absl::flat_hash_map<Node*, Node*>>
-          original_node_to_clone) const override {
-    return CloneEqMapping(this, original_node_to_clone);
+  absl::StatusOr<std::unique_ptr<EquivalenceMapping>> CloneWithMapper(
+      absl::FunctionRef<absl::StatusOr<Node*>(Node*)> map_node) const override {
+    return CloneEqMapping(this, map_node);
   }
 
   absl::StatusOr<bool> RequiresOperandTransformation() const override {
@@ -1447,17 +1443,15 @@ class ShiftEquivalenceMapping : public EquivalenceMapping {
 
  private:
   static NodeToMappings MapSourcesToDest(absl::Span<Node* const> sources,
-                                         Node* dst,
-                                         std::shared_ptr<Package> tmp_package) {
+                                         Node* dst) {
     NodeToMappings mappings;
     mappings.reserve(sources.size());
     for (Node* src : sources) {
       if (src->op() == dst->op()) {
-        mappings[src] = std::make_unique<BitwidthExtendingEquivalenceMapping>(
-            src, dst, tmp_package);
-      } else {
         mappings[src] =
-            std::make_unique<ShiftEquivalenceMapping>(src, dst, tmp_package);
+            std::make_unique<BitwidthExtendingEquivalenceMapping>(src, dst);
+      } else {
+        mappings[src] = std::make_unique<ShiftEquivalenceMapping>(src, dst);
       }
     }
     return mappings;
@@ -1700,16 +1694,16 @@ class MultiplySplitterEquivalenceMapping : public EquivalenceMapping {
     if (!quarter_width.has_value()) {
       return std::vector<std::shared_ptr<EquivalenceMapping>>{};
     }
-    auto make_mapping = [node](PackageAndNode p_and_dst) {
+    auto make_mapping = [node](const PackageAndNode& p_and_dst) {
       return std::make_shared<MultiplySplitterEquivalenceMapping>(
-          node, p_and_dst.node, std::move(p_and_dst.package));
+          node, p_and_dst.node);
     };
     int64_t width = node->BitCountOrDie();
     if (node->op() == Op::kUMul) {
       XLS_ASSIGN_OR_RETURN(PackageAndNode umul_parts,
                            CreateDecomposedUMulPackage(*quarter_width, width));
       return std::vector<std::shared_ptr<EquivalenceMapping>>{
-          make_mapping(std::move(umul_parts))};
+          make_mapping(umul_parts)};
     }
     XLS_ASSIGN_OR_RETURN(PackageAndNode smul_parts,
                          CreateDecomposedSMulPackage(*quarter_width, width));
@@ -1717,16 +1711,14 @@ class MultiplySplitterEquivalenceMapping : public EquivalenceMapping {
         PackageAndNode umul_parts,
         CreateDecomposedSMulToUMulPackage(*quarter_width, width));
     return std::vector<std::shared_ptr<EquivalenceMapping>>{
-        make_mapping(std::move(smul_parts)),
-        make_mapping(std::move(umul_parts))};
+        make_mapping(smul_parts), make_mapping(umul_parts)};
   }
 
   using EquivalenceMapping::EquivalenceMapping;
 
-  absl::StatusOr<std::unique_ptr<EquivalenceMapping>> Clone(
-      absl::optional_ref<const absl::flat_hash_map<Node*, Node*>>
-          original_node_to_clone) const override {
-    return CloneEqMapping(this, original_node_to_clone);
+  absl::StatusOr<std::unique_ptr<EquivalenceMapping>> CloneWithMapper(
+      absl::FunctionRef<absl::StatusOr<Node*>(Node*)> map_node) const override {
+    return CloneEqMapping(this, map_node);
   }
 
   absl::StatusOr<bool> RequiresOperandTransformation() const override {
@@ -1787,20 +1779,48 @@ class MultiplySplitterEquivalenceMapping : public EquivalenceMapping {
 
 }  // namespace
 
-absl::StatusOr<Node*> EquivalenceMapping::MapNode(
-    Node* node, absl::optional_ref<const absl::flat_hash_map<Node*, Node*>>
-                    original_node_to_clone) const {
-  // If no mapping is given, or the node is from a temporary package, return
-  // the node itself.
-  if (!original_node_to_clone.has_value() ||
-      (tmp_package_ != nullptr && node->package() == tmp_package_.get())) {
-    return node;
+EquivalenceMapping::EquivalenceMapping(Node* src, Node* dst)
+    : src_(src), dst_(dst) {
+  RetainPackageIfTemp(src_);
+  RetainPackageIfTemp(dst_);
+}
+
+void EquivalenceMapping::RetainPackageIfTemp(Node* node) {
+  if (node == nullptr) {
+    return;
   }
-  auto it = original_node_to_clone->find(node);
-  XLS_RET_CHECK(it != original_node_to_clone->end())
-      << "Node " << node->ToString()
-      << " not found in original_node_to_clone map";
-  return it->second;
+  if (auto* tmp = dynamic_cast<TempPackage*>(node->package())) {
+    for (const std::shared_ptr<Package>& pkg : tmp_packages_) {
+      if (pkg.get() == tmp) {
+        return;
+      }
+    }
+    tmp_packages_.push_back(tmp->shared_from_this());
+  }
+}
+
+std::unique_ptr<EquivalenceMapping> EquivalenceMapping::Clone() const {
+  absl::StatusOr<std::unique_ptr<EquivalenceMapping>> clone =
+      CloneWithMapper([](Node* node) -> absl::StatusOr<Node*> { return node; });
+  CHECK_OK(clone.status());
+  return *std::move(clone);
+}
+
+absl::StatusOr<std::unique_ptr<EquivalenceMapping>> EquivalenceMapping::Clone(
+    const absl::flat_hash_map<Node*, Node*>& original_node_to_clone) const {
+  return CloneWithMapper([&](Node* node) -> absl::StatusOr<Node*> {
+    XLS_RET_CHECK(node != nullptr);
+    if (auto it = original_node_to_clone.find(node);
+        it != original_node_to_clone.end()) {
+      return it->second;
+    }
+    // Nodes owned by a temporary package are not cloned when remapping the main
+    // function.
+    XLS_RET_CHECK(dynamic_cast<TempPackage*>(node->package()) != nullptr)
+        << "Node " << node->ToString()
+        << " not found in original_node_to_clone map";
+    return node;
+  });
 }
 
 void NodeEquivalenceMapper::Register(Factory factory) {
