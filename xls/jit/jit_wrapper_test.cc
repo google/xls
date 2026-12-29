@@ -273,12 +273,20 @@ TEST(JitWrapperTest, ProcOptIrWrapper) {
   EXPECT_THAT(jit->ReceiveFromExternalOutputWire(), IsOkAndHolds(std::nullopt));
 }
 
+TEST(JitWrapperTest, BlockInputNamedV) {
+  something::cool::MultiFuncBlockJitPorts ports;
+  ports.SetV(Value(UBits(3, 8)));
+  EXPECT_EQ(ports.v, Value(UBits(3, 8)));
+  XLS_ASSERT_OK(ports.SetInputByName("v", Value(UBits(5, 8))));
+  EXPECT_EQ(ports.v, Value(UBits(5, 8)));
+}
+
 TEST(JitWrapperTest, BlockRunsOneCycle) {
   XLS_ASSERT_OK_AND_ASSIGN(auto jit,
                            something::cool::MultiFuncBlockJit::Create());
   auto cont = jit->NewContinuation();
   XLS_ASSERT_OK(
-      cont->SetInputPorts(something::cool::MultiFuncBlockJitPorts().SetX(2)));
+      cont->SetInputPorts(something::cool::MultiFuncBlockJitPorts().SetV(2)));
   XLS_ASSERT_OK(jit->RunOneCycle(*cont));
   EXPECT_EQ(cont->GetOut(), 10);
 }

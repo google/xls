@@ -19,14 +19,14 @@ struct {{ wrapped.class_name }}Ports {
 
   // Set the current value of the {{port.xls_name}} port.
   {{wrapped.class_name}}Ports& Set{{port.camel_name}}(const xls::Value& v) {
-    {{port.snake_name}} = v;
+    this->{{port.snake_name}} = v;
     return *this;
   }
 
 {% if port.specialized_type %}
   // Set the current value of the {{port.xls_name}} port.
   {{wrapped.class_name}}Ports& Set{{port.camel_name}}({{port.specialized_type}} v) {
-    {{port.snake_name}} = xls::Value(xls::UBits(v, {{port.bit_count}}));
+    this->{{port.snake_name}} = xls::Value(xls::UBits(v, {{port.bit_count}}));
     return *this;
   }
 {% endif %}
@@ -34,7 +34,7 @@ struct {{ wrapped.class_name }}Ports {
   absl::Status SetInputByName(std::string_view name, const xls::Value& v) {
   {% for port in wrapped.input_ports %}
     if (name == "{{port.xls_name}}") {
-      {{port.snake_name}} = v;
+      this->{{port.snake_name}} = v;
       return absl::OkStatus();
     }
   {% endfor %}
