@@ -16,4 +16,5 @@
 
 pub fn multi_function_two(x: u8) -> u8 { x + x }
 
-pub fn multi_function_one(x: u8) -> u8 { x + multi_function_two(x + x) }
+// Exercise a port with the same name as the generated setter parameter.
+pub fn multi_function_one(v: u8) -> u8 { v + multi_function_two(v + v) }
