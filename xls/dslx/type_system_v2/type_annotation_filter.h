@@ -67,12 +67,6 @@ class TypeAnnotationFilter {
   // annotations rejected by any chain after it.
   static TypeAnnotationFilter CaptureRejectCount(int* count);
 
-  // Treat like a value object and allow copy and move.
-  TypeAnnotationFilter(const TypeAnnotationFilter&);
-  TypeAnnotationFilter(TypeAnnotationFilter&& other);
-  TypeAnnotationFilter& operator=(const TypeAnnotationFilter&);
-  TypeAnnotationFilter& operator=(TypeAnnotationFilter&&);
-
   // Returns true if this filter doesn't ever filter anything.
   bool IsNone() const;
 
@@ -86,14 +80,15 @@ class TypeAnnotationFilter {
   // Returns whether the given annotation should be excluded from consideration.
   bool Filter(const TypeAnnotation* annotation);
 
-  ~TypeAnnotationFilter();
-
  private:
   class Impl;
 
-  explicit TypeAnnotationFilter(std::unique_ptr<Impl> impl);
+  explicit TypeAnnotationFilter(std::shared_ptr<const Impl> impl);
 
-  std::unique_ptr<Impl> impl_;
+  // The resolver passes filters by value on recursive calls. Sharing the
+  // immutable chain avoids copying its predicates at each step. Capture targets
+  // are caller-owned and must outlive calls to Filter() on any copy.
+  std::shared_ptr<const Impl> impl_;
 };
 
 // Removes any annotations in the given vector which are filtered by the given

@@ -17,7 +17,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <functional>
-#include <list>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
@@ -29,6 +29,7 @@
 #include "absl/algorithm/container.h"
 #include "absl/base/casts.h"
 #include "absl/container/flat_hash_set.h"
+#include "absl/container/inlined_vector.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/status/statusor.h"
@@ -126,7 +127,7 @@ class FilterElement {
 
   TypeAnnotationFilterKind kind() const { return kind_; }
 
-  void IncrementCount() { ++*count_; }
+  void IncrementCount() const { ++*count_; }
 
   bool Filter(const TypeAnnotation* annotation) const {
     return filter_(annotation);
@@ -150,43 +151,33 @@ class FilterElement {
 
 class TypeAnnotationFilter::Impl {
  public:
-  explicit Impl(FilterElement element) : chain_{std::move(element)} {}
-  explicit Impl(std::list<FilterElement> chain) : chain_(std::move(chain)) {}
+  using Chain = absl::InlinedVector<FilterElement, 1>;
 
-  std::list<FilterElement>& chain() { return chain_; }
+  explicit Impl(FilterElement element) { chain_.push_back(std::move(element)); }
+
+  Impl(const Impl& first, const Impl& second) {
+    chain_.reserve(first.chain_.size() + second.chain_.size());
+    absl::c_copy(first.chain_, std::back_inserter(chain_));
+    absl::c_copy(second.chain_, std::back_inserter(chain_));
+  }
+
+  const Chain& chain() const { return chain_; }
 
  private:
-  std::list<FilterElement> chain_;
+  Chain chain_;
 };
 
-TypeAnnotationFilter::TypeAnnotationFilter(std::unique_ptr<Impl> impl)
+TypeAnnotationFilter::TypeAnnotationFilter(std::shared_ptr<const Impl> impl)
     : impl_(std::move(impl)) {}
 
-TypeAnnotationFilter::TypeAnnotationFilter(const TypeAnnotationFilter& other)
-    : impl_(std::make_unique<Impl>(*other.impl_)) {}
-
-TypeAnnotationFilter::TypeAnnotationFilter(TypeAnnotationFilter&& other) =
-    default;
-
-TypeAnnotationFilter& TypeAnnotationFilter::operator=(
-    const TypeAnnotationFilter& other) {
-  impl_ = std::make_unique<Impl>(*other.impl_);
-  return *this;
-}
-
-TypeAnnotationFilter& TypeAnnotationFilter::operator=(TypeAnnotationFilter&&) =
-    default;
-
-TypeAnnotationFilter::~TypeAnnotationFilter() = default;
-
 TypeAnnotationFilter TypeAnnotationFilter::None() {
-  return TypeAnnotationFilter(std::make_unique<Impl>(
+  return TypeAnnotationFilter(std::make_shared<Impl>(
       FilterElement(TypeAnnotationFilterKind::kNone,
                     [](const TypeAnnotation*) { return false; })));
 }
 
 TypeAnnotationFilter TypeAnnotationFilter::FilterSingleAny() {
-  return TypeAnnotationFilter(std::make_unique<Impl>(FilterElement(
+  return TypeAnnotationFilter(std::make_shared<Impl>(FilterElement(
       TypeAnnotationFilterKind::kSingleAny,
       [](const TypeAnnotation* annotation) {
         return annotation->IsAnnotation<AnyTypeAnnotation>() &&
@@ -195,7 +186,7 @@ TypeAnnotationFilter TypeAnnotationFilter::FilterSingleAny() {
 }
 
 TypeAnnotationFilter TypeAnnotationFilter::FilterMultiAny() {
-  return TypeAnnotationFilter(std::make_unique<Impl>(FilterElement(
+  return TypeAnnotationFilter(std::make_shared<Impl>(FilterElement(
       TypeAnnotationFilterKind::kMultiAny,
       [](const TypeAnnotation* annotation) {
         return annotation->IsAnnotation<AnyTypeAnnotation>() &&
@@ -204,7 +195,7 @@ TypeAnnotationFilter TypeAnnotationFilter::FilterMultiAny() {
 }
 
 TypeAnnotationFilter TypeAnnotationFilter::FilterParamTypes() {
-  return TypeAnnotationFilter(std::make_unique<Impl>(
+  return TypeAnnotationFilter(std::make_shared<Impl>(
       FilterElement(TypeAnnotationFilterKind::kMultiAny,
                     [](const TypeAnnotation* annotation) {
                       return annotation->IsAnnotation<ParamTypeAnnotation>();
@@ -213,7 +204,7 @@ TypeAnnotationFilter TypeAnnotationFilter::FilterParamTypes() {
 
 TypeAnnotationFilter TypeAnnotationFilter::FilterRefsToUnknownParametrics(
     const TypeInfo* ti) {
-  return TypeAnnotationFilter(std::make_unique<Impl>(FilterElement(
+  return TypeAnnotationFilter(std::make_shared<Impl>(FilterElement(
       TypeAnnotationFilterKind::kUnknownParametrics,
       [ti](const TypeAnnotation* candidate) {
         return HasAnyReferencesToUnknownParametrics(ti, candidate);
@@ -222,7 +213,7 @@ TypeAnnotationFilter TypeAnnotationFilter::FilterRefsToUnknownParametrics(
 
 TypeAnnotationFilter TypeAnnotationFilter::FilterFormalMemberTypes(
     const InferenceTable* table) {
-  return TypeAnnotationFilter(std::make_unique<Impl>(FilterElement(
+  return TypeAnnotationFilter(std::make_shared<Impl>(FilterElement(
       TypeAnnotationFilterKind::kFormalMemberType,
       [table](const TypeAnnotation* candidate) {
         absl::StatusOr<std::vector<const AstNode*>> nodes =
@@ -243,7 +234,7 @@ TypeAnnotationFilter TypeAnnotationFilter::FilterFormalMemberTypes(
 
 TypeAnnotationFilter TypeAnnotationFilter::BlockRecursion(
     const TypeAnnotation* annotation) {
-  return TypeAnnotationFilter(std::make_unique<Impl>(FilterElement(
+  return TypeAnnotationFilter(std::make_shared<Impl>(FilterElement(
       TypeAnnotationFilterKind::kBlockRecursion,
       [annotation](const TypeAnnotation* candidate) {
         return candidate == annotation;
@@ -253,7 +244,7 @@ TypeAnnotationFilter TypeAnnotationFilter::BlockRecursion(
 
 TypeAnnotationFilter TypeAnnotationFilter::CaptureVariables(
     absl::flat_hash_set<const NameRef*>* container) {
-  return TypeAnnotationFilter(std::make_unique<Impl>(FilterElement(
+  return TypeAnnotationFilter(std::make_shared<Impl>(FilterElement(
       TypeAnnotationFilterKind::kCaptureVariables,
       [container](const TypeAnnotation* candidate) {
         if (candidate->IsAnnotation<TypeVariableTypeAnnotation>()) {
@@ -267,7 +258,7 @@ TypeAnnotationFilter TypeAnnotationFilter::CaptureVariables(
 
 TypeAnnotationFilter TypeAnnotationFilter::CaptureRejectCount(int* count) {
   *count = 0;
-  return TypeAnnotationFilter(std::make_unique<Impl>(
+  return TypeAnnotationFilter(std::make_shared<Impl>(
       FilterElement(TypeAnnotationFilterKind::kCaptureRejectCount, count)));
 }
 
@@ -278,27 +269,26 @@ bool TypeAnnotationFilter::IsNone() const {
 }
 
 TypeAnnotationFilter TypeAnnotationFilter::Chain(TypeAnnotationFilter other) {
-  std::list<FilterElement> chain = impl_->chain();
-  chain.insert(chain.end(), other.impl_->chain().begin(),
-               other.impl_->chain().end());
-  return TypeAnnotationFilter(std::make_unique<Impl>(std::move(chain)));
+  return TypeAnnotationFilter(std::make_shared<Impl>(*impl_, *other.impl_));
 }
 
 bool TypeAnnotationFilter::Filter(const TypeAnnotation* annotation) {
-  std::list<FilterElement*> rejection_counters;
-  for (FilterElement& element : impl_->chain()) {
-    if (element.kind() == TypeAnnotationFilterKind::kCaptureRejectCount) {
-      rejection_counters.push_back(&element);
-    }
-    bool filtered = element.Filter(annotation);
-    if (filtered) {
-      for (FilterElement* rejection_counter : rejection_counters) {
-        rejection_counter->IncrementCount();
-      }
-      return true;
+  const Impl::Chain& chain = impl_->chain();
+  // Filters can capture variables, so stop at the first rejection.
+  auto rejected = chain.begin();
+  while (rejected != chain.end() && !rejected->Filter(annotation)) {
+    ++rejected;
+  }
+  if (rejected == chain.end()) {
+    return false;
+  }
+  // Only counters preceding the first rejecting filter observe the rejection.
+  for (auto it = chain.begin(); it != rejected; ++it) {
+    if (it->kind() == TypeAnnotationFilterKind::kCaptureRejectCount) {
+      it->IncrementCount();
     }
   }
-  return false;
+  return true;
 }
 
 std::string TypeAnnotationFilter::ToString() const {

@@ -18,7 +18,6 @@
 #include <climits>
 #include <cstddef>
 #include <cstdint>
-#include <deque>
 #include <functional>
 #include <optional>
 #include <string>
@@ -33,6 +32,7 @@
 #include "absl/container/btree_set.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
+#include "absl/container/inlined_vector.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/status/status.h"
@@ -72,18 +72,17 @@ class DfsIteratorNoTypes {
   bool HasNext() const { return !to_visit_.empty(); }
 
   const AstNode* Next() {
-    const AstNode* result = to_visit_.front();
-    to_visit_.pop_front();
+    const AstNode* result = to_visit_.back();
+    to_visit_.pop_back();
     std::vector<AstNode*> children = result->GetChildren(/*want_types=*/false);
-    std::reverse(children.begin(), children.end());
-    for (AstNode* c : children) {
-      to_visit_.push_front(c);
+    for (auto it = children.rbegin(); it != children.rend(); ++it) {
+      to_visit_.push_back(*it);
     }
     return result;
   }
 
  private:
-  std::deque<const AstNode*> to_visit_;
+  absl::InlinedVector<const AstNode*, 8> to_visit_;
 };
 
 static AnyNameDef GetSubjectNameDef(const ColonRef::Subject& subject) {
