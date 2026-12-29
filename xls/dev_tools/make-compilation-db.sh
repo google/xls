@@ -67,9 +67,9 @@ fi
 "${BANT}" compile-flags | grep -v xlscc/synth > compile_flags.txt
 
 # Append the hermetic C++ toolchain's system include flags (--sysroot,
-# -nostdlibinc, -isysroot, -isystem, and sanitizer -internal-isystem) from
-# aquery so standalone @llvm//tools:clang-tidy and clangd find libc++/glibc/SDK
-# headers without relying on host /usr/include.
+# -nostdlibinc, -isysroot, -isystem, -stdlib++-isystem, and -Xclang
+# -internal-{externc-,}isystem) from aquery so standalone @llvm//tools:clang-tidy
+# and clangd find libc++/glibc/SDK headers without relying on host /usr/include.
 "${BAZEL}" aquery ${BAZEL_OPTS} --include_artifacts=false \
   "mnemonic(\"CppCompile\", "${SIMPLE_CPP_TARGET}")" | awk -v sq="'" '
 function unquote(s) {
@@ -101,32 +101,47 @@ function emit_path(prefix, p,    rel, rp) {
       print rp
     }
   } else {
+    # Use the configuration-independent bazel-bin/ symlink rather than a
+    # config-specific bazel-out/<cfg>/bin/ path.
+    sub(/^bazel-out\/[^\/]+\/bin\//, "bazel-bin/", p)
     print prefix
     print p
   }
 }
-/^[[:space:]]*Command Line:/ { in_cmd = 1; next }
+/^[[:space:]]*Command Line:/ { in_cmd = 1; next; }
 in_cmd {
-  ended = ($0 ~ /\)$/)
+  cmd_ended = ($0 ~ /\)$/)  # end of command with closing parenthesis
   tok = unquote($0)
   if (state == "isystem") {
-    # Skip implicit cc_binary deps (rules_cc, bazel_tools); bant already emits them.
-    if (tok !~ /(^|\/)external\/(rules_cc\+|bazel_tools)(\/|$)/) {
+    # Skip implicit cc_binary/runtime deps (rules_cc, bazel_tools, llvm); bant already emits them.
+    if (tok !~ /(^|\/)external\/(rules_cc\+|bazel_tools|llvm\+)(\/|$)/) {
       emit_path("-isystem", tok)
     }
+    state = ""
+  } else if (state == "stdlibxx_isystem") {
+    emit_path("-stdlib++-isystem", tok)
     state = ""
   } else if (state == "isysroot") {
     emit_path("-isysroot", tok)
     state = ""
   } else if (state == "xclang1") {
-    state = (tok == "-internal-isystem") ? "xclang2" : ""
+    if (tok == "-internal-isystem" || tok == "-internal-externc-isystem") {
+      xclang_flag = tok
+      state = "xclang2"
+    } else {
+      state = ""
+    }
   } else if (state == "xclang2") {
     state = (tok == "-Xclang") ? "xclang3" : ""
   } else if (state == "xclang3") {
-    emit_path("-Xclang\n-internal-isystem\n-Xclang", tok)
+    emit_path("-Xclang\n" xclang_flag "\n-Xclang", tok)
     state = ""
   } else if (tok ~ /^--sysroot=/ || tok == "-nostdlibinc") {
     print tok
+  } else if (tok ~ /^-stdlib\+\+-isystem.+/) {
+    emit_path("-stdlib++-isystem", substr(tok, length("-stdlib++-isystem") + 1))
+  } else if (tok == "-stdlib++-isystem") {
+    state = "stdlibxx_isystem"
   } else if (tok == "-isystem") {
     state = "isystem"
   } else if (tok == "-isysroot") {
@@ -134,7 +149,7 @@ in_cmd {
   } else if (tok == "-Xclang") {
     state = "xclang1"
   }
-  if (ended) { in_cmd = 0; exit }
+  if (cmd_ended) { in_cmd = 0; }
 }
 ' >> compile_flags.txt
 
