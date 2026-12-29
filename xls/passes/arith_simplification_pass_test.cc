@@ -1187,7 +1187,7 @@ TEST_F(ArithSimplificationPassTest, UModByVariable) {
 TEST_F(ArithSimplificationPassTest, UModShiftedOneBitDivisor) {
   auto p = CreatePackage();
   FunctionBuilder fb(TestName(), p.get());
-  // The wide shift is canonicalized before ternary analysis can track it.
+  // Even for a wide shift, only bit kShift can be set in the divisor.
   constexpr int64_t kWidth = 257;
   constexpr int64_t kShift = 2;
   BValue x = fb.Param("x", p->GetBitsType(8));
@@ -1208,6 +1208,71 @@ TEST_F(ArithSimplificationPassTest, UModShiftedOneBitDivisor) {
           /*cases=*/{m::Literal(UBits(0, kWidth)),
                      m::ZeroExt(m::BitSlice(m::ZeroExt(m::Param("x")),
                                             /*start=*/0, /*width=*/kShift))}));
+}
+
+TEST_F(ArithSimplificationPassTest, UModBySelectedPowersOfTwo) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(6));
+  BValue b = fb.Param("b", p->GetBitsType(1));
+  BValue divisor =
+      fb.Select(b, fb.Literal(UBits(32, 6)), fb.Literal(UBits(1, 6)));
+  fb.Tuple({fb.UMod(x, divisor), fb.SMod(x, divisor),
+            fb.UMod(fb.Literal(UBits(0, 6)), divisor)});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  ScopedVerifyEquivalence sve(f);
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+  EXPECT_THAT(
+      f->return_value(),
+      m::Tuple(m::And(m::Param("x"), m::Sub(m::Select(), m::Literal(1))),
+               m::SMod(), m::Literal(0)));
+}
+
+TEST_F(ArithSimplificationPassTest, UModByComplementaryBits) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(6));
+  BValue b = fb.Param("b", p->GetBitsType(1));
+  BValue divisor = fb.Concat(
+      {fb.Literal(UBits(0, 1)), b, fb.Not(b), fb.Literal(UBits(0, 3))});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f,
+                           fb.BuildWithReturnValue(fb.UMod(x, divisor)));
+
+  ScopedVerifyEquivalence sve(f);
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(),
+              m::And(m::Param("x"), m::Sub(m::Concat(), m::Literal(1))));
+}
+
+TEST_F(ArithSimplificationPassTest, UModByPowerOfTwoOrZero) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(6));
+  BValue shift = fb.Param("shift", p->GetBitsType(3));
+  // Shifts by six or seven leave a zero divisor.
+  BValue divisor = fb.Shrl(fb.Literal(UBits(32, 6)), shift);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f,
+                           fb.BuildWithReturnValue(fb.UMod(x, divisor)));
+
+  ScopedVerifyEquivalence sve(f);
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(), m::And(m::Param("x"), _));
+}
+
+TEST_F(ArithSimplificationPassTest, UModByIndependentBits) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(6));
+  BValue a = fb.Param("a", p->GetBitsType(1));
+  BValue b = fb.Param("b", p->GetBitsType(1));
+  BValue divisor =
+      fb.Concat({fb.Literal(UBits(0, 1)), a, b, fb.Literal(UBits(0, 3))});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f,
+                           fb.BuildWithReturnValue(fb.UMod(x, divisor)));
+
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(false));
+  EXPECT_THAT(f->return_value(), m::UMod());
 }
 
 TEST_F(ArithSimplificationPassTest, UModOf13) {

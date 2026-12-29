@@ -1266,6 +1266,7 @@ cc_library(
         "//xls/data_structures:leaf_type_tree",
         "//xls/ir",
         "//xls/ir:bits",
+        "//xls/ir:node_util",
         "//xls/ir:op",
         "//xls/ir:ternary",
         "//xls/ir:type",

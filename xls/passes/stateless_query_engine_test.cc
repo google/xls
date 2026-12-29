@@ -131,17 +131,62 @@ TEST_F(StatelessQueryEngineTest, ExactlyOneBitTrueConcatNotXAndX) {
   EXPECT_TRUE(query_engine.ExactlyOneBitTrue(f->return_value()));
 }
 
+TEST_F(StatelessQueryEngineTest, ComplementaryBitsWithLiteralZero) {
+  Package p("test_package");
+  FunctionBuilder fb("f", &p);
+  BValue zero = fb.Literal(UBits(0, 1));
+  BValue selector = fb.Concat({fb.Not(zero), zero});
+  XLS_ASSERT_OK(fb.Build().status());
+
+  StatelessQueryEngine query_engine;
+  EXPECT_TRUE(query_engine.ExactlyOneBitTrue(selector.node()));
+}
+
+TEST_F(StatelessQueryEngineTest, ComplementaryBitsWithZeroPadding) {
+  Package p("test_package");
+  FunctionBuilder fb("f", &p);
+  BValue x = fb.Param("x", p.GetBitsType(1));
+  BValue zero = fb.Literal(UBits(0, 3));
+  BValue one_hot = fb.Concat({zero, x, zero, fb.Not(x), zero});
+  BValue extra_bit = fb.Concat({x, fb.Not(x), x});
+  BValue wide = fb.Param("wide", p.GetBitsType(2));
+  BValue two_hot = fb.Concat({wide, fb.Not(wide)});
+  XLS_ASSERT_OK(fb.Build().status());
+
+  StatelessQueryEngine query_engine;
+  EXPECT_TRUE(query_engine.AtMostOneBitTrue(one_hot.node()));
+  EXPECT_TRUE(query_engine.AtLeastOneBitTrue(one_hot.node()));
+  EXPECT_TRUE(query_engine.ExactlyOneBitTrue(one_hot.node()));
+  EXPECT_FALSE(query_engine.AtMostOneBitTrue(extra_bit.node()));
+  EXPECT_FALSE(query_engine.AtMostOneBitTrue(two_hot.node()));
+}
+
 TEST_F(StatelessQueryEngineTest, ExactlyOneBitTrueConcatEqXZeroAndX) {
   Package p("test_package");
   FunctionBuilder fb("f", &p);
   BValue x = fb.Param("x", p.GetBitsType(1));
-  BValue x_eq_zero = fb.Eq(x, fb.Literal(UBits(0, 1)));
-  BValue selector = fb.Concat({x_eq_zero, x});
-  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(selector));
-  VLOG(3) << f->DumpIr();
+  BValue zero = fb.Literal(UBits(0, 1));
+  BValue selector = fb.Concat({fb.Eq(x, zero), x});
+  BValue commuted = fb.Concat({fb.Eq(zero, x), x});
+  BValue unrelated = fb.Concat({fb.Eq(x, zero), zero});
+  XLS_ASSERT_OK(fb.Build().status());
 
   StatelessQueryEngine query_engine;
-  EXPECT_TRUE(query_engine.ExactlyOneBitTrue(f->return_value()));
+  EXPECT_TRUE(query_engine.ExactlyOneBitTrue(selector.node()));
+  EXPECT_TRUE(query_engine.ExactlyOneBitTrue(commuted.node()));
+  EXPECT_FALSE(query_engine.AtLeastOneBitTrue(unrelated.node()));
+}
+
+TEST_F(StatelessQueryEngineTest, AtMostOneBitTrueDecode) {
+  Package p("test_package");
+  FunctionBuilder fb("f", &p);
+  BValue index = fb.Param("index", p.GetBitsType(7));
+  BValue decoded = fb.Decode(index, /*width=*/64);
+  XLS_ASSERT_OK(fb.Build().status());
+
+  StatelessQueryEngine query_engine;
+  EXPECT_TRUE(query_engine.AtMostOneBitTrue(decoded.node()));
+  EXPECT_FALSE(query_engine.AtLeastOneBitTrue(decoded.node()));
 }
 
 TEST_F(StatelessQueryEngineTest, AtMostOneBitTrueLogicalShifts) {
