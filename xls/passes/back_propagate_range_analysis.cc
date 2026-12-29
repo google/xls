@@ -26,11 +26,13 @@
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/status/status.h"
+#include "absl/status/statusor.h"
 #include "absl/types/span.h"
 #include "xls/common/status/ret_check.h"
 #include "xls/common/status/status_macros.h"
 #include "xls/data_structures/leaf_type_tree.h"
 #include "xls/ir/bits.h"
+#include "xls/ir/bits_ops.h"
 #include "xls/ir/dfs_visitor.h"
 #include "xls/ir/interval.h"
 #include "xls/ir/interval_ops.h"
@@ -55,8 +57,11 @@ namespace {
 class BackPropagate : public DfsVisitorWithDefault {
  public:
   explicit BackPropagate(const RangeQueryEngine& query_engine,
-                         absl::flat_hash_map<Node*, IntervalSet> givens)
-      : query_engine_(query_engine), result_(std::move(givens)) {
+                         absl::flat_hash_map<Node*, IntervalSet> givens,
+                         int64_t remaining_case_splits = 8)
+      : query_engine_(query_engine),
+        result_(std::move(givens)),
+        remaining_case_splits_(remaining_case_splits) {
     for (const auto& [node, _] : result_) {
       if (CanUpdateWith(node)) {
         waiting_to_see_.emplace(node);
@@ -69,6 +74,25 @@ class BackPropagate : public DfsVisitorWithDefault {
   // Bail out if we've seen all the givens already. That means there's no new
   // information to discover.
   bool CanContinue() const { return !waiting_to_see_.empty(); }
+  bool has_contradiction() const { return has_contradiction_; }
+
+  absl::Status PropagateOver(absl::Span<Node* const> reverse_topo_nodes) {
+    for (int64_t i = 0; i < reverse_topo_nodes.size(); ++i) {
+      if (!CanContinue() || has_contradiction_) {
+        break;
+      }
+      Node* n = reverse_topo_nodes[i];
+      NoteVisit(n);
+      if (CanUpdateWith(n)) {
+        VLOG(3) << "Propagating backwards through " << n;
+        remaining_nodes_ = reverse_topo_nodes.subspan(i + 1);
+        XLS_RETURN_IF_ERROR(n->VisitSingleNode(this));
+      }
+    }
+    remaining_nodes_ = {};
+    return absl::OkStatus();
+  }
+
   // Will we be able to propagate information from this node into its
   // predecessors?
   bool CanUpdateWith(Node* n) {
@@ -101,6 +125,7 @@ class BackPropagate : public DfsVisitorWithDefault {
                Op::kNand,
                Op::kOr,
                Op::kNor,
+               Op::kXor,
                // Bits ops we can make use of on (at least some) some values
                Op::kConcat,
                Op::kSignExt,
@@ -154,23 +179,21 @@ class BackPropagate : public DfsVisitorWithDefault {
     return UnifyAndLike(nor_op);
   }
   absl::Status HandleNaryOr(NaryOp* or_op) final { return UnifyAndLike(or_op); }
+  absl::Status HandleNaryXor(NaryOp* xor_op) final { return UnifyXor(xor_op); }
   absl::Status HandleConcat(Concat* concat) final {
     IntervalSet end_intervals = GetIntervals(concat);
-    if (!end_intervals.IsPrecise()) {
-      // TODO: allight - Technically we can get some stuff from this (especially
-      // around the higher bits) but it seems unlikely we'd get much of worth
-      // since range-representation is not very good at representing individual
-      // bits.
+    if (end_intervals.IsEmpty() || end_intervals.IsMaximal()) {
       return absl::OkStatus();
     }
     int64_t bit_off = 0;
-    Bits real_value = *end_intervals.GetPreciseValue();
-    for (int64_t i = 0; i < concat->operand_count(); ++i) {
-      Node* operand = concat->operand(concat->operand_count() - (i + 1));
-      int64_t operand_width = operand->GetType()->GetFlatBitCount();
-      XLS_RETURN_IF_ERROR(MergeIn(
-          operand,
-          IntervalSet::Precise(real_value.Slice(bit_off, operand_width))));
+    for (int64_t i = concat->operand_count() - 1; i >= 0; --i) {
+      Node* operand = concat->operand(i);
+      int64_t operand_width = operand->BitCountOrDie();
+      IntervalSet op_intervals =
+          interval_ops::BitSlice(end_intervals, bit_off, operand_width);
+      if (!op_intervals.IsMaximal()) {
+        XLS_RETURN_IF_ERROR(MergeIn(operand, op_intervals));
+      }
       bit_off += operand_width;
     }
     return absl::OkStatus();
@@ -184,43 +207,56 @@ class BackPropagate : public DfsVisitorWithDefault {
   }
 
   absl::Status HandleBitSlice(BitSlice* slice) final {
-    int64_t input_bitcount = slice->operand(0)->BitCountOrDie();
-    // We want to recognize the pattern where a bit-slice is used to strength
-    // reduce a comparison to a equality check on the high bits of a value.
-    //
-    // Eg:
-    //   x:10 >= 512:10  ->  bit_slice(x, 9, 1) == 1  or
-    //   x:10 <  512:10  ->  bit_slice(x, 9, 1) == 0
-    //
-    // This means we can only proceed if we have a slice of the high bits of a
-    // value.
-    //
-    // Technically we can get information even if the slice doesn't look like
-    // this but the intervals will be so fractured little interesting knowledge
-    // would be gained.
-    //
-    // TODO(allight): We can do a lot more precise reasoning here than we do
-    // especialy if the slice has a known value.  This is a small but impactful
-    // first step however.
-    if (slice->start() == 0 ||
-        slice->width() + slice->start() != input_bitcount) {
-      // Doesn't give information we can push back up.
+    Node* operand = slice->operand(0);
+    int64_t input_bitcount = operand->BitCountOrDie();
+    IntervalSet slice_intervals = GetIntervals(slice);
+    if (slice->width() == 0 || slice_intervals.IsEmpty() ||
+        slice_intervals.IsMaximal()) {
       return absl::OkStatus();
     }
-    IntervalSet slice_intervals = GetIntervals(slice);
-    if (slice_intervals.IsPrecise() && slice_intervals.CoversZero()) {
-      // Implies that operand must be < 1<<slice.start().
-      return MergeIn(
-          slice->operand(0),
-          IntervalSet::Of(
-              {Interval::Maximal(slice->start()).ZeroExtend(input_bitcount)}));
+    int64_t lo_width = slice->start();
+    int64_t hi_start = slice->start() + slice->width();
+    int64_t hi_width = input_bitcount - hi_start;
+
+    constexpr int64_t kMaxHighPrefixValues = 2;
+    constexpr int64_t kMaxSliceSegments = 16;
+
+    // Cap segments before passing to `interval_ops::Concat`, which collapses
+    // operands exceeding its 16-segment budget to their single convex hull.
+    slice_intervals = interval_ops::MinimizeIntervals(
+        std::move(slice_intervals), kMaxSliceSegments);
+    IntervalSet body =
+        lo_width > 0 ? interval_ops::Concat(
+                           {slice_intervals, IntervalSet::Maximal(lo_width)})
+                     : slice_intervals;
+    if (hi_width == 0) {
+      if (!body.IsMaximal()) {
+        return MergeIn(operand, body);
+      }
+      return absl::OkStatus();
     }
-    if (!slice_intervals.CoversZero()) {
-      // Implies that operand must be >= 1<<slice.start().
-      return MergeIn(
-          slice->operand(0),
-          IntervalSet::Complement(IntervalSet::Of(
-              {Interval::Maximal(slice->start()).ZeroExtend(input_bitcount)})));
+
+    // For non-MSB slices, enumerate the known high prefix values when fixed
+    // (e.g., known leading zeros/ones) or spanning at most two values (e.g., a
+    // single unknown bit above the slice).
+    IntervalSet hi =
+        interval_ops::BitSlice(GetIntervals(operand), hi_start, hi_width);
+    if (hi.IsEmpty()) {
+      return absl::OkStatus();
+    }
+    std::optional<int64_t> hi_size = hi.Size();
+    if (!hi_size.has_value() || *hi_size > kMaxHighPrefixValues) {
+      return absl::OkStatus();
+    }
+    IntervalSet combined(input_bitcount);
+    for (const Bits& prefix : hi.Values()) {
+      combined = IntervalSet::Combine(
+          combined, interval_ops::Concat({IntervalSet::Precise(prefix), body}));
+    }
+    combined =
+        interval_ops::MinimizeIntervals(std::move(combined), kMaxSliceSegments);
+    if (!combined.IsMaximal()) {
+      return MergeIn(operand, combined);
     }
     return absl::OkStatus();
   }
@@ -258,6 +294,9 @@ class BackPropagate : public DfsVisitorWithDefault {
     }
     IntervalSet old_data = std::move(result_[node]);
     result_[node] = IntervalSet::Intersect(old_data, new_data);
+    if (result_[node].IsEmpty()) {
+      has_contradiction_ = true;
+    }
     if (result_[node] == old_data) {
       VLOG(3) << "Calculated range of " << node << " did not change.";
       return absl::OkStatus();
@@ -589,6 +628,129 @@ class BackPropagate : public DfsVisitorWithDefault {
     return absl::OkStatus();
   }
 
+  absl::Status UnifyXor(NaryOp* xor_op) {
+    IntervalSet res = GetIntervals(xor_op);
+    if (res.IsEmpty() || res.IsMaximal()) {
+      return absl::OkStatus();
+    }
+    const int64_t width = xor_op->BitCountOrDie();
+    if (width == 0) {
+      return absl::OkStatus();
+    }
+
+    // Check if at most one operand is imprecise. If so, XORing the remaining
+    // precise operands yields an exact or sound bound on that operand.
+    std::vector<std::optional<Bits>> precise_operands;
+    precise_operands.reserve(xor_op->operand_count());
+    int64_t imprecise_count = 0;
+    int64_t imprecise_idx = -1;
+    for (int64_t i = 0; i < xor_op->operand_count(); ++i) {
+      std::optional<Bits> val =
+          GetIntervals(xor_op->operand(i)).GetPreciseValue();
+      if (!val.has_value()) {
+        ++imprecise_count;
+        imprecise_idx = i;
+      }
+      precise_operands.push_back(std::move(val));
+    }
+    if (imprecise_count == 0) {
+      Bits all_xor(width);
+      for (const std::optional<Bits>& val : precise_operands) {
+        all_xor = bits_ops::Xor(all_xor, *val);
+      }
+      if (!res.Covers(all_xor)) {
+        return MergeIn(xor_op, IntervalSet(width));
+      }
+      return absl::OkStatus();
+    }
+    if (imprecise_count == 1) {
+      Bits other_xor(width);
+      for (int64_t i = 0; i < xor_op->operand_count(); ++i) {
+        if (i == imprecise_idx) {
+          continue;
+        }
+        other_xor = bits_ops::Xor(other_xor, *precise_operands[i]);
+      }
+      IntervalSet implied =
+          other_xor.IsZero()
+              ? res
+              : (other_xor.IsAllOnes()
+                     ? interval_ops::Not(res)
+                     : interval_ops::Xor(res, IntervalSet::Precise(other_xor)));
+      if (!implied.IsMaximal()) {
+        return MergeIn(xor_op->operand(imprecise_idx), implied);
+      }
+      return absl::OkStatus();
+    }
+
+    // For a 2-operand 1-bit XOR with a precise result (e.g., correlated
+    // predicates on the same value such as `x[N] ^ (x[N-1:0] > C)`), evaluate
+    // the two satisfying operand assignments independently and union the
+    // resulting ranges.
+    if (remaining_case_splits_ <= 0 || width != 1 ||
+        xor_op->operand_count() != 2 || !res.IsPrecise()) {
+      return absl::OkStatus();
+    }
+    Node* lhs = xor_op->operand(0);
+    Node* rhs = xor_op->operand(1);
+    const bool target = res.CoversOne();
+    if (lhs == rhs) {
+      if (target) {
+        // `a ^ a` can never be 1.
+        return MergeIn(lhs, IntervalSet(1));
+      }
+      return absl::OkStatus();
+    }
+    --remaining_case_splits_;
+
+    auto run_branch = [&](bool lhs_val, bool rhs_val)
+        -> absl::StatusOr<
+            std::optional<absl::flat_hash_map<Node*, IntervalSet>>> {
+      BackPropagate sub(query_engine_, result_, /*remaining_case_splits=*/0);
+      XLS_RETURN_IF_ERROR(
+          sub.MergeIn(lhs, IntervalSet::Precise(UBits(lhs_val ? 1 : 0, 1))));
+      XLS_RETURN_IF_ERROR(
+          sub.MergeIn(rhs, IntervalSet::Precise(UBits(rhs_val ? 1 : 0, 1))));
+      XLS_RETURN_IF_ERROR(sub.PropagateOver(remaining_nodes_));
+      if (sub.has_contradiction()) {
+        return std::nullopt;
+      }
+      return std::move(sub).ranges();
+    };
+
+    XLS_ASSIGN_OR_RETURN(auto branch0, run_branch(false, target));
+    XLS_ASSIGN_OR_RETURN(auto branch1, run_branch(true, !target));
+    if (!branch0.has_value() && !branch1.has_value()) {
+      return MergeIn(lhs, IntervalSet(1));
+    }
+    if (!branch0.has_value() || !branch1.has_value()) {
+      const auto& feasible = branch0.has_value() ? *branch0 : *branch1;
+      for (const auto& [node, interval] : feasible) {
+        if (interval != GetIntervals(node)) {
+          XLS_RETURN_IF_ERROR(MergeIn(node, interval));
+        }
+      }
+      return absl::OkStatus();
+    }
+
+    constexpr int64_t kMaxXorSegments = 16;
+    for (const auto& [node, interval0] : *branch0) {
+      auto it = branch1->find(node);
+      if (it == branch1->end()) {
+        continue;
+      }
+      IntervalSet combined = IntervalSet::Combine(interval0, it->second);
+      if (combined.NumberOfIntervals() > kMaxXorSegments) {
+        combined = interval_ops::MinimizeIntervals(std::move(combined),
+                                                   kMaxXorSegments);
+      }
+      if (!combined.IsMaximal() && combined != GetIntervals(node)) {
+        XLS_RETURN_IF_ERROR(MergeIn(node, combined));
+      }
+    }
+    return absl::OkStatus();
+  }
+
   // Underlying query-engine providing base ranges.
   const RangeQueryEngine& query_engine_;
   // Set of all givens and any calculated refined ranges.
@@ -596,6 +758,9 @@ class BackPropagate : public DfsVisitorWithDefault {
   // Set of nodes which we have updated data for which might be possible to
   // propagate.
   absl::flat_hash_set<Node*> waiting_to_see_;
+  int64_t remaining_case_splits_;
+  bool has_contradiction_ = false;
+  absl::Span<Node* const> remaining_nodes_;
 };
 
 }  // namespace
@@ -613,18 +778,7 @@ PropagateGivensBackwards(
   }
   absl::Span<Node* const> nodes =
       reverse_topo_sort.value_or(absl::MakeConstSpan(nodes_mem));
-  for (Node* n : nodes) {
-    // Check if we've got any more nodes with updated values we can propagate.
-    if (!prop.CanContinue()) {
-      break;
-    }
-    // Remove this node from the waiting-to-visit set.
-    prop.NoteVisit(n);
-    if (prop.CanUpdateWith(n)) {
-      VLOG(3) << "Propagating backwards through " << n;
-      XLS_RETURN_IF_ERROR(n->VisitSingleNode(&prop));
-    }
-  }
+  XLS_RETURN_IF_ERROR(prop.PropagateOver(nodes));
   return std::move(prop).ranges();
 }
 

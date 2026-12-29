@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "absl/container/flat_hash_map.h"
@@ -29,12 +30,12 @@
 #include "xls/ir/bits.h"
 #include "xls/ir/bits_ops.h"
 #include "xls/ir/interval.h"
+#include "xls/ir/interval_ops.h"
 #include "xls/ir/interval_set.h"
 #include "xls/ir/node.h"
 #include "xls/ir/node_util.h"
 #include "xls/ir/nodes.h"
 #include "xls/ir/op.h"
-#include "xls/ir/source_location.h"
 #include "xls/ir/value.h"
 #include "xls/passes/optimization_pass.h"
 #include "xls/passes/partial_info_query_engine.h"
@@ -45,6 +46,8 @@
 namespace xls {
 namespace {
 
+constexpr int64_t kMaxRangeEquivalenceIntervals = 32;
+
 // An abstraction representing the condition that node `node` holds a value in
 // `range`.
 struct RangeEquivalence {
@@ -52,32 +55,105 @@ struct RangeEquivalence {
   IntervalSet range;
 };
 
+// If `eq.node` is a `bit_slice(target, 0, N)` and the high bits of `target`
+// above `N` take at most two possible values (e.g., a known constant prefix or
+// a single unknown MSB), lifts `eq` to an equivalent range on `target`.
+std::optional<RangeEquivalence> LiftLowBitSliceEquivalence(
+    const RangeEquivalence& eq, Node* target,
+    const PartialInfoQueryEngine& range_query_engine) {
+  if (!eq.node->Is<BitSlice>()) {
+    return std::nullopt;
+  }
+  BitSlice* slice = eq.node->As<BitSlice>();
+  if (slice->operand(0) != target || slice->start() != 0 ||
+      slice->width() == 0 || slice->width() >= target->BitCountOrDie()) {
+    return std::nullopt;
+  }
+  const int64_t target_width = target->BitCountOrDie();
+  const int64_t hi_width = target_width - slice->width();
+  IntervalSet hi =
+      interval_ops::BitSlice(range_query_engine.GetIntervals(target).Get({}),
+                             slice->width(), hi_width);
+  if (hi.IsEmpty()) {
+    return std::nullopt;
+  }
+  std::optional<int64_t> hi_size = hi.Size();
+  if (!hi_size.has_value() || *hi_size > 2) {
+    return std::nullopt;
+  }
+  // Construct the lifted interval set directly rather than via
+  // `interval_ops::Concat`, which calls `MinimizeIntervals` and could
+  // over-approximate instead of preserving an exact equivalence.
+  IntervalSet lifted(target_width);
+  for (const Bits& prefix : hi.Values()) {
+    for (const Interval& interval : eq.range.Intervals()) {
+      lifted.AddInterval(
+          Interval::Closed(bits_ops::Concat({prefix, interval.LowerBound()}),
+                           bits_ops::Concat({prefix, interval.UpperBound()})));
+    }
+  }
+  lifted.Normalize();
+  if (lifted.NumberOfIntervals() > kMaxRangeEquivalenceIntervals) {
+    return std::nullopt;
+  }
+  return RangeEquivalence{.node = target, .range = std::move(lifted)};
+}
+
 // Reduce the ranges of the given equivalences using the given reduction
-// function. If the equivalence `node` fields are not all the same, return
-// nullopt. If `complement` is true then the range is complemented before
-// returning.
+// function. If the equivalences do not concern a common node (even after
+// lifting low bit-slices to the widest operand node), return nullopt. If
+// `complement` is true then the range is complemented before returning.
 std::optional<RangeEquivalence> ReduceEquivalence(
     Node* node, absl::Span<const RangeEquivalence> equivalences,
     const std::function<IntervalSet(const IntervalSet&, const IntervalSet&)>&
         reduce,
-    bool complement) {
-  // All equivalences must concern the same node.
-  if (equivalences.empty() ||
-      !std::all_of(equivalences.begin(), equivalences.end(),
-                   [&](const RangeEquivalence& c) {
-                     return c.node == equivalences[0].node;
-                   })) {
+    bool complement, const PartialInfoQueryEngine& range_query_engine) {
+  if (equivalences.empty()) {
     return std::nullopt;
   }
-  IntervalSet result = equivalences[0].range;
+  // Pick the widest referenced node as the common target so narrower
+  // `bit_slice(target, 0, N)` equivalences can be lifted to match it.
+  Node* target = equivalences[0].node;
+  for (const RangeEquivalence& eq : equivalences.subspan(1)) {
+    if (eq.node->BitCountOrDie() > target->BitCountOrDie()) {
+      target = eq.node;
+    }
+  }
+  auto range_on_target =
+      [&](const RangeEquivalence& eq) -> std::optional<IntervalSet> {
+    if (eq.node == target) {
+      return eq.range;
+    }
+    std::optional<RangeEquivalence> lifted =
+        LiftLowBitSliceEquivalence(eq, target, range_query_engine);
+    if (!lifted.has_value()) {
+      return std::nullopt;
+    }
+    return std::move(lifted->range);
+  };
+  std::optional<IntervalSet> first = range_on_target(equivalences[0]);
+  if (!first.has_value()) {
+    return std::nullopt;
+  }
+  IntervalSet result = std::move(*first);
   for (int64_t i = 1; i < equivalences.size(); ++i) {
-    result = reduce(result, equivalences[i].range);
+    std::optional<IntervalSet> next = range_on_target(equivalences[i]);
+    if (!next.has_value()) {
+      return std::nullopt;
+    }
+    result = reduce(result, *next);
+    if (result.NumberOfIntervals() > kMaxRangeEquivalenceIntervals) {
+      return std::nullopt;
+    }
   }
   result.Normalize();
   if (complement) {
     result = IntervalSet::Complement(result);
   }
-  return RangeEquivalence{equivalences[0].node, result};
+  if (result.NumberOfIntervals() > kMaxRangeEquivalenceIntervals) {
+    return std::nullopt;
+  }
+  return RangeEquivalence{target, std::move(result)};
 }
 
 // Returns a range over which which the comparison `x < limit` holds.
@@ -113,9 +189,26 @@ IntervalSet MakeUGtRange(const Bits& limit) {
 std::optional<RangeEquivalence> ComputeRangeEquivalence(
     Node* node,
     const absl::flat_hash_map<Node*, RangeEquivalence>& equivalences,
-    QueryEngine& query_engine) {
+    QueryEngine& query_engine,
+    const PartialInfoQueryEngine& range_query_engine) {
   if (!node->GetType()->IsBits() || node->BitCountOrDie() != 1 ||
       (OpIsCompare(node->op()) && !node->operand(0)->GetType()->IsBits())) {
+    return std::nullopt;
+  }
+
+  // A 1-bit MSB slice `bit_slice(x, W - 1, 1)` is equivalent to
+  // `x in [2^(W - 1), 2^W - 1]`.
+  if (node->Is<BitSlice>()) {
+    BitSlice* slice = node->As<BitSlice>();
+    Node* operand = slice->operand(0);
+    const int64_t operand_width = operand->BitCountOrDie();
+    if (operand_width >= 2 && slice->width() == 1 &&
+        slice->start() == operand_width - 1) {
+      Bits half = Bits::PowerOfTwo(operand_width - 1, operand_width);
+      return RangeEquivalence{.node = operand,
+                              .range = IntervalSet::Of({Interval::Closed(
+                                  half, Bits::AllOnes(operand_width))})};
+    }
     return std::nullopt;
   }
 
@@ -180,49 +273,82 @@ std::optional<RangeEquivalence> ComputeRangeEquivalence(
     case Op::kAnd:
       return ReduceEquivalence(node, operand_equivalences,
                                IntervalSet::Intersect,
-                               /*complement=*/false);
+                               /*complement=*/false, range_query_engine);
     case Op::kOr:
       return ReduceEquivalence(node, operand_equivalences, IntervalSet::Combine,
-                               /*complement=*/false);
+                               /*complement=*/false, range_query_engine);
     case Op::kNot:
       // Not(x) is equivalent to Nand(x).
     case Op::kNand:
       return ReduceEquivalence(node, operand_equivalences,
                                IntervalSet::Intersect,
-                               /*complement=*/true);
+                               /*complement=*/true, range_query_engine);
     case Op::kNor:
       return ReduceEquivalence(node, operand_equivalences, IntervalSet::Combine,
-                               /*complement=*/true);
+                               /*complement=*/true, range_query_engine);
+    case Op::kXor:
+      return ReduceEquivalence(
+          node, operand_equivalences,
+          [](const IntervalSet& a, const IntervalSet& b) {
+            return IntervalSet::Combine(
+                IntervalSet::Intersect(a, IntervalSet::Complement(b)),
+                IntervalSet::Intersect(IntervalSet::Complement(a), b));
+          },
+          /*complement=*/false, range_query_engine);
     default:
-      // TODO(meheff): 2021/12/14 Handle XOR.
       break;
   }
 
   return std::nullopt;
 }
 
-// If the given range corresponds to values over which ULt(x, C) holds then
-// return the constant `C`.
-std::optional<Bits> GetULtInterval(const IntervalSet& range) {
-  if (range.NumberOfIntervals() != 1) {
-    return std::nullopt;
+// Returns the unique value in `[lo, hi]` with the maximum number of trailing
+// zeros (which is also the largest power of two in `[lo, hi]` if one exists,
+// including after stripping any shared leading prefix). Requires `0 < lo <=
+// hi`.
+Bits PickBoundaryWithMaxTrailingZeros(const Bits& lo, const Bits& hi) {
+  if (lo == hi) {
+    return lo;
   }
-  const Interval& interval = range.Intervals().front();
-  if (interval.LowerBound().IsZero() && !interval.UpperBound().IsAllOnes()) {
-    return bits_ops::Increment(interval.UpperBound());
+  const int64_t width = lo.bit_count();
+  // Highest bit where `lo` and `hi` differ: lo[p] == 0 and hi[p] == 1.
+  const int64_t p = width - 1 - bits_ops::Xor(lo, hi).CountLeadingZeros();
+  // Either `lo` itself already has > p trailing zeros, or clearing bits
+  // [p-1:0] of `hi` gives the unique value in (lo, hi] with p trailing zeros.
+  if (lo.CountTrailingZeros() > p) {
+    return lo;
+  }
+  return bits_ops::Concat({hi.Slice(p, width - p), Bits(p)});
+}
+
+// If `true_range` and `false_range` are separated by a single threshold `C`
+// such that `x < C` holds on `true_range` and fails on `false_range`, returns
+// the threshold in `[true_hi + 1, false_lo]` with the maximum number of
+// trailing zeros. Both inputs must be non-empty.
+std::optional<Bits> GetULtLimit(const IntervalSet& true_range,
+                                const IntervalSet& false_range) {
+  if (bits_ops::ULessThan(*true_range.UpperBound(),
+                          *false_range.LowerBound())) {
+    return PickBoundaryWithMaxTrailingZeros(
+        bits_ops::Increment(*true_range.UpperBound()),
+        *false_range.LowerBound());
   }
   return std::nullopt;
 }
 
-// If the given range corresponds to values over which UGt(x, C) holds then
-// return the constant `C`.
-std::optional<Bits> GetUGtInterval(const IntervalSet& range) {
-  if (range.NumberOfIntervals() != 1) {
-    return std::nullopt;
-  }
-  const Interval& interval = range.Intervals().front();
-  if (!interval.LowerBound().IsZero() && interval.UpperBound().IsAllOnes()) {
-    return bits_ops::Decrement(interval.LowerBound());
+// If `true_range` and `false_range` are separated by a single threshold `C`
+// such that `x > C` holds on `true_range` and fails on `false_range`, returns
+// the threshold in `[false_hi, true_lo - 1]` with the maximum number of
+// trailing ones. Both inputs must be non-empty.
+std::optional<Bits> GetUGtLimit(const IntervalSet& true_range,
+                                const IntervalSet& false_range) {
+  if (bits_ops::ULessThan(*false_range.UpperBound(),
+                          *true_range.LowerBound())) {
+    // Maximizing trailing ones of C in [false_hi, true_lo - 1] is equivalent to
+    // maximizing trailing zeros of B = C + 1 in [false_hi + 1, true_lo].
+    return bits_ops::Decrement(PickBoundaryWithMaxTrailingZeros(
+        bits_ops::Increment(*false_range.UpperBound()),
+        *true_range.LowerBound()));
   }
   return std::nullopt;
 }
@@ -406,6 +532,8 @@ absl::StatusOr<bool> ComparisonSimplificationPass::RunOnFunctionBaseInternal(
     FunctionBase* f, const OptimizationPassOptions& options,
     PassResults* results, OptimizationContext& context) const {
   StatelessQueryEngine query_engine;
+  const PartialInfoQueryEngine* range_query_engine =
+      context.SharedQueryEngine<PartialInfoQueryEngine>(f);
 
   bool changed = false;
 
@@ -422,8 +550,8 @@ absl::StatusOr<bool> ComparisonSimplificationPass::RunOnFunctionBaseInternal(
                                 f->name());
   XLS_ASSIGN_OR_RETURN(std::vector<Node*> topo_sort_nodes, context.TopoSort(f));
   for (Node* node : topo_sort_nodes) {
-    std::optional<RangeEquivalence> equivalence =
-        ComputeRangeEquivalence(node, equivalences, query_engine);
+    std::optional<RangeEquivalence> equivalence = ComputeRangeEquivalence(
+        node, equivalences, query_engine, *range_query_engine);
     if (!equivalence.has_value()) {
       VLOG(3) << absl::StreamFormat("  %s : <none>", node->GetName());
       continue;
@@ -435,7 +563,7 @@ absl::StatusOr<bool> ComparisonSimplificationPass::RunOnFunctionBaseInternal(
   }
 
   for (Node* node : topo_sort_nodes) {
-    if (!equivalences.contains(node)) {
+    if (node->IsDead() || !equivalences.contains(node)) {
       continue;
     }
 
@@ -451,29 +579,57 @@ absl::StatusOr<bool> ComparisonSimplificationPass::RunOnFunctionBaseInternal(
       return n->op() == Op::kNot && n->operand(0)->Is<CompareOp>() &&
              !HasSingleUse(n->operand(0));
     };
+    // Never replace a cheap single-bit slice (wire) or its negation with a
+    // full-width comparison.
+    auto is_cheap_bit_op = [](Node* n) {
+      return n->Is<BitSlice>() ||
+             (n->op() == Op::kNot && n->operand(0)->Is<BitSlice>());
+    };
 
-    const IntervalSet& range = equivalences.at(node).range;
+    const RangeEquivalence& eq = equivalences.at(node);
+    const IntervalSet& range = eq.range;
+    IntervalSet domain = range_query_engine->GetIntervals(eq.node).Get({});
+    if (domain.IsEmpty()) {
+      continue;
+    }
+    IntervalSet true_range = IntervalSet::Intersect(range, domain);
+    IntervalSet false_range =
+        IntervalSet::Intersect(IntervalSet::Complement(range), domain);
+
+    auto get_compare_constant = [&](Node* n) -> std::optional<Bits> {
+      if (!n->Is<CompareOp>()) {
+        return std::nullopt;
+      }
+      if (n->operand(0) == eq.node) {
+        return query_engine.KnownValueAsBits(n->operand(1));
+      }
+      if (n->operand(1) == eq.node) {
+        return query_engine.KnownValueAsBits(n->operand(0));
+      }
+      return std::nullopt;
+    };
 
     // First consider cases where the node can be replaced with a constant
     // zero or one.
-    if (range.IsMaximal()) {
-      // The range is maximal so the condition is always true. Replace
-      // `node` with a literal one.
+    if (false_range.IsEmpty()) {
+      // The condition holds for every reachable value in `domain`.
       VLOG(2) << absl::StreamFormat(
-          "Compare op has maximal range, replacing with 1: %s",
+          "Compare op holds over domain, replacing with 1: %s",
           node->ToString());
       XLS_RETURN_IF_ERROR(
           node->ReplaceUsesWithNew<Literal>(Value(UBits(1, 1))).status());
       changed = true;
-    } else if (range.IsEmpty()) {
-      // The range is empty so the condition is always false. Replace
-      // `node` with a literal zero.
+    } else if (true_range.IsEmpty()) {
+      // The condition never holds for any reachable value in `domain`.
       VLOG(2) << absl::StreamFormat(
-          "Compare op has empty range, replacing with 0: %s", node->ToString());
+          "Compare op never holds over domain, replacing with 0: %s",
+          node->ToString());
       XLS_RETURN_IF_ERROR(
           node->ReplaceUsesWithNew<Literal>(Value(UBits(0, 1))).status());
       changed = true;
-    } else if (std::optional<Bits> precise_value = range.GetPreciseValue();
+    } else if (is_cheap_bit_op(node)) {
+      continue;
+    } else if (std::optional<Bits> precise_value = true_range.GetPreciseValue();
                precise_value.has_value()) {
       // The range is a single value C. Replace `node` with Eq(x, C).
       if (is_eq_or_not_eq(node) || is_inverse_of_multiuse_compare_op(node)) {
@@ -486,12 +642,12 @@ absl::StatusOr<bool> ComparisonSimplificationPass::RunOnFunctionBaseInternal(
       XLS_ASSIGN_OR_RETURN(
           Literal * literal,
           f->MakeNode<Literal>(node->loc(), Value(precise_value.value())));
-      XLS_RETURN_IF_ERROR(node->ReplaceUsesWithNew<CompareOp>(
-                                  equivalences.at(node).node, literal, Op::kEq)
-                              .status());
+      XLS_RETURN_IF_ERROR(
+          node->ReplaceUsesWithNew<CompareOp>(eq.node, literal, Op::kEq)
+              .status());
       changed = true;
     } else if (std::optional<Bits> precise_value =
-                   IntervalSet::Complement(range).GetPreciseValue();
+                   false_range.GetPreciseValue();
                precise_value.has_value()) {
       // The range is all values except a single value C. Replace `node`
       // with Ne(x, C).
@@ -505,17 +661,23 @@ absl::StatusOr<bool> ComparisonSimplificationPass::RunOnFunctionBaseInternal(
       XLS_ASSIGN_OR_RETURN(
           Literal * literal,
           f->MakeNode<Literal>(node->loc(), Value(precise_value.value())));
-      XLS_RETURN_IF_ERROR(node->ReplaceUsesWithNew<CompareOp>(
-                                  equivalences.at(node).node, literal, Op::kNe)
-                              .status());
+      XLS_RETURN_IF_ERROR(
+          node->ReplaceUsesWithNew<CompareOp>(eq.node, literal, Op::kNe)
+              .status());
       changed = true;
-    } else if (std::optional<Bits> limit = GetULtInterval(range);
+    } else if (std::optional<Bits> limit = GetULtLimit(true_range, false_range);
                limit.has_value()) {
-      // The range is [0, C]. Replace `node` with ULt(x, C+1).
-      if (node->Is<CompareOp>() || is_inverse_of_multiuse_compare_op(node)) {
-        // Skip if node is already a comparison or an inverse of a multi-user
-        // comparison.
+      // The range is [0, C) on `domain`. Replace `node` with ULt(x, C).
+      if (is_inverse_of_multiuse_compare_op(node)) {
         continue;
+      }
+      if (node->Is<CompareOp>()) {
+        std::optional<Bits> existing_limit = get_compare_constant(node);
+        if (!options.narrowing_enabled() || !existing_limit.has_value() ||
+            limit->CountTrailingZeros() <=
+                existing_limit->CountTrailingZeros()) {
+          continue;
+        }
       }
       VLOG(2) << absl::StreamFormat("Compare op has range < %s, replacing: %s",
                                     Value(limit.value()).ToString(),
@@ -523,16 +685,22 @@ absl::StatusOr<bool> ComparisonSimplificationPass::RunOnFunctionBaseInternal(
       XLS_ASSIGN_OR_RETURN(
           Literal * literal,
           f->MakeNode<Literal>(node->loc(), Value(limit.value())));
-      XLS_RETURN_IF_ERROR(node->ReplaceUsesWithNew<CompareOp>(
-                                  equivalences.at(node).node, literal, Op::kULt)
-                              .status());
+      XLS_RETURN_IF_ERROR(
+          node->ReplaceUsesWithNew<CompareOp>(eq.node, literal, Op::kULt)
+              .status());
       changed = true;
-    } else if (std::optional<Bits> limit = GetUGtInterval(range);
+    } else if (std::optional<Bits> limit = GetUGtLimit(true_range, false_range);
                limit.has_value()) {
-      // The range is [C, MAX]. Replace `node` with UGt(x, C-1).
-      if (node->Is<CompareOp>()) {
-        // Skip if node is already a comparison.
+      // The range is (C, MAX] on `domain`. Replace `node` with UGt(x, C).
+      if (is_inverse_of_multiuse_compare_op(node)) {
         continue;
+      }
+      if (node->Is<CompareOp>()) {
+        std::optional<Bits> existing_limit = get_compare_constant(node);
+        if (!options.narrowing_enabled() || !existing_limit.has_value() ||
+            limit->CountTrailingOnes() <= existing_limit->CountTrailingOnes()) {
+          continue;
+        }
       }
       VLOG(2) << absl::StreamFormat("Compare op has range > %s, replacing: %s",
                                     Value(limit.value()).ToString(),
@@ -540,9 +708,9 @@ absl::StatusOr<bool> ComparisonSimplificationPass::RunOnFunctionBaseInternal(
       XLS_ASSIGN_OR_RETURN(
           Literal * literal,
           f->MakeNode<Literal>(node->loc(), Value(limit.value())));
-      XLS_RETURN_IF_ERROR(node->ReplaceUsesWithNew<CompareOp>(
-                                  equivalences.at(node).node, literal, Op::kUGt)
-                              .status());
+      XLS_RETURN_IF_ERROR(
+          node->ReplaceUsesWithNew<CompareOp>(eq.node, literal, Op::kUGt)
+              .status());
       changed = true;
     }
   }

@@ -70,53 +70,150 @@ class InterestingNodeFinder final : public DfsVisitorWithDefault {
   static absl::StatusOr<std::vector<Node*>> Execute(
       const RangeQueryEngine& base, Node* cond) {
     InterestingNodeFinder inf(base);
-    inf.interesting_.push_back(cond);
-    XLS_RETURN_IF_ERROR(cond->VisitSingleNode(&inf));
+    XLS_RETURN_IF_ERROR(inf.VisitAndRecord(cond));
     return std::move(inf.interesting_);
   }
 
   absl::Status DefaultHandler(Node* node) final { return absl::OkStatus(); }
-  absl::Status HandleNe(CompareOp* ne) final { return UnifyExactMatch(ne); }
-  absl::Status HandleEq(CompareOp* eq) final { return UnifyExactMatch(eq); }
-  absl::Status HandleSGe(CompareOp* cmp) final { return UnifyComparison(cmp); }
-  absl::Status HandleSGt(CompareOp* cmp) final { return UnifyComparison(cmp); }
-  absl::Status HandleSLe(CompareOp* cmp) final { return UnifyComparison(cmp); }
-  absl::Status HandleSLt(CompareOp* cmp) final { return UnifyComparison(cmp); }
-  absl::Status HandleUGe(CompareOp* cmp) final { return UnifyComparison(cmp); }
-  absl::Status HandleUGt(CompareOp* cmp) final { return UnifyComparison(cmp); }
-  absl::Status HandleULe(CompareOp* cmp) final { return UnifyComparison(cmp); }
-  absl::Status HandleULt(CompareOp* cmp) final { return UnifyComparison(cmp); }
-  absl::Status HandleNaryAnd(NaryOp* and_op) final {
-    if (and_op->operand_count() == 2) {
-      interesting_.push_back(and_op->operand(0));
-      interesting_.push_back(and_op->operand(1));
-      AddImpreciseOperands(and_op->operand(0));
-      AddImpreciseOperands(and_op->operand(1));
+  absl::Status HandleNe(CompareOp* ne) final {
+    return VisitImpreciseOperands(ne);
+  }
+  absl::Status HandleEq(CompareOp* eq) final {
+    return VisitImpreciseOperands(eq);
+  }
+  absl::Status HandleSGe(CompareOp* cmp) final {
+    return VisitImpreciseOperands(cmp);
+  }
+  absl::Status HandleSGt(CompareOp* cmp) final {
+    return VisitImpreciseOperands(cmp);
+  }
+  absl::Status HandleSLe(CompareOp* cmp) final {
+    return VisitImpreciseOperands(cmp);
+  }
+  absl::Status HandleSLt(CompareOp* cmp) final {
+    return VisitImpreciseOperands(cmp);
+  }
+  absl::Status HandleUGe(CompareOp* cmp) final {
+    return VisitImpreciseOperands(cmp);
+  }
+  absl::Status HandleUGt(CompareOp* cmp) final {
+    return VisitImpreciseOperands(cmp);
+  }
+  absl::Status HandleULe(CompareOp* cmp) final {
+    return VisitImpreciseOperands(cmp);
+  }
+  absl::Status HandleULt(CompareOp* cmp) final {
+    return VisitImpreciseOperands(cmp);
+  }
+  absl::Status HandleNot(UnOp* not_op) final {
+    return VisitImpreciseOperands(not_op);
+  }
+  absl::Status HandleNaryAnd(NaryOp* op) final {
+    return VisitSingleBitOperands(op);
+  }
+  absl::Status HandleNaryNand(NaryOp* op) final {
+    return VisitSingleBitOperands(op);
+  }
+  absl::Status HandleNaryOr(NaryOp* op) final {
+    return VisitSingleBitOperands(op);
+  }
+  absl::Status HandleNaryNor(NaryOp* op) final {
+    return VisitSingleBitOperands(op);
+  }
+  absl::Status HandleNaryXor(NaryOp* xor_op) final {
+    if (xor_op->BitCountOrDie() == 1 && xor_op->operand_count() == 2) {
+      return VisitImpreciseOperands(xor_op);
     }
-    return absl::OkStatus();
-  }
-
- private:
-  absl::Status UnifyComparison(CompareOp* cmp) {
-    AddImpreciseOperands(cmp);
-    return absl::OkStatus();
-  }
-  absl::Status UnifyExactMatch(CompareOp* eq) {
-    AddImpreciseOperands(eq);
-    return absl::OkStatus();
-  }
-
-  void AddImpreciseOperands(Node* n) {
-    for (auto* op : n->operands()) {
-      if (absl::c_any_of(
-              base_.GetIntervals(op).elements(),
-              [](const IntervalSet& is) { return !is.IsPrecise(); })) {
-        interesting_.push_back(op);
+    Node* single_imprecise = nullptr;
+    for (Node* op : xor_op->operands()) {
+      if (IsImprecise(op)) {
+        if (single_imprecise != nullptr) {
+          return absl::OkStatus();
+        }
+        single_imprecise = op;
       }
     }
+    if (single_imprecise != nullptr) {
+      return VisitAndRecord(single_imprecise);
+    }
+    return absl::OkStatus();
+  }
+  absl::Status HandleBitSlice(BitSlice* slice) final {
+    return VisitImpreciseOperands(slice);
+  }
+  absl::Status HandleConcat(Concat* concat) final {
+    return VisitImpreciseOperands(concat);
+  }
+  absl::Status HandleSignExtend(ExtendOp* ext) final {
+    return VisitImpreciseOperands(ext);
+  }
+  absl::Status HandleZeroExtend(ExtendOp* ext) final {
+    return VisitImpreciseOperands(ext);
+  }
+  absl::Status HandleAndReduce(BitwiseReductionOp* op) final {
+    return VisitImpreciseOperands(op);
+  }
+  absl::Status HandleOrReduce(BitwiseReductionOp* op) final {
+    return VisitImpreciseOperands(op);
+  }
+  absl::Status HandleAdd(BinOp* add) final { return VisitMathOperands(add); }
+  absl::Status HandleSub(BinOp* sub) final { return VisitMathOperands(sub); }
+
+ private:
+  absl::Status VisitAndRecord(Node* n) {
+    if (!visited_.insert(n).second) {
+      return absl::OkStatus();
+    }
+    interesting_.push_back(n);
+    if (!n->GetType()->IsBits()) {
+      return absl::OkStatus();
+    }
+    return n->VisitSingleNode(this);
+  }
+
+  bool IsImprecise(Node* op) const {
+    return absl::c_any_of(
+        base_.GetIntervals(op).elements(),
+        [](const IntervalSet& is) { return !is.IsPrecise(); });
+  }
+
+  bool IsMaximalBits(Node* op) const {
+    return op->GetType()->IsBits() &&
+           base_.GetIntervals(op).Get({}).IsMaximal();
+  }
+
+  absl::Status VisitSingleBitOperands(NaryOp* op) {
+    if (op->BitCountOrDie() != 1) {
+      return absl::OkStatus();
+    }
+    return VisitImpreciseOperands(op);
+  }
+
+  absl::Status VisitImpreciseOperands(Node* n) {
+    for (Node* op : n->operands()) {
+      if (IsImprecise(op)) {
+        XLS_RETURN_IF_ERROR(VisitAndRecord(op));
+      }
+    }
+    return absl::OkStatus();
+  }
+
+  absl::Status VisitMathOperands(BinOp* math) {
+    // `BackPropagate::UnifyMath` can only refine an operand when the other
+    // operand is not maximal (otherwise `res +/- Maximal == Maximal`).
+    Node* lhs = math->operand(0);
+    Node* rhs = math->operand(1);
+    if (IsImprecise(lhs) && !IsMaximalBits(rhs)) {
+      XLS_RETURN_IF_ERROR(VisitAndRecord(lhs));
+    }
+    if (IsImprecise(rhs) && !IsMaximalBits(lhs)) {
+      XLS_RETURN_IF_ERROR(VisitAndRecord(rhs));
+    }
+    return absl::OkStatus();
   }
 
   const RangeQueryEngine& base_;
+  absl::flat_hash_set<Node*> visited_;
   std::vector<Node*> interesting_;
 };
 

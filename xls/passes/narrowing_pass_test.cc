@@ -1509,7 +1509,9 @@ TEST_P(NarrowingPassTest, MatchedLeadingBitsOfUnsignedCompare) {
 TEST_P(NarrowingPassTest, MatchedLeadingAndTrailingBitsOfUnsignedCompare) {
   auto p = CreatePackage();
   FunctionBuilder fb(TestName(), p.get());
-  // Four matching leading bits and three matching trailing bits.
+  // Four matching leading bits and five irrelevant trailing bits (bits 0..2 and
+  // 4 match, and bit 3 has lhs=0 <= rhs=1, so all 5 trailing bits satisfy
+  // lhs_lo <= rhs_lo for ULe).
   fb.ULe(fb.Concat({fb.Literal(UBits(0b001101, 6)),
                     fb.Param("lhs", p->GetBitsType(13)),
                     fb.Literal(UBits(0b10101, 5))}),
@@ -1521,8 +1523,93 @@ TEST_P(NarrowingPassTest, MatchedLeadingAndTrailingBitsOfUnsignedCompare) {
   ScopedVerifyEquivalence stays_equivalent{f};
   ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
   EXPECT_THAT(f->return_value(),
-              m::ULe(m::BitSlice(m::Concat(), /*start=*/3, /*width=*/17),
-                     m::BitSlice(m::Concat(), /*start=*/3, /*width=*/17)));
+              m::ULe(m::BitSlice(m::Concat(), /*start=*/5, /*width=*/15),
+                     m::BitSlice(m::Concat(), /*start=*/5, /*width=*/15)));
+}
+
+TEST_P(NarrowingPassTest, OrderedUnsignedCompareIrrelevantTrailingBits) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(8));
+  BValue a = fb.Param("a", p->GetBitsType(6));
+  BValue b = fb.Param("b", p->GetBitsType(8));
+  // 0x58 = 0b0101_1000 (3 trailing zeros), 0x57 = 0b0101_0111 (3 trailing ones)
+  BValue ult_c = fb.ULt(x, fb.Literal(UBits(0x58, 8)));
+  BValue uge_c = fb.UGe(x, fb.Literal(UBits(0x58, 8)));
+  BValue ugt_c = fb.UGt(x, fb.Literal(UBits(0x57, 8)));
+  BValue ule_c = fb.ULe(x, fb.Literal(UBits(0x57, 8)));
+  // Known-one trailing bits on LHS of ULt and known-zero trailing bits on LHS
+  // of UGt are also irrelevant.
+  BValue ult_lhs_ones = fb.ULt(fb.Concat({a, fb.Literal(UBits(0b11, 2))}), b);
+  BValue ugt_lhs_zeros = fb.UGt(fb.Concat({a, fb.Literal(UBits(0b00, 2))}), b);
+  // Stop where trailing bits can flip the tie: ULe(a ++ 0b1101, b ++ 0b0101)
+  // only strips the 3 matching LSBs, not bit 3.
+  BValue ule_stop = fb.ULe(fb.Concat({fb.Param("p", p->GetBitsType(4)),
+                                      fb.Literal(UBits(0b1101, 4))}),
+                           fb.Concat({fb.Param("q", p->GetBitsType(4)),
+                                      fb.Literal(UBits(0b0101, 4))}));
+  fb.Tuple({ult_c, uge_c, ugt_c, ule_c, ult_lhs_ones, ugt_lhs_zeros, ule_stop});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  ScopedVerifyEquivalence stays_equivalent{f};
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+  EXPECT_THAT(
+      f->return_value(),
+      m::Tuple(m::ULt(m::BitSlice(x.node(), /*start=*/3, /*width=*/5),
+                      m::BitSlice(m::Literal(0x58), /*start=*/3, /*width=*/5)),
+               m::UGe(m::BitSlice(x.node(), /*start=*/3, /*width=*/5),
+                      m::BitSlice(m::Literal(0x58), /*start=*/3, /*width=*/5)),
+               m::UGt(m::BitSlice(x.node(), /*start=*/3, /*width=*/5),
+                      m::BitSlice(m::Literal(0x57), /*start=*/3, /*width=*/5)),
+               m::ULe(m::BitSlice(x.node(), /*start=*/3, /*width=*/5),
+                      m::BitSlice(m::Literal(0x57), /*start=*/3, /*width=*/5)),
+               m::ULt(m::BitSlice(m::Concat(), /*start=*/2, /*width=*/6),
+                      m::BitSlice(b.node(), /*start=*/2, /*width=*/6)),
+               m::UGt(m::BitSlice(m::Concat(), /*start=*/2, /*width=*/6),
+                      m::BitSlice(b.node(), /*start=*/2, /*width=*/6)),
+               m::ULe(m::BitSlice(m::Concat(), /*start=*/3, /*width=*/5),
+                      m::BitSlice(m::Concat(), /*start=*/3, /*width=*/5))));
+}
+
+TEST_P(NarrowingPassTest,
+       OrderedSignedCompareIrrelevantTrailingBitsPreservesSignBit) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(8));
+  // -8 = 0b1111_1000 (3 trailing zeros), -9 = 0b1111_0111 (3 trailing ones).
+  // 0 and -1 have 7 irrelevant trailing bits; the sign bit must be preserved.
+  BValue slt_neg8 = fb.SLt(x, fb.Literal(SBits(-8, 8)));
+  BValue sge_zero = fb.SGe(x, fb.Literal(SBits(0, 8)));
+  BValue sgt_neg9 = fb.SGt(x, fb.Literal(SBits(-9, 8)));
+  BValue sgt_neg1 = fb.SGt(x, fb.Literal(SBits(-1, 8)));
+  BValue sle_63 = fb.SLe(x, fb.Literal(SBits(63, 8)));
+  fb.Tuple({slt_neg8, sge_zero, sgt_neg9, sgt_neg1, sle_63});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  ScopedVerifyEquivalence stays_equivalent{f};
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+  EXPECT_THAT(
+      f->return_value(),
+      m::Tuple(m::SLt(m::BitSlice(x.node(), /*start=*/3, /*width=*/5),
+                      m::BitSlice(m::Literal(), /*start=*/3, /*width=*/5)),
+               m::SGe(m::BitSlice(x.node(), /*start=*/7, /*width=*/1),
+                      m::BitSlice(m::Literal(), /*start=*/7, /*width=*/1)),
+               m::SGt(m::BitSlice(x.node(), /*start=*/3, /*width=*/5),
+                      m::BitSlice(m::Literal(), /*start=*/3, /*width=*/5)),
+               m::SGt(m::BitSlice(x.node(), /*start=*/7, /*width=*/1),
+                      m::BitSlice(m::Literal(), /*start=*/7, /*width=*/1)),
+               m::SLe(m::BitSlice(x.node(), /*start=*/6, /*width=*/2),
+                      m::BitSlice(m::Literal(), /*start=*/6, /*width=*/2))));
+}
+
+TEST_P(NarrowingPassTest, EqAndNeDoNotStripMismatchedTrailingZerosOrOnes) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(8));
+  fb.Tuple({fb.Eq(x, fb.Literal(UBits(0x58, 8))),
+            fb.Ne(x, fb.Literal(UBits(0x57, 8)))});
+  XLS_ASSERT_OK(fb.Build().status());
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(false));
 }
 
 TEST_P(NarrowingPassTest, LeadingZerosSignedCompare) {
@@ -1592,10 +1679,11 @@ TEST_P(NarrowingPassTest, SignedCompareSignExtendComparedWithLiteral) {
   ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
   EXPECT_THAT(
       f->return_value(),
-      // The bit-slices would be removed later by the optimization pipeline.
+      // `x >= 0` narrows directly to the sign bit (41 trailing zeros on RHS);
+      // `0 >= y` narrows to the 17-bit sign-extended width.
       m::Concat(m::SGe(m::BitSlice(m::SignExt(m::Param("x")),
-                                   /*start=*/0, /*width=*/17),
-                       m::BitSlice(m::Literal(0), /*start=*/0, /*width=*/17)),
+                                   /*start=*/41, /*width=*/1),
+                       m::BitSlice(m::Literal(0), /*start=*/41, /*width=*/1)),
                 m::SGe(m::BitSlice(m::Literal(0), /*start=*/0, /*width=*/17),
                        m::BitSlice(m::SignExt(m::Param("y")), /*start=*/0,
                                    /*width=*/17))));
@@ -2082,7 +2170,9 @@ TEST_F(ContextNarrowingPassTest, MaxSizeShift) {
   ASSERT_EQ(f->return_value(), result.node());
   ASSERT_THAT(
       result.node(),
-      m::Select(m::ULt(m::Param("x"), m::Literal(UBits(4, 64))),
+      m::Select(m::ULt(m::BitSlice(m::Param("x"), /*start=*/2, /*width=*/62),
+                       m::BitSlice(m::Literal(UBits(4, 64)), /*start=*/2,
+                                   /*width=*/62)),
                 {m::Param("y"),
                  m::Shll(m::Param("y"), m::BitSlice(m::Param("x"), 0, 2))}));
 }
@@ -2103,10 +2193,37 @@ TEST_F(ContextNarrowingPassTest, KnownSmallAdd) {
 
   ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
   ASSERT_EQ(f->return_value(), result.node());
-  ASSERT_THAT(result.node(),
-              m::Select(m::ULt(m::Param("x"), m::Literal(UBits(4, 64))),
-                        {m::Param("x"), m::ZeroExt()}))
+  ASSERT_THAT(
+      result.node(),
+      m::Select(m::ULt(m::BitSlice(m::Param("x"), /*start=*/2, /*width=*/62),
+                       m::BitSlice(m::Literal(UBits(4, 64)), /*start=*/2,
+                                   /*width=*/62)),
+                {m::Param("x"), m::ZeroExt()}))
       << f->DumpIr();
+}
+
+TEST_F(ContextNarrowingPassTest,
+       ArrayBoundsPreservedAfterTrailingBitCompareNarrowing) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue idx = fb.Param("idx", p->GetBitsType(16));
+  fb.ArrayIndex(fb.Param("arr", p->GetArrayType(10, p->GetBitsType(32))),
+                {fb.Select(fb.ULt(idx, fb.Literal(UBits(10, 16))),
+                           {fb.Literal(UBits(0, 16)), idx})});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  ScopedVerifyEquivalence sve(f);
+
+  // First narrow `idx < 10` to `idx[15:1] < 5` using Ternary narrowing,
+  // matching the default pipeline's `simp` phase before context narrowing.
+  PassResults results;
+  OptimizationContext context;
+  ASSERT_THAT(NarrowingPass(NarrowingPass::AnalysisType::kTernary)
+                  .Run(p.get(), OptimizationPassOptions(), &results, context),
+              IsOkAndHolds(true));
+  // Context-sensitive narrowing must still recover `idx < 10` through the
+  // sliced comparison and prove the array index in-bounds.
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(), m::ArrayIndex(_, {_}, m::AssumedInBounds()));
 }
 
 TEST_P(NarrowingPassTest, FullNegativeNarrowLit) {
@@ -2225,10 +2342,10 @@ TEST_P(NarrowingPassTest, ProcStateInformationIsUsed) {
               m::Send(m::Literal(Value::Token()), m::Literal(UBits(1, 1))));
   EXPECT_THAT(incr.node(),
               m::Next(m::StateElement("foo"), m::ZeroExt(m::Add()),
-                      m::ULt(m::Type("bits[4]"), m::Type("bits[4]"))));
+                      m::ULt(m::Type("bits[3]"), m::Type("bits[3]"))));
   EXPECT_THAT(rst.node(),
               m::Next(m::StateElement("foo"), m::Literal(),
-                      m::UGe(m::Type("bits[4]"), m::Type("bits[4]"))));
+                      m::UGe(m::Type("bits[3]"), m::Type("bits[3]"))));
 }
 
 TEST_P(NarrowingPassTest, ArrayBoundsContextual) {
@@ -2243,9 +2360,14 @@ TEST_P(NarrowingPassTest, ArrayBoundsContextual) {
   ScopedRecordIr sri(p.get());
   bool is_context_analysis =
       analysis() == NarrowingPass::AnalysisType::kRangeWithContext;
-  ASSERT_THAT(Run(p.get()), IsOkAndHolds(is_context_analysis));
+  // `idx < 10` narrows across all analyses (10 has a trailing zero), while only
+  // context-sensitive analysis proves the array index in bounds.
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
   if (is_context_analysis) {
     EXPECT_THAT(f->return_value(), m::ArrayIndex(_, {_}, m::AssumedInBounds()));
+  } else {
+    EXPECT_THAT(f->return_value(),
+                ::testing::Not(m::ArrayIndex(_, {_}, m::AssumedInBounds())));
   }
 }
 
@@ -2279,10 +2401,15 @@ TEST_P(NarrowingPassTest, ArrayUpdateBoundsContextual) {
   ScopedRecordIr sri(p.get());
   bool is_context_analysis =
       analysis() == NarrowingPass::AnalysisType::kRangeWithContext;
-  ASSERT_THAT(Run(p.get()), IsOkAndHolds(is_context_analysis));
+  // `idx < 10` narrows across all analyses (10 has a trailing zero), while only
+  // context-sensitive analysis proves the array update in bounds.
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
   if (is_context_analysis) {
     EXPECT_THAT(f->return_value(),
                 m::ArrayUpdate(_, _, {_}, m::AssumedInBounds()));
+  } else {
+    EXPECT_THAT(f->return_value(), ::testing::Not(m::ArrayUpdate(
+                                       _, _, {_}, m::AssumedInBounds())));
   }
 }
 

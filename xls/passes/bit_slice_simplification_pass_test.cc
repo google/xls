@@ -27,6 +27,8 @@
 #include "absl/time/time.h"
 #include "xls/common/status/matchers.h"
 #include "xls/common/status/status_macros.h"
+#include "xls/estimators/area_model/area_estimators.h"
+#include "xls/estimators/delay_model/delay_estimators.h"
 #include "xls/fuzzer/ir_fuzzer/ir_fuzz_domain.h"
 #include "xls/fuzzer/ir_fuzzer/ir_fuzz_test_library.h"
 #include "xls/interpreter/function_interpreter.h"
@@ -38,6 +40,7 @@
 #include "xls/ir/ir_matcher.h"
 #include "xls/ir/ir_test_base.h"
 #include "xls/ir/nodes.h"
+#include "xls/ir/package.h"
 #include "xls/ir/source_location.h"
 #include "xls/ir/value.h"
 #include "xls/passes/dce_pass.h"
@@ -62,16 +65,16 @@ class BitSliceSimplificationPassTest : public IrTestBase {
  protected:
   BitSliceSimplificationPassTest() = default;
 
-  absl::StatusOr<bool> Run(Function* f) {
+  absl::StatusOr<bool> Run(Function* f,
+                           const OptimizationPassOptions& options = {}) {
     PassResults results;
     OptimizationContext context;
     XLS_ASSIGN_OR_RETURN(bool changed,
                          BitSliceSimplificationPass().RunOnFunctionBase(
-                             f, OptimizationPassOptions(), &results, context));
-    XLS_RETURN_IF_ERROR(
-        DeadCodeEliminationPass()
-            .RunOnFunctionBase(f, OptimizationPassOptions(), &results, context)
-            .status());
+                             f, options, &results, context));
+    XLS_RETURN_IF_ERROR(DeadCodeEliminationPass()
+                            .RunOnFunctionBase(f, options, &results, context)
+                            .status());
     return changed;
   }
 };
@@ -1358,11 +1361,547 @@ TEST_F(BitSliceSimplificationPassTest, ZeroWidthSliceOfSignExtend) {
   EXPECT_THAT(f->return_value(), m::Literal(UBits(0, 0)));
 }
 
+TEST_F(BitSliceSimplificationPassTest, AddCarryExtractionConstantOperand) {
+  // k[8] == 0: bit_slice(add(concat(0, x), 127), 8, 1) -> ugt(x, 128).
+  {
+    auto p = CreatePackage();
+    FunctionBuilder fb("k_msb_zero", p.get());
+    BValue x = fb.Param("x", p->GetBitsType(8));
+    BValue z = fb.Concat({fb.Literal(UBits(0, 1)), x});
+    BValue sum = fb.Add(z, fb.Literal(UBits(127, 9)));
+    BValue carry = fb.BitSlice(sum, /*start=*/8, /*width=*/1);
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(carry));
+    ScopedVerifyEquivalence sve(f, kProverTimeout);
+    ASSERT_THAT(Run(f), IsOkAndHolds(true));
+    EXPECT_THAT(f->return_value(),
+                m::UGt(m::Concat(m::Param("x")), m::Literal(128)));
+  }
+
+  // k[8] == 1 and reversed operand order:
+  // bit_slice(add(383, concat(0, x)), 8, 1) -> ule(x, 128).
+  {
+    auto p = CreatePackage();
+    FunctionBuilder fb("k_msb_one_reversed", p.get());
+    BValue x = fb.Param("x", p->GetBitsType(8));
+    BValue z = fb.Concat({fb.Literal(UBits(0, 1)), x});
+    BValue sum = fb.Add(fb.Literal(UBits(256 + 127, 9)), z);
+    BValue carry = fb.BitSlice(sum, /*start=*/8, /*width=*/1);
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(carry));
+    ScopedVerifyEquivalence sve(f, kProverTimeout);
+    ASSERT_THAT(Run(f), IsOkAndHolds(true));
+    EXPECT_THAT(f->return_value(),
+                m::ULe(m::Concat(m::Param("x")), m::Literal(128)));
+  }
+
+  // Known leading one: bit_slice(add(concat(1, x), 127), 8, 1) -> ule(x, 128).
+  {
+    auto p = CreatePackage();
+    FunctionBuilder fb("leading_one", p.get());
+    BValue x = fb.Param("x", p->GetBitsType(8));
+    BValue o = fb.Concat({fb.Literal(UBits(1, 1)), x});
+    BValue sum = fb.Add(o, fb.Literal(UBits(127, 9)));
+    BValue carry = fb.BitSlice(sum, /*start=*/8, /*width=*/1);
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(carry));
+    ScopedVerifyEquivalence sve(f, kProverTimeout);
+    ASSERT_THAT(Run(f), IsOkAndHolds(true));
+    EXPECT_THAT(f->return_value(),
+                m::ULe(m::Concat(m::Param("x")), m::Literal(128)));
+  }
+}
+
+TEST_F(BitSliceSimplificationPassTest, SubBorrowExtractionConstantAndDynamic) {
+  // sub(concat(0, x), k) with k[8] == 0 -> ult(x, k_low).
+  {
+    auto p = CreatePackage();
+    FunctionBuilder fb("sub_const_rhs", p.get());
+    BValue x = fb.Param("x", p->GetBitsType(8));
+    BValue z = fb.Concat({fb.Literal(UBits(0, 1)), x});
+    BValue diff = fb.Subtract(z, fb.Literal(UBits(53, 9)));
+    BValue borrow = fb.BitSlice(diff, /*start=*/8, /*width=*/1);
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(borrow));
+    ScopedVerifyEquivalence sve(f, kProverTimeout);
+    ASSERT_THAT(Run(f), IsOkAndHolds(true));
+    EXPECT_THAT(f->return_value(),
+                m::ULt(m::Concat(m::Param("x")), m::Literal(53)));
+  }
+
+  // sub(k, concat(0, x)) with k[8] == 1 and even k_low -> ule(x, k_low).
+  {
+    auto p = CreatePackage();
+    FunctionBuilder fb("sub_const_lhs", p.get());
+    BValue x = fb.Param("x", p->GetBitsType(8));
+    BValue z = fb.Concat({fb.Literal(UBits(0, 1)), x});
+    BValue diff = fb.Subtract(fb.Literal(UBits(256 + 52, 9)), z);
+    BValue borrow = fb.BitSlice(diff, /*start=*/8, /*width=*/1);
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(borrow));
+    ScopedVerifyEquivalence sve(f, kProverTimeout);
+    ASSERT_THAT(Run(f), IsOkAndHolds(true));
+    EXPECT_THAT(f->return_value(),
+                m::ULe(m::Concat(m::Param("x")), m::Literal(52)));
+  }
+
+  // sub(k, concat(0, x)) with trailing 1s in k skips borrow-free LSBs:
+  // 53 = 0b00110101 has 1 trailing 1 -> narrows to 7-bit ule(x[7:1], 26).
+  {
+    auto p = CreatePackage();
+    FunctionBuilder fb("sub_const_lhs_trailing_ones", p.get());
+    BValue x = fb.Param("x", p->GetBitsType(8));
+    BValue z = fb.Concat({fb.Literal(UBits(0, 1)), x});
+    BValue diff = fb.Subtract(fb.Literal(UBits(256 + 53, 9)), z);
+    BValue borrow = fb.BitSlice(diff, /*start=*/8, /*width=*/1);
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(borrow));
+    ScopedVerifyEquivalence sve(f, kProverTimeout);
+    ASSERT_THAT(Run(f), IsOkAndHolds(true));
+    EXPECT_THAT(
+        f->return_value(),
+        m::ULe(m::Concat(m::BitSlice(m::Param("x"), 1, 7)), m::Literal(26)));
+  }
+
+  // Dynamic sub with both top bits known (works without estimators).
+  {
+    auto p = CreatePackage();
+    FunctionBuilder fb("sub_dynamic", p.get());
+    BValue x = fb.Param("x", p->GetBitsType(8));
+    BValue y = fb.Param("y", p->GetBitsType(8));
+    BValue zx = fb.Concat({fb.Literal(UBits(1, 1)), x});
+    BValue zy = fb.Concat({fb.Literal(UBits(0, 1)), y});
+    BValue diff = fb.Subtract(zx, zy);
+    BValue borrow = fb.BitSlice(diff, /*start=*/8, /*width=*/1);
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(borrow));
+    ScopedVerifyEquivalence sve(f, kProverTimeout);
+    ASSERT_THAT(Run(f), IsOkAndHolds(true));
+    EXPECT_THAT(f->return_value(),
+                m::UGe(m::Concat(m::Param("x")), m::Concat(m::Param("y"))));
+  }
+}
+
+TEST_F(BitSliceSimplificationPassTest, AddCarryExtractionDynamicAndEstimators) {
+  auto make_dynamic_add = [](Package* p) -> absl::StatusOr<Function*> {
+    FunctionBuilder fb("dyn_add", p);
+    BValue x = fb.Param("x", p->GetBitsType(8));
+    BValue y = fb.Param("y", p->GetBitsType(8));
+    BValue zx = fb.Concat({fb.Literal(UBits(0, 1)), x});
+    BValue zy = fb.Concat({fb.Literal(UBits(0, 1)), y});
+    BValue sum = fb.Add(zx, zy);
+    return fb.BuildWithReturnValue(fb.BitSlice(sum, /*start=*/8, /*width=*/1));
+  };
+
+  // Without estimators, inserting a new `not` is conservatively skipped.
+  {
+    auto p = CreatePackage();
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f, make_dynamic_add(p.get()));
+    EXPECT_THAT(Run(f), IsOkAndHolds(false));
+  }
+
+  // Under unit estimators, `not + ugt` has delay 2 > 1 and is rejected.
+  {
+    auto p = CreatePackage();
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f, make_dynamic_add(p.get()));
+    OptimizationPassOptions opts;
+    XLS_ASSERT_OK_AND_ASSIGN(opts.delay_estimator, GetDelayEstimator("unit"));
+    XLS_ASSERT_OK_AND_ASSIGN(opts.area_estimator, GetAreaEstimator("unit"));
+    EXPECT_THAT(Run(f, opts), IsOkAndHolds(false));
+  }
+
+  // Under asap7 estimators, `ugt(x, not(y))` strictly wins and is emitted.
+  {
+    auto p = CreatePackage();
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f, make_dynamic_add(p.get()));
+    OptimizationPassOptions opts;
+    XLS_ASSERT_OK_AND_ASSIGN(opts.delay_estimator, GetDelayEstimator("asap7"));
+    XLS_ASSERT_OK_AND_ASSIGN(opts.area_estimator, GetAreaEstimator("asap7"));
+    ScopedVerifyEquivalence sve(f, kProverTimeout);
+    ASSERT_THAT(Run(f, opts), IsOkAndHolds(true));
+    EXPECT_THAT(f->return_value(), m::UGt(m::Concat(m::Param("x")),
+                                          m::Not(m::Concat(m::Param("y")))));
+  }
+
+  // When one operand is already `not`, unwrapping it needs no new inverter and
+  // succeeds even without estimators.
+  {
+    auto p = CreatePackage();
+    FunctionBuilder fb("dyn_add_existing_not", p.get());
+    BValue x = fb.Param("x", p->GetBitsType(8));
+    BValue y = fb.Param("y", p->GetBitsType(8));
+    BValue zx = fb.Concat({fb.Literal(UBits(0, 1)), x});
+    BValue ny = fb.Not(fb.Concat({fb.Literal(UBits(1, 1)), y}));
+    BValue sum = fb.Add(zx, ny);
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(fb.BitSlice(
+                                               sum, /*start=*/8, /*width=*/1)));
+    ScopedVerifyEquivalence sve(f, kProverTimeout);
+    ASSERT_THAT(Run(f), IsOkAndHolds(true));
+    EXPECT_THAT(f->return_value(),
+                m::UGt(m::Concat(m::Param("x")), m::Concat(m::Param("y"))));
+  }
+
+  // With asymmetric arrival times under asap7, `not` goes on the earlier
+  // operand (`x` is a Param, `y` is delayed by a multiply).
+  {
+    auto p = CreatePackage();
+    FunctionBuilder fb("dyn_add_asymmetric_delay", p.get());
+    BValue x = fb.Param("x", p->GetBitsType(8));
+    BValue y = fb.Param("y", p->GetBitsType(8));
+    BValue slow_y = fb.UMul(y, y);
+    BValue zx = fb.Concat({fb.Literal(UBits(0, 1)), x});
+    BValue zy = fb.Concat({fb.Literal(UBits(0, 1)), slow_y});
+    BValue sum = fb.Add(zx, zy);
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(fb.BitSlice(
+                                               sum, /*start=*/8, /*width=*/1)));
+    OptimizationPassOptions opts;
+    XLS_ASSERT_OK_AND_ASSIGN(opts.delay_estimator, GetDelayEstimator("asap7"));
+    XLS_ASSERT_OK_AND_ASSIGN(opts.area_estimator, GetAreaEstimator("asap7"));
+    ScopedVerifyEquivalence sve(f, kProverTimeout);
+    ASSERT_THAT(Run(f, opts), IsOkAndHolds(true));
+    EXPECT_THAT(f->return_value(),
+                m::UGt(m::Concat(m::UMul()), m::Not(m::Concat(m::Param("x")))));
+  }
+}
+
+TEST_F(BitSliceSimplificationPassTest,
+       AddSubCarryExtractionTrailingZeroSkipAndZeroGateFolds) {
+  // Shared add with k = 128 (7 trailing zeros): carry is bare wire x[7].
+  {
+    auto p = CreatePackage();
+    FunctionBuilder fb("shared_power_of_two_wire", p.get());
+    BValue x = fb.Param("x", p->GetBitsType(8));
+    BValue z = fb.Concat({fb.Literal(UBits(0, 1)), x});
+    BValue sum = fb.Add(z, fb.Literal(UBits(128, 9)));
+    BValue carry = fb.BitSlice(sum, /*start=*/8, /*width=*/1);
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f,
+                             fb.BuildWithReturnValue(fb.Tuple({sum, carry})));
+    ScopedVerifyEquivalence sve(f, kProverTimeout);
+    ASSERT_THAT(Run(f), IsOkAndHolds(true));
+    EXPECT_THAT(
+        f->return_value(),
+        m::Tuple(m::Add(), m::Concat(m::BitSlice(m::Param("x"), 7, 1))));
+  }
+
+  // Unknown x[8] with k = 128 (eff_width = 1): single xor(x[8], x[7]).
+  {
+    auto p = CreatePackage();
+    FunctionBuilder fb("unknown_top_bit_power_of_two", p.get());
+    BValue x = fb.Param("x", p->GetBitsType(9));
+    BValue sum = fb.Add(x, fb.Literal(UBits(128, 9)));
+    BValue carry = fb.BitSlice(sum, /*start=*/8, /*width=*/1);
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(carry));
+    ScopedVerifyEquivalence sve(f, kProverTimeout);
+    ASSERT_THAT(Run(f), IsOkAndHolds(true));
+    EXPECT_THAT(f->return_value(), m::Xor(m::BitSlice(m::Param("x"), 8, 1),
+                                          m::BitSlice(m::Param("x"), 7, 1)));
+  }
+
+  // Constant carry = 0 with shared add and unknown x[8] -> bare wire x[8].
+  {
+    auto p = CreatePackage();
+    FunctionBuilder fb("shared_const_carry_wire", p.get());
+    BValue x = fb.Param("x", p->GetBitsType(9));
+    BValue sum = fb.Add(x, fb.Literal(UBits(0, 9)));
+    BValue bit8 = fb.BitSlice(sum, /*start=*/8, /*width=*/1);
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f,
+                             fb.BuildWithReturnValue(fb.Tuple({sum, bit8})));
+    ScopedVerifyEquivalence sve(f, kProverTimeout);
+    ASSERT_THAT(Run(f), IsOkAndHolds(true));
+    EXPECT_THAT(f->return_value(),
+                m::Tuple(m::Add(), m::BitSlice(m::Param("x"), 8, 1)));
+  }
+
+  // Trailing zeros narrow the comparison width to eff_width = 4.
+  {
+    auto p = CreatePackage();
+    FunctionBuilder fb("trailing_zeros_narrow_cmp", p.get());
+    BValue x = fb.Param("x", p->GetBitsType(8));
+    BValue z = fb.Concat({fb.Literal(UBits(0, 1)), x});
+    BValue sum = fb.Add(z, fb.Literal(UBits(0x70, 9)));
+    BValue carry = fb.BitSlice(sum, /*start=*/8, /*width=*/1);
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(carry));
+    ScopedVerifyEquivalence sve(f, kProverTimeout);
+    ASSERT_THAT(Run(f), IsOkAndHolds(true));
+    EXPECT_THAT(
+        f->return_value(),
+        m::UGt(m::Concat(m::BitSlice(m::Param("x"), 4, 4)), m::Literal(8)));
+  }
+
+  // 1-bit dynamic effective carry -> and(x, y).
+  {
+    auto p = CreatePackage();
+    FunctionBuilder fb("eff_width_one_dynamic_add", p.get());
+    BValue x = fb.Param("x", p->GetBitsType(1));
+    BValue y = fb.Param("y", p->GetBitsType(1));
+    BValue a = fb.Concat({fb.Literal(UBits(0, 1)), x, fb.Literal(UBits(0, 3))});
+    BValue b = fb.Concat({fb.Literal(UBits(0, 1)), y, fb.Literal(UBits(0, 3))});
+    BValue sum = fb.Add(a, b);
+    BValue carry = fb.BitSlice(sum, /*start=*/4, /*width=*/1);
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(carry));
+    ScopedVerifyEquivalence sve(f, kProverTimeout);
+    ASSERT_THAT(Run(f), IsOkAndHolds(true));
+    EXPECT_THAT(f->return_value(),
+                m::And(m::Concat(m::Param("x")), m::Concat(m::Param("y"))));
+  }
+
+  // eff_width == 1 sub borrow wires:
+  // - constant a[n-1] = 0 -> bare wire b[n-1] (even if sub is shared)
+  // - constant b[n-1] = 1 -> not(a[n-1])
+  {
+    auto p = CreatePackage();
+    FunctionBuilder fb("eff_width_one_sub_const_lhs", p.get());
+    BValue x = fb.Param("x", p->GetBitsType(8));
+    BValue z = fb.Concat({fb.Literal(UBits(0, 1)), x});
+    BValue diff = fb.Subtract(fb.Literal(UBits(0x7f, 9)), z);
+    BValue borrow = fb.BitSlice(diff, /*start=*/8, /*width=*/1);
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f,
+                             fb.BuildWithReturnValue(fb.Tuple({diff, borrow})));
+    ScopedVerifyEquivalence sve(f, kProverTimeout);
+    ASSERT_THAT(Run(f), IsOkAndHolds(true));
+    EXPECT_THAT(
+        f->return_value(),
+        m::Tuple(m::Sub(), m::Concat(m::BitSlice(m::Param("x"), 7, 1))));
+  }
+  {
+    auto p = CreatePackage();
+    FunctionBuilder fb("eff_width_one_sub_const_rhs", p.get());
+    BValue x = fb.Param("x", p->GetBitsType(8));
+    BValue z = fb.Concat({fb.Literal(UBits(0, 1)), x});
+    BValue diff = fb.Subtract(z, fb.Literal(UBits(0x80, 9)));
+    BValue borrow = fb.BitSlice(diff, /*start=*/8, /*width=*/1);
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(borrow));
+    ScopedVerifyEquivalence sve(f, kProverTimeout);
+    ASSERT_THAT(Run(f), IsOkAndHolds(true));
+    EXPECT_THAT(f->return_value(),
+                m::Not(m::Concat(m::BitSlice(m::Param("x"), 7, 1))));
+  }
+
+  // Constant carry = 1 with a[n] = 1 and unknown b[n] -> bare wire b[n]
+  // (even when the add is shared).
+  {
+    auto p = CreatePackage();
+    FunctionBuilder fb("shared_const_carry_one_wire", p.get());
+    BValue hi = fb.Param("hi", p->GetBitsType(1));
+    BValue lo = fb.Param("lo", p->GetBitsType(2));
+    BValue a = fb.Concat({fb.Literal(UBits(1, 1)), fb.Literal(UBits(7, 3))});
+    BValue b = fb.Concat({hi, fb.Literal(UBits(1, 1)), lo});
+    BValue sum = fb.Add(a, b);
+    BValue bit3 = fb.BitSlice(sum, /*start=*/3, /*width=*/1);
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f,
+                             fb.BuildWithReturnValue(fb.Tuple({sum, bit3})));
+    ScopedVerifyEquivalence sve(f, kProverTimeout);
+    ASSERT_THAT(Run(f), IsOkAndHolds(true));
+    EXPECT_THAT(f->return_value(),
+                m::Tuple(m::Add(), m::Concat(m::Param("hi"))));
+  }
+}
+
+TEST_F(BitSliceSimplificationPassTest, AddSubCarryExtractionSingleCrossing) {
+  // x in [0, 19] (unknown bit 4), k = 11 -> T_lo = 5, T_hi = 21.
+  // Since max(x) = 19 < 21, (x + 11)[4] == uge(x, 5) with no xor.
+  {
+    auto p = CreatePackage();
+    FunctionBuilder fb("add_single_crossing_no_wrap", p.get());
+    BValue sel = fb.Param("sel", p->GetBitsType(1));
+    BValue a = fb.Param("a", p->GetBitsType(3));
+    BValue b = fb.Param("b", p->GetBitsType(2));
+    BValue lo = fb.Concat({fb.Literal(UBits(0, 2)), a});      // [0, 7]
+    BValue hi = fb.Concat({fb.Literal(UBits(0b100, 3)), b});  // [16, 19]
+    BValue x = fb.Select(sel, {lo, hi});                      // [0, 19]
+    BValue sum = fb.Add(x, fb.Literal(UBits(11, 5)));
+    BValue bit4 = fb.BitSlice(sum, /*start=*/4, /*width=*/1);
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(bit4));
+    ScopedVerifyEquivalence sve(f, kProverTimeout);
+    ASSERT_THAT(Run(f), IsOkAndHolds(true));
+    EXPECT_THAT(f->return_value(), m::UGe(m::Select(), m::Literal(5)));
+  }
+
+  // x in [8, 23] (unknown bit 4, low bits cover [0, 15] so carry is dynamic),
+  // k = 11 -> T_lo = 5, T_hi = 21. Since min(x) = 8 >= 5,
+  // (x + 11)[4] == ult(x, 21) with no xor.
+  {
+    auto p = CreatePackage();
+    FunctionBuilder fb("add_single_crossing_lower_bounded", p.get());
+    BValue sel = fb.Param("sel", p->GetBitsType(1));
+    BValue a = fb.Param("a", p->GetBitsType(3));
+    BValue b = fb.Param("b", p->GetBitsType(3));
+    BValue lo = fb.Concat({fb.Literal(UBits(0b01, 2)), a});  // [8, 15]
+    BValue hi = fb.Concat({fb.Literal(UBits(0b10, 2)), b});  // [16, 23]
+    BValue x = fb.Select(sel, {lo, hi});                     // [8, 23]
+    BValue sum = fb.Add(x, fb.Literal(UBits(11, 5)));
+    BValue bit4 = fb.BitSlice(sum, /*start=*/4, /*width=*/1);
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(bit4));
+    ScopedVerifyEquivalence sve(f, kProverTimeout);
+    ASSERT_THAT(Run(f), IsOkAndHolds(true));
+    EXPECT_THAT(f->return_value(), m::ULt(m::Select(), m::Literal(21)));
+  }
+
+  // sub(x, const) single-crossing: x in [0, 9], k = 3 (4-bit) ->
+  // -k = 13 -> T_lo = 3, T_hi = 11. Since max(x) = 9 < 11 and neg_k[3] = 1,
+  // (x - 3)[3] == ult(x, 3) with no xor.
+  {
+    auto p = CreatePackage();
+    FunctionBuilder fb("sub_const_rhs_single_crossing", p.get());
+    BValue sel = fb.Param("sel", p->GetBitsType(1));
+    BValue a = fb.Param("a", p->GetBitsType(3));
+    BValue b = fb.Param("b", p->GetBitsType(1));
+    BValue lo = fb.Concat({fb.Literal(UBits(0, 1)), a});      // [0, 7]
+    BValue hi = fb.Concat({fb.Literal(UBits(0b100, 3)), b});  // [8, 9]
+    BValue x = fb.Select(sel, {lo, hi});                      // [0, 9]
+    BValue diff = fb.Subtract(x, fb.Literal(UBits(3, 4)));
+    BValue bit3 = fb.BitSlice(diff, /*start=*/3, /*width=*/1);
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(bit3));
+    ScopedVerifyEquivalence sve(f, kProverTimeout);
+    ASSERT_THAT(Run(f), IsOkAndHolds(true));
+    EXPECT_THAT(f->return_value(), m::ULt(m::Select(), m::Literal(3)));
+  }
+
+  // sub(const, x) single-crossing: k = 4 (k_low = 4, k_n = 0, even so t = 0)
+  // in 4 bits -> T_lo = 5, T_hi = 13. With x in [0, 11] (low bits [0, 7]
+  // straddle 4, and max < 13), (4 - x)[3] == uge(x, 5).
+  {
+    auto p = CreatePackage();
+    FunctionBuilder fb("sub_const_lhs_single_crossing", p.get());
+    BValue sel = fb.Param("sel", p->GetBitsType(1));
+    BValue a = fb.Param("a", p->GetBitsType(3));
+    BValue b = fb.Param("b", p->GetBitsType(2));
+    BValue lo = fb.Concat({fb.Literal(UBits(0, 1)), a});     // [0, 7]
+    BValue hi = fb.Concat({fb.Literal(UBits(0b10, 2)), b});  // [8, 11]
+    BValue x = fb.Select(sel, {lo, hi});                     // [0, 11]
+    BValue diff = fb.Subtract(fb.Literal(UBits(4, 4)), x);
+    BValue bit3 = fb.BitSlice(diff, /*start=*/3, /*width=*/1);
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(bit3));
+    ScopedVerifyEquivalence sve(f, kProverTimeout);
+    ASSERT_THAT(Run(f), IsOkAndHolds(true));
+    EXPECT_THAT(f->return_value(), m::UGe(m::Select(), m::Literal(5)));
+  }
+}
+
+TEST_F(BitSliceSimplificationPassTest,
+       AddSubCarryExtractionUnknownTopBitXorDelegatesToEstimators) {
+  auto make_unknown_msb_add = [](Package* p,
+                                 int64_t n) -> absl::StatusOr<Function*> {
+    FunctionBuilder fb("unknown_msb_add", p);
+    BValue x = fb.Param("x", p->GetBitsType(n + 1));
+    BValue sum = fb.Add(x, fb.Literal(UBits(5, n + 1)));
+    return fb.BuildWithReturnValue(fb.BitSlice(sum, /*start=*/n, /*width=*/1));
+  };
+
+  // No estimators: conservatively skipped.
+  {
+    auto p = CreatePackage();
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f, make_unknown_msb_add(p.get(), 8));
+    EXPECT_THAT(Run(f), IsOkAndHolds(false));
+  }
+
+  // Unit estimators: rejected (xor + cmp has depth 2 > 1).
+  {
+    auto p = CreatePackage();
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f, make_unknown_msb_add(p.get(), 8));
+    OptimizationPassOptions opts;
+    XLS_ASSERT_OK_AND_ASSIGN(opts.delay_estimator, GetDelayEstimator("unit"));
+    XLS_ASSERT_OK_AND_ASSIGN(opts.area_estimator, GetAreaEstimator("unit"));
+    EXPECT_THAT(Run(f, opts), IsOkAndHolds(false));
+  }
+
+  // asap7 estimators at N = 8: accepted -> xor(x[8], ugt(x[7:0], 250)).
+  {
+    auto p = CreatePackage();
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f, make_unknown_msb_add(p.get(), 8));
+    OptimizationPassOptions opts;
+    XLS_ASSERT_OK_AND_ASSIGN(opts.delay_estimator, GetDelayEstimator("asap7"));
+    XLS_ASSERT_OK_AND_ASSIGN(opts.area_estimator, GetAreaEstimator("asap7"));
+    ScopedVerifyEquivalence sve(f, kProverTimeout);
+    ASSERT_THAT(Run(f, opts), IsOkAndHolds(true));
+    EXPECT_THAT(
+        f->return_value(),
+        m::Xor(m::BitSlice(m::Param("x"), 8, 1),
+               m::UGt(m::BitSlice(m::Param("x"), 0, 8), m::Literal(250))));
+  }
+
+  // sky130 estimators: narrow N = 2 is rejected (xor area intercept exceeds
+  // 3-bit adder savings), while wide N = 8 is accepted.
+  {
+    auto p_narrow = CreatePackage();
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f_narrow,
+                             make_unknown_msb_add(p_narrow.get(), 2));
+    OptimizationPassOptions opts;
+    XLS_ASSERT_OK_AND_ASSIGN(opts.delay_estimator, GetDelayEstimator("sky130"));
+    XLS_ASSERT_OK_AND_ASSIGN(opts.area_estimator, GetAreaEstimator("sky130"));
+    EXPECT_THAT(Run(f_narrow, opts), IsOkAndHolds(false));
+
+    auto p_wide = CreatePackage();
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f_wide,
+                             make_unknown_msb_add(p_wide.get(), 8));
+    ScopedVerifyEquivalence sve(f_wide, kProverTimeout);
+    ASSERT_THAT(Run(f_wide, opts), IsOkAndHolds(true));
+    EXPECT_THAT(
+        f_wide->return_value(),
+        m::Xor(m::BitSlice(m::Param("x"), 8, 1),
+               m::UGt(m::BitSlice(m::Param("x"), 0, 8), m::Literal(250))));
+  }
+}
+
+TEST_F(BitSliceSimplificationPassTest, AddCarryExtractionSharedAndLowOptLevel) {
+  // Shared add does not emit a duplicate comparator.
+  {
+    auto p = CreatePackage();
+    FunctionBuilder fb("shared_add", p.get());
+    BValue x = fb.Param("x", p->GetBitsType(8));
+    BValue z = fb.Concat({fb.Literal(UBits(0, 1)), x});
+    BValue sum = fb.Add(z, fb.Literal(UBits(127, 9)));
+    BValue carry = fb.BitSlice(sum, /*start=*/8, /*width=*/1);
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f,
+                             fb.BuildWithReturnValue(fb.Tuple({sum, carry})));
+    EXPECT_THAT(Run(f), IsOkAndHolds(false));
+  }
+
+  // opt_level < 2 (narrowing disabled) skips single-use comparator emission.
+  {
+    auto p = CreatePackage();
+    FunctionBuilder fb("low_opt_level", p.get());
+    BValue x = fb.Param("x", p->GetBitsType(8));
+    BValue z = fb.Concat({fb.Literal(UBits(0, 1)), x});
+    BValue sum = fb.Add(z, fb.Literal(UBits(127, 9)));
+    BValue carry = fb.BitSlice(sum, /*start=*/8, /*width=*/1);
+    XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(carry));
+    OptimizationPassOptions opts;
+    opts.opt_level = 1;
+    EXPECT_THAT(Run(f, opts), IsOkAndHolds(false));
+  }
+}
+
+TEST_F(BitSliceSimplificationPassTest,
+       AddCarryExtractionKnownResultBitFromMultiIntervalHole) {
+  // x in [0, 3] U [12, 15], k = 4 -> (x + 4) in [4, 7] U [0, 3] -> bit 3 is
+  // always 0 even though min(x) = 0 < T_lo = 4 and max(x) = 15 >= T_hi = 12.
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue sel = fb.Param("sel", p->GetBitsType(1));
+  BValue a = fb.Param("a", p->GetBitsType(2));
+  BValue b = fb.Param("b", p->GetBitsType(2));
+  BValue lo = fb.Concat({fb.Literal(UBits(0b00, 2)), a});
+  BValue hi = fb.Concat({fb.Literal(UBits(0b11, 2)), b});
+  BValue x = fb.Select(sel, {lo, hi});
+  BValue sum = fb.Add(x, fb.Literal(UBits(4, 4)));
+  BValue bit3 = fb.BitSlice(sum, /*start=*/3, /*width=*/1);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.BuildWithReturnValue(bit3));
+  ScopedVerifyEquivalence sve(f, kProverTimeout);
+  ASSERT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(), m::Literal(UBits(0, 1)));
+}
+
 void IrFuzzBitSliceSimplification(FuzzPackageWithArgs fuzz_package_with_args) {
   BitSliceSimplificationPass pass;
   OptimizationPassChangesOutputs(std::move(fuzz_package_with_args), pass);
 }
 FUZZ_TEST(IrFuzzTest, IrFuzzBitSliceSimplification)
+    .WithDomains(IrFuzzDomainWithArgs(/*arg_set_count=*/10));
+
+void IrFuzzBitSliceSimplificationWithEstimators(
+    FuzzPackageWithArgs fuzz_package_with_args) {
+  BitSliceSimplificationPass pass;
+  OptimizationPassOptions options;
+  XLS_ASSERT_OK_AND_ASSIGN(options.delay_estimator, GetDelayEstimator("asap7"));
+  XLS_ASSERT_OK_AND_ASSIGN(options.area_estimator, GetAreaEstimator("asap7"));
+  OptimizationPassChangesOutputs(std::move(fuzz_package_with_args), pass,
+                                 options);
+}
+FUZZ_TEST(IrFuzzTest, IrFuzzBitSliceSimplificationWithEstimators)
     .WithDomains(IrFuzzDomainWithArgs(/*arg_set_count=*/10));
 
 }  // namespace

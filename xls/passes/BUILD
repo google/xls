@@ -641,6 +641,7 @@ xls_pass(
     pass_class = "BitSliceSimplificationPass",
     deps = [
         ":cached_state_element_query_engine",
+        ":critical_path_delay_analysis",
         ":lazy_ternary_query_engine",
         ":optimization_pass",
         ":partial_info_query_engine",
@@ -655,6 +656,8 @@ xls_pass(
         "//xls/ir",
         "//xls/ir:bits",
         "//xls/ir:bits_ops",
+        "//xls/ir:interval_ops",
+        "//xls/ir:interval_set",
         "//xls/ir:node_util",
         "//xls/ir:op",
         "//xls/ir:source_location",
@@ -1179,6 +1182,7 @@ cc_library(
         "//xls/data_structures:leaf_type_tree",
         "//xls/ir",
         "//xls/ir:bits",
+        "//xls/ir:bits_ops",
         "//xls/ir:interval",
         "//xls/ir:interval_ops",
         "//xls/ir:interval_set",
@@ -2826,6 +2830,7 @@ xls_pass(
         "//xls/ir:bits",
         "//xls/ir:bits_ops",
         "//xls/ir:interval",
+        "//xls/ir:interval_ops",
         "//xls/ir:interval_set",
         "//xls/ir:node_util",
         "//xls/ir:op",
@@ -3387,6 +3392,10 @@ cc_test(
         "//xls/common/fuzzing:fuzztest",
         "//xls/common/status:matchers",
         "//xls/common/status:status_macros",
+        "//xls/estimators/area_model:area_estimators",
+        "//xls/estimators/area_model/models",  # build_cleaner: keep
+        "//xls/estimators/delay_model:delay_estimators",
+        "//xls/estimators/delay_model/models",  # build_cleaner: keep
         "//xls/fuzzer/ir_fuzzer:ir_fuzz_domain",
         "//xls/fuzzer/ir_fuzzer:ir_fuzz_test_library",
         "//xls/interpreter:ir_interpreter",

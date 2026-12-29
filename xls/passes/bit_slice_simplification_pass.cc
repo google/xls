@@ -36,6 +36,8 @@
 #include "xls/data_structures/leaf_type_tree.h"
 #include "xls/ir/bits.h"
 #include "xls/ir/bits_ops.h"
+#include "xls/ir/interval_ops.h"
+#include "xls/ir/interval_set.h"
 #include "xls/ir/node.h"
 #include "xls/ir/node_util.h"
 #include "xls/ir/nodes.h"
@@ -45,6 +47,7 @@
 #include "xls/ir/type.h"
 #include "xls/ir/value.h"
 #include "xls/passes/cached_state_element_query_engine.h"
+#include "xls/passes/critical_path_delay_analysis.h"
 #include "xls/passes/lazy_ternary_query_engine.h"
 #include "xls/passes/optimization_pass.h"
 #include "xls/passes/partial_info_query_engine.h"
@@ -170,11 +173,645 @@ absl::StatusOr<bool> SimplifyZeroWidthSlice(Node* slice) {
   return true;
 }
 
+struct SliceBounds {
+  Bits min;
+  Bits max;
+  std::optional<Bits> precise;
+};
+
+// Returns unsigned bounds for `node[start + width - 1 : start]`, intersecting
+// ternary and interval knowledge so known low bits beneath unknown high bits
+// are preserved even when interval conversion approximates high bits. Returns
+// std::nullopt if the slice's interval set is empty/contradictory.
+std::optional<SliceBounds> GetSliceBounds(Node* node, int64_t start,
+                                          int64_t width,
+                                          const QueryEngine* query_engine) {
+  CHECK_GT(width, 0);
+  Bits min(width);
+  Bits max = Bits::AllOnes(width);
+  if (std::optional<SharedLeafTypeTree<TernaryVector>> ternary =
+          query_engine->GetTernary(node);
+      ternary.has_value()) {
+    TernarySpan slice_ternary =
+        absl::MakeConstSpan(ternary->Get({})).subspan(start, width);
+    min = ternary_ops::ToKnownBitsValues(slice_ternary, /*default_set=*/false);
+    max = ternary_ops::ToKnownBitsValues(slice_ternary, /*default_set=*/true);
+  }
+  IntervalSet intervals = interval_ops::BitSlice(
+      query_engine->GetIntervals(node).Get({}), start, width);
+  if (intervals.IsEmpty()) {
+    return std::nullopt;
+  }
+  Bits interval_min = *intervals.LowerBound();
+  Bits interval_max = *intervals.UpperBound();
+  if (bits_ops::UGreaterThan(interval_min, min)) {
+    min = std::move(interval_min);
+  }
+  if (bits_ops::ULessThan(interval_max, max)) {
+    max = std::move(interval_max);
+  }
+  if (bits_ops::UGreaterThan(min, max)) {
+    return std::nullopt;
+  }
+  std::optional<Bits> precise =
+      (min == max) ? std::optional<Bits>(min) : std::nullopt;
+  return SliceBounds{
+      .min = std::move(min),
+      .max = std::move(max),
+      .precise = std::move(precise),
+  };
+}
+
+// Returns the provably constant carry-out (for kAdd) or borrow-out (for kSub)
+// of two same-width unsigned slices, or std::nullopt if not constant.
+std::optional<bool> KnownCarryOrBorrow(Op op, const SliceBounds& a,
+                                       const SliceBounds& b) {
+  if (op == Op::kAdd) {
+    // a + b < 2^W  <=>  a <= (2^W - 1) - b = ~b.
+    if (bits_ops::ULessThanOrEqual(a.max, bits_ops::Not(b.max))) {
+      return false;
+    }
+    if (bits_ops::UGreaterThan(a.min, bits_ops::Not(b.min))) {
+      return true;
+    }
+    return std::nullopt;
+  }
+  CHECK_EQ(op, Op::kSub);
+  if (bits_ops::UGreaterThanOrEqual(a.min, b.max)) {
+    return false;
+  }
+  if (bits_ops::ULessThan(a.max, b.min)) {
+    return true;
+  }
+  return std::nullopt;
+}
+
+// Returns the width `t <= n` of the lowest bits that provably cannot generate
+// a carry/borrow into bit `t` (starting from carry/borrow-in 0 at bit 0).
+int64_t FindCarryFreePrefixWidth(Op op, Node* a, Node* b, int64_t n,
+                                 const QueryEngine* query_engine) {
+  for (int64_t i = 0; i < n; ++i) {
+    bool no_carry_out = (op == Op::kAdd)
+                            ? (query_engine->IsZero(TreeBitLocation(a, i)) ||
+                               query_engine->IsZero(TreeBitLocation(b, i)))
+                            : (query_engine->IsZero(TreeBitLocation(b, i)) ||
+                               query_engine->IsOne(TreeBitLocation(a, i)));
+    if (!no_carry_out) {
+      return i;
+    }
+  }
+  return n;
+}
+
+// Tracks speculatively created candidate nodes in `f`, rolling them back (and
+// restoring the package's next node ID) if the rewrite is rejected.
+class SpeculativeBuilder {
+ public:
+  explicit SpeculativeBuilder(FunctionBase* f)
+      : f_(f), saved_next_node_id_(f->package()->next_node_id()) {}
+
+  ~SpeculativeBuilder() {
+    if (committed_) {
+      return;
+    }
+    for (auto it = created_nodes_.rbegin(); it != created_nodes_.rend(); ++it) {
+      CHECK_OK(f_->RemoveNode(*it));
+    }
+    f_->package()->set_next_node_id(saved_next_node_id_);
+  }
+
+  SpeculativeBuilder(const SpeculativeBuilder&) = delete;
+  SpeculativeBuilder& operator=(const SpeculativeBuilder&) = delete;
+
+  template <typename NodeT, typename... Args>
+  absl::StatusOr<NodeT*> MakeNode(Args&&... args) {
+    XLS_ASSIGN_OR_RETURN(NodeT * node,
+                         f_->MakeNode<NodeT>(std::forward<Args>(args)...));
+    created_nodes_.push_back(node);
+    return node;
+  }
+
+  absl::StatusOr<Node*> Slice(Node* node, int64_t start, int64_t width) {
+    if (start == 0 && width == node->BitCountOrDie()) {
+      return node;
+    }
+    return MakeNode<BitSlice>(node->loc(), node, start, width);
+  }
+
+  absl::Span<Node* const> created_nodes() const { return created_nodes_; }
+
+  absl::Status Commit(BitSlice* bit_slice, Node* root,
+                      std::deque<BitSlice*>* worklist) {
+    XLS_RETURN_IF_ERROR(bit_slice->ReplaceUsesWith(root));
+    committed_ = true;
+    for (Node* node : created_nodes_) {
+      if (node->Is<BitSlice>()) {
+        worklist->push_back(node->As<BitSlice>());
+      }
+    }
+    return absl::OkStatus();
+  }
+
+ private:
+  FunctionBase* f_;
+  int64_t saved_next_node_id_;
+  std::vector<Node*> created_nodes_;
+  bool committed_ = false;
+};
+
+absl::StatusOr<CriticalPathDelayAnalysis*> GetDelayAnalysis(
+    FunctionBase* f, const OptimizationPassOptions& options,
+    OptimizationContext& context, CriticalPathDelayAnalysis*& delay_analysis) {
+  if (options.delay_estimator == nullptr) {
+    return nullptr;
+  }
+  if (delay_analysis == nullptr) {
+    XLS_ASSIGN_OR_RETURN(delay_analysis,
+                         context.SharedNodeData<CriticalPathDelayAnalysis>(
+                             f, options.delay_estimator));
+  }
+  return delay_analysis;
+}
+
+absl::StatusOr<bool> IsCarryRewriteProfitable(
+    BitSlice* bit_slice, Node* op, Node* root,
+    absl::Span<Node* const> created_nodes, bool conservatively_profitable,
+    const OptimizationPassOptions& options,
+    CriticalPathDelayAnalysis* delay_analysis) {
+  if ((options.delay_estimator == nullptr ||
+       options.area_estimator == nullptr) &&
+      !conservatively_profitable) {
+    return false;
+  }
+  if (options.delay_estimator != nullptr) {
+    XLS_RET_CHECK(delay_analysis != nullptr);
+    const int64_t* old_delay = delay_analysis->GetInfo(bit_slice);
+    const int64_t* new_delay = delay_analysis->GetInfo(root);
+    if (old_delay == nullptr || new_delay == nullptr) {
+      if (!conservatively_profitable) {
+        return false;
+      }
+    } else if (*new_delay > *old_delay) {
+      return false;
+    }
+  }
+  if (options.area_estimator != nullptr) {
+    absl::StatusOr<double> op_area =
+        options.area_estimator->GetOperationAreaInSquareMicrons(op);
+    absl::StatusOr<double> slice_area =
+        options.area_estimator->GetOperationAreaInSquareMicrons(bit_slice);
+    if (!op_area.ok() || !slice_area.ok()) {
+      return conservatively_profitable;
+    }
+    double new_area = 0.0;
+    for (Node* node : created_nodes) {
+      absl::StatusOr<double> node_area =
+          options.area_estimator->GetOperationAreaInSquareMicrons(node);
+      if (!node_area.ok()) {
+        return conservatively_profitable;
+      }
+      new_area += *node_area;
+    }
+    if (new_area > *op_area + *slice_area) {
+      return false;
+    }
+  }
+  return true;
+}
+
+absl::StatusOr<bool> TryCommitCarryRewrite(
+    BitSlice* bit_slice, Node* operand, SpeculativeBuilder& builder, Node* root,
+    bool conservatively_profitable, const OptimizationPassOptions& options,
+    CriticalPathDelayAnalysis*& delay_analysis, OptimizationContext& context,
+    std::deque<BitSlice*>* worklist) {
+  XLS_ASSIGN_OR_RETURN(CriticalPathDelayAnalysis * da,
+                       GetDelayAnalysis(bit_slice->function_base(), options,
+                                        context, delay_analysis));
+  XLS_ASSIGN_OR_RETURN(bool profitable,
+                       IsCarryRewriteProfitable(
+                           bit_slice, operand, root, builder.created_nodes(),
+                           conservatively_profitable, options, da));
+  if (!profitable) {
+    return false;
+  }
+  VLOG(3) << absl::StreamFormat(
+      "Simplifying 1-bit slice %s of %s(%s, %s) at bit %d => %s",
+      bit_slice->GetName(), OpToString(operand->op()),
+      operand->operand(0)->GetName(), operand->operand(1)->GetName(),
+      bit_slice->start(), root->ToString());
+  XLS_RETURN_IF_ERROR(builder.Commit(bit_slice, root, worklist));
+  return true;
+}
+
+// Simplifies `a[n] ^ b[n] ^ carry` when `carry` is either a constant
+// (`carry_src == std::nullopt`) or a single bit `(*carry_src)[carry_bit]`
+// (optionally inverted by `carry_flip`). Zero-gate folds (literals and bare
+// wires) apply unconditionally even when `operand` is shared.
+absl::StatusOr<bool> TrySimplifySimpleCarry(
+    BitSlice* bit_slice, Node* operand, std::optional<bool> a_n,
+    std::optional<bool> b_n, std::optional<Node*> carry_src, int64_t carry_bit,
+    bool carry_flip, bool can_replace_op,
+    const OptimizationPassOptions& options,
+    CriticalPathDelayAnalysis*& delay_analysis, OptimizationContext& context,
+    std::deque<BitSlice*>* worklist) {
+  FunctionBase* f = bit_slice->function_base();
+  Node* a = operand->operand(0);
+  Node* b = operand->operand(1);
+  const int64_t n = bit_slice->start();
+  const bool flip = (a_n.value_or(false) != b_n.value_or(false)) != carry_flip;
+
+  std::vector<std::pair<Node*, int64_t>> bit_terms;
+  if (!a_n.has_value()) {
+    bit_terms.push_back({a, n});
+  }
+  if (!b_n.has_value()) {
+    bit_terms.push_back({b, n});
+  }
+  if (carry_src.has_value()) {
+    bit_terms.push_back({*carry_src, carry_bit});
+  }
+
+  // Zero-gate literal fold (always profitable, even if `operand` is shared).
+  if (bit_terms.empty()) {
+    VLOG(3) << absl::StreamFormat(
+        "Simplifying 1-bit slice %s of %s at bit %d => literal(%d)",
+        bit_slice->GetName(), OpToString(operand->op()), n, flip ? 1 : 0);
+    XLS_RETURN_IF_ERROR(
+        bit_slice->ReplaceUsesWithNew<Literal>(Value(UBits(flip ? 1 : 0, 1)))
+            .status());
+    return true;
+  }
+
+  // Zero-gate bare wire fold (always profitable, even if `operand` is shared).
+  if (bit_terms.size() == 1 && !flip) {
+    SpeculativeBuilder builder(f);
+    XLS_ASSIGN_OR_RETURN(
+        Node * wire, builder.Slice(bit_terms[0].first, bit_terms[0].second, 1));
+    VLOG(3) << absl::StreamFormat(
+        "Simplifying 1-bit slice %s of %s at bit %d => %s",
+        bit_slice->GetName(), OpToString(operand->op()), n, wire->ToString());
+    XLS_RETURN_IF_ERROR(builder.Commit(bit_slice, wire, worklist));
+    return true;
+  }
+
+  // Defer remaining non-zero-gate bit-0 cases (two unknown inputs, or one
+  // unknown input paired with 1) with constant carry 0 to the existing low-bit
+  // arithmetic narrowing rule.
+  if (!can_replace_op || (n == 0 && !carry_src.has_value())) {
+    return false;
+  }
+
+  SpeculativeBuilder builder(f);
+  std::vector<Node*> terms;
+  terms.reserve(bit_terms.size());
+  for (const auto& [src, bit] : bit_terms) {
+    XLS_ASSIGN_OR_RETURN(Node * s, builder.Slice(src, bit, 1));
+    terms.push_back(s);
+  }
+  Node* root = terms[0];
+  if (terms.size() > 1) {
+    XLS_ASSIGN_OR_RETURN(
+        root, builder.MakeNode<NaryOp>(bit_slice->loc(), terms, Op::kXor));
+  }
+  if (flip) {
+    XLS_ASSIGN_OR_RETURN(
+        root, builder.MakeNode<UnOp>(bit_slice->loc(), root, Op::kNot));
+  }
+  const bool conservatively_profitable =
+      (terms.size() == 1) || (terms.size() == 2 && !flip);
+  return TryCommitCarryRewrite(bit_slice, operand, builder, root,
+                               conservatively_profitable, options,
+                               delay_analysis, context, worklist);
+}
+
+// Attempts to build a single `full_width`-bit comparison for a periodic
+// function of `v` whose MSB equals `value_below_t_lo` on `[0, t_lo) U [t_hi,
+// 2^full_width)` and `!value_below_t_lo` on `[t_lo, t_hi)`, whenever
+// `v_bounds` crosses at most one of the two flip boundaries `t_lo < t_hi`.
+absl::StatusOr<std::optional<Node*>> BuildSingleCrossingComparison(
+    SpeculativeBuilder& builder, const SourceInfo& loc, Node* v,
+    const SliceBounds& v_bounds, const Bits& t_lo, const Bits& t_hi,
+    bool value_below_t_lo, int64_t start, int64_t full_width) {
+  Op cmp_op;
+  const Bits* threshold = nullptr;
+  if (bits_ops::ULessThan(v_bounds.max, t_hi)) {
+    cmp_op = value_below_t_lo ? Op::kULt : Op::kUGe;
+    threshold = &t_lo;
+  } else if (bits_ops::UGreaterThanOrEqual(v_bounds.min, t_lo)) {
+    cmp_op = value_below_t_lo ? Op::kUGe : Op::kULt;
+    threshold = &t_hi;
+  } else {
+    return std::nullopt;
+  }
+  XLS_ASSIGN_OR_RETURN(Node * v_slice, builder.Slice(v, start, full_width));
+  XLS_ASSIGN_OR_RETURN(Node * rhs,
+                       builder.MakeNode<Literal>(loc, Value(*threshold)));
+  XLS_ASSIGN_OR_RETURN(Node * cmp,
+                       builder.MakeNode<CompareOp>(loc, v_slice, rhs, cmp_op));
+  return cmp;
+}
+
+// Attempts to simplify `(a +/- b)[n]` when bit `n` is unknown on one side and
+// `[n : t]` is constant on the other into a single `(eff_width + 1)`-bit
+// comparison (with no `xor`), when the dynamic operand's range crosses at most
+// one bit-`eff_width` flip boundary.
+absl::StatusOr<std::optional<Node*>> TryBuildSingleCrossing(
+    SpeculativeBuilder& builder, const SourceInfo& loc, Op op, Node* a, Node* b,
+    int64_t t, int64_t eff_width, const QueryEngine* query_engine) {
+  const int64_t full_width = eff_width + 1;
+  std::optional<SliceBounds> a_full =
+      GetSliceBounds(a, t, full_width, query_engine);
+  std::optional<SliceBounds> b_full =
+      GetSliceBounds(b, t, full_width, query_engine);
+  if (!a_full.has_value() || !b_full.has_value() ||
+      a_full->precise.has_value() == b_full->precise.has_value()) {
+    return std::nullopt;
+  }
+
+  if (op == Op::kAdd || b_full->precise.has_value()) {
+    // Handles `a + k`, `k + b`, and `a - k == a + (-k) (mod 2^(eff_width+1))`.
+    // Flip boundaries are T_lo = 2^eff_width - k_low and
+    // T_hi = 2^(eff_width+1) - k_low.
+    const bool b_const = b_full->precise.has_value();
+    Node* v = b_const ? a : b;
+    const SliceBounds& v_bounds = b_const ? *a_full : *b_full;
+    const Bits k = (op == Op::kSub)
+                       ? bits_ops::Negate(*b_full->precise)
+                       : (b_const ? *b_full->precise : *a_full->precise);
+    const Bits k_low = k.Slice(0, eff_width);
+    if (k_low.IsZero()) {
+      return std::nullopt;
+    }
+    const Bits t_lo = bits_ops::ZeroExtend(bits_ops::Negate(k_low), full_width);
+    const Bits t_hi = bits_ops::Negate(bits_ops::ZeroExtend(k_low, full_width));
+    return BuildSingleCrossingComparison(builder, loc, v, v_bounds, t_lo, t_hi,
+                                         k.msb(), t, full_width);
+  }
+
+  // `k - b (mod 2^(eff_width+1))` flips bit `eff_width` at
+  // T_lo = k_low + 1 and T_hi = 2^eff_width + k_low + 1.
+  const Bits& k = *a_full->precise;
+  const Bits k_low = k.Slice(0, eff_width);
+  if (k_low.IsAllOnes()) {
+    return std::nullopt;
+  }
+  const Bits t_lo =
+      bits_ops::Increment(bits_ops::ZeroExtend(k_low, full_width));
+  const Bits t_hi = bits_ops::Increment(bits_ops::Concat({UBits(1, 1), k_low}));
+  return BuildSingleCrossingComparison(builder, loc, b, *b_full, t_lo, t_hi,
+                                       k.msb(), t, full_width);
+}
+
+struct CarryComparisonResult {
+  Node* node;
+  bool added_not;
+};
+
+// Builds the `eff_width`-bit carry/borrow comparison (negated in-place when
+// `flip` is true) for `(a +/- b)[n-1 : t]`.
+absl::StatusOr<CarryComparisonResult> BuildCarryComparison(
+    SpeculativeBuilder& builder, const SourceInfo& loc, Op op, Node* a, Node* b,
+    const SliceBounds& a_low_bounds, const SliceBounds& b_low_bounds, int64_t t,
+    int64_t eff_width, bool flip, const OptimizationPassOptions& options,
+    CriticalPathDelayAnalysis*& delay_analysis, OptimizationContext& context) {
+  if (op == Op::kSub) {
+    if (a_low_bounds.precise.has_value() && !b_low_bounds.precise.has_value()) {
+      // Constant LHS: k_low < b_low <=> b_low > k_low (canonical constant RHS).
+      XLS_ASSIGN_OR_RETURN(Node * b_low, builder.Slice(b, t, eff_width));
+      XLS_ASSIGN_OR_RETURN(Node * rhs, builder.MakeNode<Literal>(
+                                           loc, Value(*a_low_bounds.precise)));
+      XLS_ASSIGN_OR_RETURN(
+          Node * cmp, builder.MakeNode<CompareOp>(loc, b_low, rhs,
+                                                  flip ? Op::kULe : Op::kUGt));
+      return CarryComparisonResult{.node = cmp, .added_not = false};
+    }
+    XLS_ASSIGN_OR_RETURN(Node * a_low, builder.Slice(a, t, eff_width));
+    Node* rhs = nullptr;
+    if (b_low_bounds.precise.has_value()) {
+      XLS_ASSIGN_OR_RETURN(
+          rhs, builder.MakeNode<Literal>(loc, Value(*b_low_bounds.precise)));
+    } else {
+      XLS_ASSIGN_OR_RETURN(rhs, builder.Slice(b, t, eff_width));
+    }
+    XLS_ASSIGN_OR_RETURN(
+        Node * cmp, builder.MakeNode<CompareOp>(loc, a_low, rhs,
+                                                flip ? Op::kUGe : Op::kULt));
+    return CarryComparisonResult{.node = cmp, .added_not = false};
+  }
+
+  // Op::kAdd: carry is a_low > ~b_low (negated: a_low <= ~b_low).
+  if (a_low_bounds.precise.has_value() || b_low_bounds.precise.has_value()) {
+    const bool b_const = b_low_bounds.precise.has_value();
+    Node* v = b_const ? a : b;
+    const Bits& k_low = b_const ? *b_low_bounds.precise : *a_low_bounds.precise;
+    XLS_ASSIGN_OR_RETURN(Node * v_low, builder.Slice(v, t, eff_width));
+    XLS_ASSIGN_OR_RETURN(Node * rhs, builder.MakeNode<Literal>(
+                                         loc, Value(bits_ops::Not(k_low))));
+    XLS_ASSIGN_OR_RETURN(
+        Node * cmp, builder.MakeNode<CompareOp>(loc, v_low, rhs,
+                                                flip ? Op::kULe : Op::kUGt));
+    return CarryComparisonResult{.node = cmp, .added_not = false};
+  }
+  if (eff_width == 1) {
+    // 1-bit dynamic add carry is a[t] & b[t].
+    XLS_ASSIGN_OR_RETURN(Node * a_bit, builder.Slice(a, t, 1));
+    XLS_ASSIGN_OR_RETURN(Node * b_bit, builder.Slice(b, t, 1));
+    XLS_ASSIGN_OR_RETURN(Node * cmp, builder.MakeNode<NaryOp>(
+                                         loc, std::vector<Node*>{a_bit, b_bit},
+                                         flip ? Op::kNand : Op::kAnd));
+    return CarryComparisonResult{.node = cmp, .added_not = false};
+  }
+
+  Node* direct = a;
+  Node* inv_low = nullptr;
+  bool added_not = false;
+  if (b->op() == Op::kNot) {
+    XLS_ASSIGN_OR_RETURN(inv_low, builder.Slice(b->operand(0), t, eff_width));
+  } else if (a->op() == Op::kNot) {
+    direct = b;
+    XLS_ASSIGN_OR_RETURN(inv_low, builder.Slice(a->operand(0), t, eff_width));
+  } else {
+    // Put the new inverter on the earlier-arriving operand when a delay model
+    // is available so it stays off the critical path.
+    Node* to_inv = b;
+    XLS_ASSIGN_OR_RETURN(
+        CriticalPathDelayAnalysis * da,
+        GetDelayAnalysis(a->function_base(), options, context, delay_analysis));
+    if (da != nullptr) {
+      const int64_t* a_delay = da->GetInfo(a);
+      const int64_t* b_delay = da->GetInfo(b);
+      if (a_delay != nullptr && b_delay != nullptr && *a_delay < *b_delay) {
+        to_inv = a;
+        direct = b;
+      }
+    }
+    XLS_ASSIGN_OR_RETURN(Node * to_inv_low,
+                         builder.Slice(to_inv, t, eff_width));
+    XLS_ASSIGN_OR_RETURN(inv_low,
+                         builder.MakeNode<UnOp>(loc, to_inv_low, Op::kNot));
+    added_not = true;
+  }
+  XLS_ASSIGN_OR_RETURN(Node * direct_low, builder.Slice(direct, t, eff_width));
+  XLS_ASSIGN_OR_RETURN(Node * cmp,
+                       builder.MakeNode<CompareOp>(loc, direct_low, inv_low,
+                                                   flip ? Op::kULe : Op::kUGt));
+  return CarryComparisonResult{.node = cmp, .added_not = added_not};
+}
+
+// Simplifies a 1-bit slice of `add(a, b)` or `sub(a, b)` at bit `N` using the
+// mod-2^(N+1) carry/borrow identities:
+//   (a + b)[N] = a[N] ^ b[N] ^ ugt(a[N-1:0], ~b[N-1:0])
+//   (a - b)[N] = a[N] ^ b[N] ^ ult(a[N-1:0],  b[N-1:0])
+//
+// Zero-gate folds (literals and bare wires) apply unconditionally; replacements
+// that eliminate a single-use add/sub delegate cost checks to the configured
+// delay/area estimators (staying conservative to single-op replacements when
+// either estimator is absent).
+absl::StatusOr<bool> SimplifyBitSliceOfAddOrSub(
+    BitSlice* bit_slice, const OptimizationPassOptions& options,
+    const QueryEngine* query_engine, CriticalPathDelayAnalysis*& delay_analysis,
+    OptimizationContext& context, std::deque<BitSlice*>* worklist) {
+  if (bit_slice->IsDead() || bit_slice->width() != 1) {
+    return false;
+  }
+  Node* operand = bit_slice->operand(0);
+  const Op op = operand->op();
+  if (op != Op::kAdd && op != Op::kSub) {
+    return false;
+  }
+
+  FunctionBase* f = bit_slice->function_base();
+  const int64_t n = bit_slice->start();
+  Node* a = operand->operand(0);
+  Node* b = operand->operand(1);
+
+  // If the query engine already proved bit N of the add/sub constant (e.g.
+  // through multi-interval range analysis), fold directly to a literal.
+  if (std::optional<bool> known_result =
+          query_engine->KnownValue(TreeBitLocation(operand, n));
+      known_result.has_value()) {
+    VLOG(3) << absl::StreamFormat(
+        "Folding known 1-bit slice %s of %s at bit %d => literal(%d)",
+        bit_slice->GetName(), OpToString(op), n, *known_result ? 1 : 0);
+    XLS_RETURN_IF_ERROR(bit_slice
+                            ->ReplaceUsesWithNew<Literal>(
+                                Value(UBits(*known_result ? 1 : 0, 1)))
+                            .status());
+    return true;
+  }
+
+  const std::optional<bool> a_n =
+      query_engine->KnownValue(TreeBitLocation(a, n));
+  const std::optional<bool> b_n =
+      query_engine->KnownValue(TreeBitLocation(b, n));
+  const int64_t t = FindCarryFreePrefixWidth(op, a, b, n, query_engine);
+  const int64_t eff_width = n - t;
+  const bool can_replace_op =
+      NarrowingEnabled(options.opt_level) && HasSingleUse(operand);
+
+  // Case 1: Carry/borrow out of `[n-1 : t]` is provably constant.
+  if (eff_width == 0) {
+    return TrySimplifySimpleCarry(bit_slice, operand, a_n, b_n,
+                                  /*carry_src=*/std::nullopt, /*carry_bit=*/0,
+                                  /*carry_flip=*/false, can_replace_op, options,
+                                  delay_analysis, context, worklist);
+  }
+  std::optional<SliceBounds> a_low_bounds =
+      GetSliceBounds(a, t, eff_width, query_engine);
+  std::optional<SliceBounds> b_low_bounds =
+      GetSliceBounds(b, t, eff_width, query_engine);
+  if (!a_low_bounds.has_value() || !b_low_bounds.has_value()) {
+    return false;
+  }
+  if (std::optional<bool> const_carry =
+          KnownCarryOrBorrow(op, *a_low_bounds, *b_low_bounds);
+      const_carry.has_value()) {
+    return TrySimplifySimpleCarry(bit_slice, operand, a_n, b_n,
+                                  /*carry_src=*/std::nullopt, /*carry_bit=*/0,
+                                  /*carry_flip=*/*const_carry, can_replace_op,
+                                  options, delay_analysis, context, worklist);
+  }
+
+  // Case 2: Effective width is 1 with one constant bit at `n - 1`, so the
+  // carry/borrow is a single bit wire (possibly inverted).
+  if (eff_width == 1 && (a_low_bounds->precise.has_value() ||
+                         b_low_bounds->precise.has_value())) {
+    Node* wire_src = nullptr;
+    bool wire_inv = false;
+    if (op == Op::kAdd) {
+      // Carry is a[n-1] & b[n-1]; the constant side must be 1 (0 hit Case 1).
+      wire_src = b_low_bounds->precise.has_value() ? a : b;
+    } else if (a_low_bounds->precise.has_value()) {
+      // Borrow is ~a[n-1] & b[n-1]; constant a[n-1] must be 0.
+      wire_src = b;
+    } else {
+      // Constant b[n-1] must be 1, so borrow is ~a[n-1].
+      wire_src = a;
+      wire_inv = true;
+    }
+    return TrySimplifySimpleCarry(bit_slice, operand, a_n, b_n, wire_src,
+                                  /*carry_bit=*/n - 1, /*carry_flip=*/wire_inv,
+                                  can_replace_op, options, delay_analysis,
+                                  context, worklist);
+  }
+
+  if (!can_replace_op) {
+    return false;
+  }
+
+  // Case 3: Single-crossing range case (collapses to one comparison, no `xor`).
+  if (!a_n.has_value() || !b_n.has_value()) {
+    SpeculativeBuilder builder(f);
+    XLS_ASSIGN_OR_RETURN(
+        std::optional<Node*> single_cmp,
+        TryBuildSingleCrossing(builder, bit_slice->loc(), op, a, b, t,
+                               eff_width, query_engine));
+    if (single_cmp.has_value()) {
+      return TryCommitCarryRewrite(bit_slice, operand, builder, *single_cmp,
+                                   /*conservatively_profitable=*/true, options,
+                                   delay_analysis, context, worklist);
+    }
+  }
+
+  // Case 4: General `eff_width`-bit carry/borrow comparison, combined with
+  // `xor` for any unknown bit(s) at position `n`.
+  SpeculativeBuilder builder(f);
+  const bool flip = a_n.value_or(false) != b_n.value_or(false);
+  XLS_ASSIGN_OR_RETURN(
+      CarryComparisonResult cmp_result,
+      BuildCarryComparison(builder, bit_slice->loc(), op, a, b, *a_low_bounds,
+                           *b_low_bounds, t, eff_width, flip, options,
+                           delay_analysis, context));
+  Node* root = cmp_result.node;
+  bool conservatively_profitable = !cmp_result.added_not;
+  if (!a_n.has_value() || !b_n.has_value()) {
+    std::vector<Node*> xor_ops;
+    if (!a_n.has_value()) {
+      XLS_ASSIGN_OR_RETURN(Node * a_bit, builder.Slice(a, n, 1));
+      xor_ops.push_back(a_bit);
+    }
+    if (!b_n.has_value()) {
+      XLS_ASSIGN_OR_RETURN(Node * b_bit, builder.Slice(b, n, 1));
+      xor_ops.push_back(b_bit);
+    }
+    xor_ops.push_back(cmp_result.node);
+    XLS_ASSIGN_OR_RETURN(
+        root, builder.MakeNode<NaryOp>(bit_slice->loc(), xor_ops, Op::kXor));
+    conservatively_profitable = false;
+  }
+  return TryCommitCarryRewrite(bit_slice, operand, builder, root,
+                               conservatively_profitable, options,
+                               delay_analysis, context, worklist);
+}
+
 // Attempts to replace the given bit slice with a simpler or more canonical
 // form. Returns true if the bit slice was replaced. Any newly created
 // bit-slices are added to the worklist.
-absl::StatusOr<bool> SimplifyBitSlice(BitSlice* bit_slice, int64_t opt_level,
-                                      std::deque<BitSlice*>* worklist) {
+absl::StatusOr<bool> SimplifyBitSlice(
+    BitSlice* bit_slice, const OptimizationPassOptions& options,
+    const QueryEngine* query_engine, CriticalPathDelayAnalysis*& delay_analysis,
+    OptimizationContext& context, std::deque<BitSlice*>* worklist) {
+  const int64_t opt_level = options.opt_level;
   Node* operand = bit_slice->operand(0);
   BitsType* operand_type = operand->GetType()->AsBitsOrDie();
 
@@ -284,6 +921,16 @@ absl::StatusOr<bool> SimplifyBitSlice(BitSlice* bit_slice, int64_t opt_level,
     if (!new_concat->HasAssignedName() && concat->HasAssignedName()) {
       new_concat->SetName(concat->GetNameView());
     }
+    return true;
+  }
+
+  // Simplify single-bit slices of add/sub via carry/borrow extraction before
+  // general slice pushing.
+  XLS_ASSIGN_OR_RETURN(
+      bool add_sub_changed,
+      SimplifyBitSliceOfAddOrSub(bit_slice, options, query_engine,
+                                 delay_analysis, context, worklist));
+  if (add_sub_changed) {
     return true;
   }
 
@@ -1098,7 +1745,10 @@ absl::StatusOr<bool> SimplifyBitSliceUpdate(BitSliceUpdate* update,
 RedundancyGuard BitSliceSimplificationPass::GetRedundancyGuard(
     const OptimizationPassOptions& options,
     OptimizationContext& context) const {
-  return RedundancyGuard::CanSkip(absl::StrFormat("O%d", options.opt_level));
+  return RedundancyGuard::CanSkip(absl::StrFormat(
+      "O%d,delay_%s,area_%s", options.opt_level,
+      options.delay_estimator ? options.delay_estimator->name() : "none",
+      options.area_estimator ? options.area_estimator->name() : "none"));
 }
 
 absl::StatusOr<bool> BitSliceSimplificationPass::RunOnFunctionBaseInternal(
@@ -1108,6 +1758,7 @@ absl::StatusOr<bool> BitSliceSimplificationPass::RunOnFunctionBaseInternal(
 
   XLS_ASSIGN_OR_RETURN(UnionQueryEngine query_engine,
                        GetQueryEngine(f, options.opt_level, context));
+  CriticalPathDelayAnalysis* delay_analysis = nullptr;
 
   // Iterating through these operations in reverse topological order makes sure
   // we don't need to re-populate the query engine between nodes.
@@ -1142,9 +1793,9 @@ absl::StatusOr<bool> BitSliceSimplificationPass::RunOnFunctionBaseInternal(
   while (!worklist.empty()) {
     BitSlice* bit_slice = worklist.front();
     worklist.pop_front();
-    XLS_ASSIGN_OR_RETURN(
-        bool node_changed,
-        SimplifyBitSlice(bit_slice, options.opt_level, &worklist));
+    XLS_ASSIGN_OR_RETURN(bool node_changed,
+                         SimplifyBitSlice(bit_slice, options, &query_engine,
+                                          delay_analysis, context, &worklist));
     changed = changed || node_changed;
   }
 
