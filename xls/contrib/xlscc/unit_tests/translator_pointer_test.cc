@@ -1283,7 +1283,7 @@ TEST_F(TranslatorPointerTest, ReferenceToTernarySetClass3) {
         return val_;
       }
 
-      MyInt& operator+=(MyInt& o) {
+      MyInt& operator+=(const MyInt& o) {
         val_ += o.val_;
         return *this;
       }
@@ -1302,6 +1302,74 @@ TEST_F(TranslatorPointerTest, ReferenceToTernarySetClass3) {
   Run({{"a", 1}, {"b", 1}}, 11 + 11, content);
   Run({{"a", 0}, {"b", 0}}, 11 + 20, content);
   Run({{"a", 1}, {"b", 0}}, 11 + 20, content);
+}
+
+TEST_F(TranslatorPointerTest, ReferenceToTernarySetClass3MutableAliasRejected) {
+  const std::string content = R"(
+    struct MyInt {
+      MyInt(int val) : val_(val) {
+      }
+
+      operator int()const {
+        return val_;
+      }
+
+      MyInt& operator+=(MyInt& o) {
+        val_ += o.val_;
+        return *this;
+      }
+
+      int val_;
+    };
+
+    int my_package(int a, int b) {
+      MyInt x = 11, y = 15, z = 20;
+      MyInt& r = b ? (a ? x : y) : z;
+      x += r;
+      return x;
+    })";
+
+  EXPECT_THAT(
+      SourceToIr(content).status(),
+      absl_testing::StatusIs(
+          absl::StatusCode::kUnimplemented,
+          testing::HasSubstr("parameter 'o' may alias mutable 'this'")));
+}
+
+TEST_F(TranslatorPointerTest, ReferenceToTernarySetClass3MutableDisjoint) {
+  const std::string content = R"(
+    struct MyInt {
+      MyInt(int val) : val_(val) {
+      }
+
+      operator int()const {
+        return val_;
+      }
+
+      MyInt& operator+=(MyInt& o) {
+        val_ += o.val_;
+        o.val_ += 1;
+        return *this;
+      }
+
+      int val_;
+    };
+
+    int my_package(int a, int b) {
+      MyInt w = 3, x = 11, y = 15, z = 20;
+      MyInt& r = b ? (a ? x : y) : z;
+      w += r;
+      return w + 100 * x + 10000 * y + 1000000 * z;
+    })";
+
+  Run({{"a", 0}, {"b", 1}}, (3 + 15) + 100 * 11 + 10000 * 16 + 1000000 * 20,
+      content);
+  Run({{"a", 1}, {"b", 1}}, (3 + 11) + 100 * 12 + 10000 * 15 + 1000000 * 20,
+      content);
+  Run({{"a", 0}, {"b", 0}}, (3 + 20) + 100 * 11 + 10000 * 15 + 1000000 * 21,
+      content);
+  Run({{"a", 1}, {"b", 0}}, (3 + 20) + 100 * 11 + 10000 * 15 + 1000000 * 21,
+      content);
 }
 
 TEST_F(TranslatorPointerTest, ResolveReferenceInTernary) {
@@ -1411,6 +1479,444 @@ TEST_F(TranslatorPointerTest, BaseClassReference) {
     })";
 
   Run({{"a", 15}}, 16, content);
+}
+
+TEST_F(TranslatorPointerTest, MethodLocalRefAliasToMemberRejected) {
+  const std::string content = R"(
+    struct Box {
+      int buf;
+      void Write(int x, int& out) { out = x; }
+      int Run(int x) {
+        int& r = this->buf;
+        Write(x, r);
+        return buf;
+      }
+    };
+    int my_package(int x) {
+      Box b = {10};
+      return b.Run(x);
+    })";
+
+  EXPECT_THAT(
+      SourceToIr(content).status(),
+      absl_testing::StatusIs(
+          absl::StatusCode::kUnimplemented,
+          testing::HasSubstr("parameter 'out' aliases mutable 'this'")));
+}
+
+TEST_F(TranslatorPointerTest, MethodStructRefFieldAliasToMemberRejected) {
+  const std::string content = R"(
+    struct Holder {
+      int& ref;
+    };
+    struct Box {
+      int buf;
+      void Write(int x, int& out) { out = x; }
+    };
+    int my_package(int x) {
+      Box b = {10};
+      Holder h = {.ref = b.buf};
+      b.Write(x, h.ref);
+      return b.buf;
+    })";
+
+  EXPECT_THAT(
+      SourceToIr(content).status(),
+      absl_testing::StatusIs(
+          absl::StatusCode::kUnimplemented,
+          testing::HasSubstr("parameter 'out' aliases mutable 'this'")));
+}
+
+TEST_F(TranslatorPointerTest, MethodPointerSliceAliasToMemberRejected) {
+  const std::string content = R"(
+    struct Box {
+      int arr[4];
+      void Fill(int out[2]) {
+        out[0] = 7;
+        out[1] = 8;
+      }
+    };
+    int my_package() {
+      Box b = {{1, 2, 3, 4}};
+      int* p = &b.arr[1];
+      b.Fill(p);
+      return b.arr[1];
+    })";
+
+  EXPECT_THAT(
+      SourceToIr(content).status(),
+      absl_testing::StatusIs(
+          absl::StatusCode::kUnimplemented,
+          testing::HasSubstr("parameter 'out' aliases mutable 'this'")));
+}
+
+TEST_F(TranslatorPointerTest, MethodArraySliceOverlappingThisElementRejected) {
+  const std::string content = R"(
+    struct Item {
+      int v;
+      void Update(Item slice[2]) {
+        slice[0].v += 1;
+        slice[1].v += 2;
+      }
+    };
+    int my_package() {
+      Item arr[4] = {{10}, {20}, {30}, {40}};
+      arr[1].Update(&arr[0]);
+      return arr[1].v;
+    })";
+
+  EXPECT_THAT(
+      SourceToIr(content).status(),
+      absl_testing::StatusIs(
+          absl::StatusCode::kUnimplemented,
+          testing::HasSubstr("parameter 'slice' aliases mutable 'this'")));
+}
+
+TEST_F(TranslatorPointerTest, MethodArraySliceDisjointFromThisElementAllowed) {
+  const std::string content = R"(
+    struct Item {
+      int v;
+      void Update(Item slice[2]) {
+        v += 5;
+        slice[0].v += 1;
+        slice[1].v += 2;
+      }
+    };
+    int my_package() {
+      Item arr[4] = {{10}, {20}, {30}, {40}};
+      arr[2].Update(&arr[0]);
+      return arr[0].v + arr[1].v + arr[2].v + arr[3].v;
+    })";
+
+  Run({}, 11 + 22 + 35 + 40, content);
+}
+
+TEST_F(TranslatorPointerTest, MethodDynamicSliceSameIndexAsThisRejected) {
+  const std::string content = R"(
+    struct Item {
+      int v;
+      void Update(Item slice[2]) {
+        slice[0].v += 1;
+        slice[1].v += 2;
+      }
+    };
+    int my_package(int i) {
+      Item arr[4] = {{10}, {20}, {30}, {40}};
+      arr[i].Update(&arr[i]);
+      return arr[0].v;
+    })";
+
+  EXPECT_THAT(
+      SourceToIr(content).status(),
+      absl_testing::StatusIs(
+          absl::StatusCode::kUnimplemented,
+          testing::HasSubstr("parameter 'slice' aliases mutable 'this'")));
+}
+
+TEST_F(TranslatorPointerTest, MethodTernaryRefMaybeAliasingMemberRejected) {
+  const std::string content = R"(
+    struct Box {
+      int a;
+      void Set(int& out) { out = 9; }
+    };
+    int my_package(bool cond) {
+      Box b = {1};
+      int local = 2;
+      int& r = cond ? b.a : local;
+      b.Set(r);
+      return b.a + local;
+    })";
+
+  EXPECT_THAT(
+      SourceToIr(content).status(),
+      absl_testing::StatusIs(
+          absl::StatusCode::kUnimplemented,
+          testing::HasSubstr("parameter 'out' may alias mutable 'this'")));
+}
+
+TEST_F(TranslatorPointerTest, MethodDirectTernaryPointerSliceAliasRejected) {
+  const std::string content = R"(
+    struct Box {
+      int arr[2];
+      void Fill(int out[2]) {
+        out[0] = 7;
+        out[1] = 8;
+      }
+    };
+    int my_package(bool cond) {
+      Box b = {{1, 2}};
+      int local[2] = {3, 4};
+      b.Fill(cond ? &b.arr[0] : &local[0]);
+      return b.arr[0] + local[0];
+    })";
+
+  EXPECT_THAT(
+      SourceToIr(content).status(),
+      absl_testing::StatusIs(
+          absl::StatusCode::kUnimplemented,
+          testing::HasSubstr("parameter 'out' may alias mutable 'this'")));
+}
+
+TEST_F(TranslatorPointerTest, MethodTernaryRefConstantFalseAliasAllowed) {
+  const std::string content = R"(
+    struct Box {
+      int a;
+      void Set(int& out) {
+        a += 3;
+        out = 9;
+      }
+    };
+    int my_package() {
+      Box b = {1};
+      int local = 2;
+      int& r = false ? b.a : local;
+      b.Set(r);
+      return b.a + local;
+    })";
+
+  Run({}, 4 + 9, content);
+}
+
+TEST_F(TranslatorPointerTest, MethodTernaryMutuallyExclusiveThisAndParam) {
+  const std::string content = R"(
+    struct Item {
+      int v;
+      void Add(Item& other) {
+        v += 10;
+        other.v += 1;
+      }
+    };
+    int my_package(bool c) {
+      Item x = {100};
+      Item y = {200};
+      Item& lhs = c ? x : y;
+      Item& rhs = c ? y : x;
+      lhs.Add(rhs);
+      return x.v * 1000 + y.v;
+    })";
+
+  Run({{"c", 1}}, 110 * 1000 + 201, content);
+  Run({{"c", 0}}, 101 * 1000 + 210, content);
+}
+
+TEST_F(TranslatorPointerTest, MethodTernarySelfContradictoryAliasAllowed) {
+  const std::string content = R"(
+    struct Box {
+      int v;
+      void Set(int& out) {
+        v += 10;
+        out = 9;
+      }
+    };
+    int my_package(bool c) {
+      Box x = {1};
+      int local = 2;
+      int& r1 = c ? x.v : local;
+      int& r2 = c ? local : r1;
+      x.Set(r2);
+      return x.v * 100 + local;
+    })";
+
+  Run({{"c", 0}}, 1109, content);
+  Run({{"c", 1}}, 1109, content);
+}
+
+TEST_F(TranslatorPointerTest, MethodSliceSubscriptDisjointFieldAllowed) {
+  const std::string content = R"(
+    struct Item {
+      int v;
+      void Set(int& out) {
+        v += 10;
+        out = 9;
+      }
+    };
+    int my_package() {
+      Item arr[2] = {{1}, {2}};
+      (&arr[0])[0].Set(arr[1].v);
+      return arr[0].v * 100 + arr[1].v;
+    })";
+
+  Run({}, 1109, content);
+}
+
+TEST_F(TranslatorPointerTest, MethodSliceSubscriptDisjointElementAllowed) {
+  const std::string content = R"(
+    struct Item {
+      int v;
+      void Set(Item& out) {
+        v += 10;
+        out.v = 9;
+      }
+    };
+    int my_package() {
+      Item arr[2] = {{1}, {2}};
+      (&arr[0])[0].Set(arr[1]);
+      return arr[0].v * 100 + arr[1].v;
+    })";
+
+  Run({}, 1109, content);
+}
+
+TEST_F(TranslatorPointerTest, MethodSliceSubscriptAliasingFieldRejected) {
+  const std::string content = R"(
+    struct Item {
+      int v;
+      void Set(int& out) { out = 9; }
+    };
+    int my_package() {
+      Item arr[2] = {{1}, {2}};
+      (&arr[0])[1].Set(arr[1].v);
+      return arr[1].v;
+    })";
+
+  EXPECT_THAT(
+      SourceToIr(content).status(),
+      absl_testing::StatusIs(
+          absl::StatusCode::kUnimplemented,
+          testing::HasSubstr("parameter 'out' aliases mutable 'this'")));
+}
+
+TEST_F(TranslatorPointerTest, MethodNestedSliceSubscriptAliasingFieldRejected) {
+  const std::string content = R"(
+    struct Item {
+      int v;
+      void Set(int& out) { out = 9; }
+    };
+    int my_package() {
+      Item arr[2] = {{1}, {2}};
+      (&(&arr[0])[0])[1].Set(arr[1].v);
+      return arr[1].v;
+    })";
+
+  EXPECT_THAT(
+      SourceToIr(content).status(),
+      absl_testing::StatusIs(
+          absl::StatusCode::kUnimplemented,
+          testing::HasSubstr("parameter 'out' aliases mutable 'this'")));
+}
+
+TEST_F(TranslatorPointerTest, MethodSliceSubscriptSameDynamicIndexRejected) {
+  const std::string content = R"(
+    struct Item {
+      int v;
+      void Set(int& out) { out = 9; }
+    };
+    int my_package(int i) {
+      Item arr[2] = {{1}, {2}};
+      (&arr[0])[i].Set(arr[i].v);
+      return arr[0].v;
+    })";
+
+  EXPECT_THAT(
+      SourceToIr(content).status(),
+      absl_testing::StatusIs(
+          absl::StatusCode::kUnimplemented,
+          testing::HasSubstr("parameter 'out' aliases mutable 'this'")));
+}
+
+TEST_F(TranslatorPointerTest, MethodSliceSubscript2DElementAliasRejected) {
+  const std::string content = R"(
+    struct Item {
+      int v;
+      void Set(Item& out) { out.v = 9; }
+    };
+    int my_package() {
+      Item arr[2][2] = {};
+      (&arr[0])[1][0].Set(arr[1][0]);
+      return arr[1][0].v;
+    })";
+
+  EXPECT_THAT(
+      SourceToIr(content).status(),
+      absl_testing::StatusIs(
+          absl::StatusCode::kUnimplemented,
+          testing::HasSubstr("parameter 'out' aliases mutable 'this'")));
+}
+
+TEST_F(TranslatorPointerTest, MethodSliceSubscript2DSliceAliasRejected) {
+  const std::string content = R"(
+    struct Item {
+      int v;
+      void Set(Item out[1]) { out[0].v = 9; }
+    };
+    int my_package() {
+      Item arr[2][2] = {};
+      (&arr[0])[1][0].Set(&arr[1][0]);
+      return arr[1][0].v;
+    })";
+
+  EXPECT_THAT(
+      SourceToIr(content).status(),
+      absl_testing::StatusIs(
+          absl::StatusCode::kUnimplemented,
+          testing::HasSubstr("parameter 'out' aliases mutable 'this'")));
+}
+
+TEST_F(TranslatorPointerTest, MethodHighBitSliceSubscript2DAliasRejected) {
+  const std::string content = R"(
+    struct Item {
+      int v;
+      void Set(Item& out) { out.v = 9; }
+    };
+    int my_package() {
+      Item arr[130][2] = {};
+      unsigned char u = 128;
+      (&arr[u])[1][0].Set(arr[1][0]);
+      return arr[1][0].v;
+    })";
+
+  EXPECT_THAT(
+      SourceToIr(content).status(),
+      absl_testing::StatusIs(
+          absl::StatusCode::kUnimplemented,
+          testing::HasSubstr("parameter 'out' may alias mutable 'this'")));
+}
+
+TEST_F(TranslatorPointerTest, MethodHighBitSliceSubscriptSiblingFieldRejected) {
+  const std::string content = R"(
+    struct Sub {
+      int x;
+      void Set(int& out) { out = 9; }
+    };
+    struct Pair {
+      Sub a;
+      int b;
+    };
+    int my_package() {
+      Pair arr[129] = {};
+      unsigned char u = 128;
+      (&arr[u])[0].a.Set(arr[0].b);
+      return arr[0].b;
+    })";
+
+  EXPECT_THAT(
+      SourceToIr(content).status(),
+      absl_testing::StatusIs(
+          absl::StatusCode::kUnimplemented,
+          testing::HasSubstr("parameter 'out' may alias mutable 'this'")));
+}
+
+TEST_F(TranslatorPointerTest, MethodHighBitSliceParamMayAliasRejected) {
+  const std::string content = R"(
+    struct Item {
+      int v;
+      void Update(Item slice[2]) {
+        slice[0].v += 1;
+        slice[1].v += 2;
+      }
+    };
+    int my_package() {
+      Item arr[130] = {};
+      unsigned char u = 128;
+      arr[0].Update(&arr[u]);
+      return arr[0].v;
+    })";
+
+  EXPECT_THAT(
+      SourceToIr(content).status(),
+      absl_testing::StatusIs(
+          absl::StatusCode::kUnimplemented,
+          testing::HasSubstr("parameter 'slice' may alias mutable 'this'")));
 }
 
 }  // namespace
