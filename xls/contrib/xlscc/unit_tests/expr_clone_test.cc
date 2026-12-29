@@ -15,6 +15,7 @@
 #include "xls/contrib/xlscc/expr_clone.h"
 
 #include "gtest/gtest.h"
+#include "absl/status/status.h"
 #include "clang/include/clang/AST/Expr.h"
 #include "clang/include/clang/AST/ExprCXX.h"
 #include "clang/include/clang/Basic/LLVM.h"

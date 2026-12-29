@@ -185,6 +185,7 @@ cc_test(
         "//xls/ir:ir_test_base",
         "//xls/ir:value",
         "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_matchers",
         "@abseil-cpp//absl/status:statusor",
         "@googletest//:gtest",
         "@z3//:api",

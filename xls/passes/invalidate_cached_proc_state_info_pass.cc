@@ -15,6 +15,7 @@
 #include "xls/passes/invalidate_cached_proc_state_info_pass.h"
 
 #include "absl/status/status.h"
+#include "absl/status/statusor.h"
 #include "xls/common/status/status_macros.h"
 #include "xls/ir/proc.h"
 #include "xls/passes/cached_state_element_query_engine.h"

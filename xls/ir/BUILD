@@ -563,6 +563,7 @@ cc_library(
         ":value",
         ":value_utils",
         "@abseil-cpp//absl/log:check",
+        "@abseil-cpp//absl/strings",
         "@abseil-cpp//absl/strings:str_format",
     ],
 )
@@ -579,6 +580,7 @@ cc_library(
         ":value",
         ":value_utils",
         "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/strings",
         "@abseil-cpp//absl/strings:str_format",
     ],
 )

@@ -108,6 +108,7 @@ cc_test(
         "//xls/simulation:module_testbench_thread",
         "//xls/simulation:verilog_test_base",
         "@abseil-cpp//absl/container:flat_hash_map",
+        "@abseil-cpp//absl/status:status_matchers",
         "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/types:span",
         "@googletest//:gtest",
