@@ -324,7 +324,8 @@ TEST(XlsCApiTest, VastGenerateLoopElementwiseAssignment) {
   input wire [7:0] in,
   output wire [7:0] out
 );
-  for (genvar i = 0; i < 8; i = i + 1) begin : gen
+  genvar i;
+  for (i = 0; i < 8; i = i + 1) begin : gen
     assign out[i] = in[i];
 
     // This is a comment.
@@ -2583,7 +2584,8 @@ TEST(XlsCApiTest, VastGenerateLoopWithAlwaysBlocks) {
   const std::string_view kWantEmitted = R"(module top(
   input wire clk
 );
-  for (genvar i = 0; i < 8; i = i + 1) begin : gen
+  genvar i;
+  for (i = 0; i < 8; i = i + 1) begin : gen
     always_comb begin end
     always_ff @ (posedge clk) begin end
   end
@@ -2639,10 +2641,12 @@ endmodule
 
 TEST(XlsCApiTest, VastNestedGenerateLoops) {
   const std::string_view kWantEmitted = R"(module top;
+  genvar i;
   wire [3:0][2:0] src;
   wire [3:0][2:0] dst;
-  for (genvar i = 0; i < 4; i = i + 1) begin : outer
-    for (genvar j = 0; j < 3; j = j + 1) begin : inner
+  for (i = 0; i < 4; i = i + 1) begin : outer
+    genvar j;
+    for (j = 0; j < 3; j = j + 1) begin : inner
       assign dst[i][j] = src[i][j];
     end
   end

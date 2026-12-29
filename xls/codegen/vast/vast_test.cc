@@ -3056,8 +3056,7 @@ TEST_P(VastTest, SimpleGenerateLoop) {
   generate_loop->Add<InlineVerilogStatement>(si, "inline_verilog_statement;");
 
   LineInfo line_info;
-  EXPECT_EQ(m->Emit(&line_info),
-            R"(module top(
+  const std::string_view expected = UseSystemVerilog() ? R"(module top(
   input wire [31:0] my_input,
   output wire [31:0] my_output
 );
@@ -3068,7 +3067,21 @@ TEST_P(VastTest, SimpleGenerateLoop) {
     //
     inline_verilog_statement;
   end
-endmodule)");
+endmodule)"
+                                                       : R"(module top(
+  input wire [31:0] my_input,
+  output wire [31:0] my_output
+);
+  genvar i;
+  for (i = 0; i < 32; i = i + 1) begin : gen_loop
+    assign my_output[i] = my_input[i];
+
+    // This is a comment.
+    //
+    inline_verilog_statement;
+  end
+endmodule)";
+  EXPECT_EQ(m->Emit(&line_info), expected);
 }
 
 TEST_P(VastTest, NestedGenerateLoop) {
@@ -3095,14 +3108,51 @@ TEST_P(VastTest, NestedGenerateLoop) {
       f.Make<Index>(si, f.Make<Index>(si, src, i), j));
 
   LineInfo line_info;
-  EXPECT_EQ(m->Emit(&line_info),
-            R"(module top;
+  const std::string_view expected = UseSystemVerilog() ? R"(module top;
   wire [3:0][2:0][0:0] src;
   wire [3:0][2:0][0:0] dst;
   for (genvar i = 0; i < 4; i = i + 1) begin : outer
     for (genvar j = 0; j < 3; j = j + 1) begin : inner
       assign dst[i][j] = src[i][j];
     end
+  end
+endmodule)"
+                                                       : R"(module top;
+  genvar i;
+  wire [3:0][2:0][0:0] src;
+  wire [3:0][2:0][0:0] dst;
+  for (i = 0; i < 4; i = i + 1) begin : outer
+    genvar j;
+    for (j = 0; j < 3; j = j + 1) begin : inner
+      assign dst[i][j] = src[i][j];
+    end
+  end
+endmodule)";
+  EXPECT_EQ(m->Emit(&line_info), expected);
+  EXPECT_EQ(line_info.LookupNode(outer_loop).value(),
+            std::vector<LineSpan>{UseSystemVerilog() ? LineSpan(3, 7)
+                                                     : LineSpan(4, 9)});
+}
+
+TEST(VastVerilogTest, ReuseGenvarAcrossModuleSections) {
+  VerilogFile f(FileType::kVerilog);
+  const SourceInfo si;
+  Module* m = f.AddModule("top", si);
+  auto* cond = m->Add<ModuleConditionalDirective>(
+      si, ConditionalDirectiveKind::kIfdef, "ENABLE");
+  auto* zero = f.PlainLiteral(0, si);
+  auto* limit = f.PlainLiteral(4, si);
+  cond->consequent()->Add<GenerateLoop>(si, "i", zero, limit, "first");
+  auto* section = m->Add<ModuleSection>(si);
+  section->Add<GenerateLoop>(si, "i", zero, limit, "second");
+
+  EXPECT_EQ(m->Emit(nullptr), R"(module top;
+  genvar i;
+  `ifdef ENABLE
+  for (i = 0; i < 4; i = i + 1) begin : first
+  end
+  `endif  // ENABLE
+  for (i = 0; i < 4; i = i + 1) begin : second
   end
 endmodule)");
 }
