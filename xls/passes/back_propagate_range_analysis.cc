@@ -156,21 +156,18 @@ class BackPropagate : public DfsVisitorWithDefault {
   absl::Status HandleNaryOr(NaryOp* or_op) final { return UnifyAndLike(or_op); }
   absl::Status HandleConcat(Concat* concat) final {
     IntervalSet end_intervals = GetIntervals(concat);
-    if (!end_intervals.IsPrecise()) {
-      // TODO: allight - Technically we can get some stuff from this (especially
-      // around the higher bits) but it seems unlikely we'd get much of worth
-      // since range-representation is not very good at representing individual
-      // bits.
+    if (end_intervals.IsEmpty() || end_intervals.IsMaximal()) {
       return absl::OkStatus();
     }
     int64_t bit_off = 0;
-    Bits real_value = *end_intervals.GetPreciseValue();
-    for (int64_t i = 0; i < concat->operand_count(); ++i) {
-      Node* operand = concat->operand(concat->operand_count() - (i + 1));
-      int64_t operand_width = operand->GetType()->GetFlatBitCount();
-      XLS_RETURN_IF_ERROR(MergeIn(
-          operand,
-          IntervalSet::Precise(real_value.Slice(bit_off, operand_width))));
+    for (int64_t i = concat->operand_count() - 1; i >= 0; --i) {
+      Node* operand = concat->operand(i);
+      int64_t operand_width = operand->BitCountOrDie();
+      IntervalSet op_intervals =
+          interval_ops::BitSlice(end_intervals, bit_off, operand_width);
+      if (!op_intervals.IsMaximal()) {
+        XLS_RETURN_IF_ERROR(MergeIn(operand, op_intervals));
+      }
       bit_off += operand_width;
     }
     return absl::OkStatus();
@@ -184,43 +181,49 @@ class BackPropagate : public DfsVisitorWithDefault {
   }
 
   absl::Status HandleBitSlice(BitSlice* slice) final {
-    int64_t input_bitcount = slice->operand(0)->BitCountOrDie();
-    // We want to recognize the pattern where a bit-slice is used to strength
-    // reduce a comparison to a equality check on the high bits of a value.
-    //
-    // Eg:
-    //   x:10 >= 512:10  ->  bit_slice(x, 9, 1) == 1  or
-    //   x:10 <  512:10  ->  bit_slice(x, 9, 1) == 0
-    //
-    // This means we can only proceed if we have a slice of the high bits of a
-    // value.
-    //
-    // Technically we can get information even if the slice doesn't look like
-    // this but the intervals will be so fractured little interesting knowledge
-    // would be gained.
-    //
-    // TODO(allight): We can do a lot more precise reasoning here than we do
-    // especialy if the slice has a known value.  This is a small but impactful
-    // first step however.
-    if (slice->start() == 0 ||
-        slice->width() + slice->start() != input_bitcount) {
-      // Doesn't give information we can push back up.
+    Node* operand = slice->operand(0);
+    int64_t input_bitcount = operand->BitCountOrDie();
+    IntervalSet slice_intervals = GetIntervals(slice);
+    if (slice->width() == 0 || slice_intervals.IsEmpty() ||
+        slice_intervals.IsMaximal()) {
       return absl::OkStatus();
     }
-    IntervalSet slice_intervals = GetIntervals(slice);
-    if (slice_intervals.IsPrecise() && slice_intervals.CoversZero()) {
-      // Implies that operand must be < 1<<slice.start().
-      return MergeIn(
-          slice->operand(0),
-          IntervalSet::Of(
-              {Interval::Maximal(slice->start()).ZeroExtend(input_bitcount)}));
+    int64_t lo_width = slice->start();
+    int64_t hi_start = slice->start() + slice->width();
+    int64_t hi_width = input_bitcount - hi_start;
+
+    // Appending a maximal low suffix is exact for any IntervalSet.
+    IntervalSet body =
+        lo_width > 0 ? interval_ops::Concat(
+                           {slice_intervals, IntervalSet::Maximal(lo_width)})
+                     : slice_intervals;
+    if (hi_width == 0) {
+      return MergeIn(operand, body);
     }
-    if (!slice_intervals.CoversZero()) {
-      // Implies that operand must be >= 1<<slice.start().
-      return MergeIn(
-          slice->operand(0),
-          IntervalSet::Complement(IntervalSet::Of(
-              {Interval::Maximal(slice->start()).ZeroExtend(input_bitcount)})));
+
+    // For non-MSB slices, enumerate the known high prefix values when fixed
+    // (e.g., known leading zeros/ones) or spanning at most two values (e.g., a
+    // single unknown bit above the slice).
+    constexpr int64_t kMaxHighPrefixValues = 2;
+    constexpr int64_t kMaxSliceSegments = 16;
+    IntervalSet hi =
+        interval_ops::BitSlice(GetIntervals(operand), hi_start, hi_width);
+    if (hi.IsEmpty()) {
+      return absl::OkStatus();
+    }
+    std::optional<int64_t> hi_size = hi.Size();
+    if (!hi_size.has_value() || *hi_size > kMaxHighPrefixValues) {
+      return absl::OkStatus();
+    }
+    IntervalSet combined(input_bitcount);
+    for (const Bits& prefix : hi.Values()) {
+      combined = IntervalSet::Combine(
+          combined, interval_ops::Concat({IntervalSet::Precise(prefix), body}));
+    }
+    combined =
+        interval_ops::MinimizeIntervals(std::move(combined), kMaxSliceSegments);
+    if (!combined.IsMaximal()) {
+      return MergeIn(operand, combined);
     }
     return absl::OkStatus();
   }

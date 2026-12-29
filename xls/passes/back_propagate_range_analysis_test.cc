@@ -593,5 +593,139 @@ TEST_F(BackPropagateRangeAnalysisTest, BitsliceComparisonGt) {
           Pair(slice.node(), IntervalSet::Precise(UBits(0, 29)))));
 }
 
+TEST_F(BackPropagateRangeAnalysisTest, BitSliceStartZeroWithKnownPrefix) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue param = fb.Param("param", p->GetBitsType(4));
+  // x is in [0x50, 0x5F], so its high 4 bits are known to be 0x5.
+  BValue x = fb.Add(fb.ZeroExtend(param, 8), fb.Literal(UBits(0x50, 8)));
+  BValue slice = fb.BitSlice(x, 0, 4);
+  BValue cmp = fb.UGt(slice, fb.Literal(UBits(7, 4)));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  RangeQueryEngine qe;
+  XLS_ASSERT_OK(qe.Populate(f).status());
+  XLS_ASSERT_OK_AND_ASSIGN(
+      auto results, PropagateOneGivenBackwards(qe, cmp.node(), UBits(1, 1)));
+  EXPECT_EQ(
+      results.at(x.node()),
+      IntervalSet::Of({Interval::Closed(UBits(0x58, 8), UBits(0x5F, 8))}));
+  EXPECT_EQ(results.at(param.node()),
+            IntervalSet::Of({Interval::Closed(UBits(8, 4), UBits(15, 4))}));
+}
+
+TEST_F(BackPropagateRangeAnalysisTest,
+       BitSliceStartZeroWithSingleUnknownHighBit) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(4));
+  BValue slice = fb.BitSlice(x, 0, 3);
+  BValue cmp = fb.UGt(slice, fb.Literal(UBits(4, 3)));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  RangeQueryEngine qe;
+  XLS_ASSERT_OK(qe.Populate(f).status());
+  XLS_ASSERT_OK_AND_ASSIGN(
+      auto results, PropagateOneGivenBackwards(qe, cmp.node(), UBits(1, 1)));
+  EXPECT_EQ(results.at(x.node()),
+            IntervalSet::Of({Interval::Closed(UBits(5, 4), UBits(7, 4)),
+                             Interval::Closed(UBits(13, 4), UBits(15, 4))}));
+}
+
+TEST_F(BackPropagateRangeAnalysisTest,
+       BitSliceStartZeroBailsOutAboveHighPrefixCap) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue raw = fb.Param("raw", p->GetBitsType(5));
+  // x in [0, 23], so bits [4:3] take 3 values ({0, 1, 2}) — above the cap of 2.
+  BValue x = fb.UMod(raw, fb.Literal(UBits(24, 5)));
+  BValue slice = fb.BitSlice(x, 0, 3);
+  BValue cmp = fb.UGt(slice, fb.Literal(UBits(4, 3)));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  RangeQueryEngine qe;
+  XLS_ASSERT_OK(qe.Populate(f).status());
+  XLS_ASSERT_OK_AND_ASSIGN(
+      auto results, PropagateOneGivenBackwards(qe, cmp.node(), UBits(1, 1)));
+  EXPECT_FALSE(results.contains(x.node()));
+}
+
+TEST_F(BackPropagateRangeAnalysisTest, BitSliceHighGeneralRange) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(8));
+  BValue slice = fb.BitSlice(x, 4, 4);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  RangeQueryEngine qe;
+  XLS_ASSERT_OK(qe.Populate(f).status());
+  XLS_ASSERT_OK_AND_ASSIGN(
+      auto results,
+      PropagateGivensBackwards(
+          qe, f,
+          {{slice.node(),
+            IntervalSet::Of({Interval::Closed(UBits(2, 4), UBits(3, 4))})}}));
+  EXPECT_EQ(
+      results.at(x.node()),
+      IntervalSet::Of({Interval::Closed(UBits(0x20, 8), UBits(0x3F, 8))}));
+}
+
+TEST_F(BackPropagateRangeAnalysisTest, BitSliceMiddleWithKnownPrefix) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue param = fb.Param("param", p->GetBitsType(4));
+  // x is in [0x20, 0x2F], so bits [5:4] are known to be 0b10.
+  BValue x = fb.Add(fb.ZeroExtend(param, 6), fb.Literal(UBits(0x20, 6)));
+  BValue slice = fb.BitSlice(x, 2, 2);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  RangeQueryEngine qe;
+  XLS_ASSERT_OK(qe.Populate(f).status());
+  XLS_ASSERT_OK_AND_ASSIGN(
+      auto results, PropagateOneGivenBackwards(qe, slice.node(), UBits(3, 2)));
+  EXPECT_EQ(
+      results.at(x.node()),
+      IntervalSet::Of({Interval::Closed(UBits(0x2C, 6), UBits(0x2F, 6))}));
+}
+
+TEST_F(BackPropagateRangeAnalysisTest, ConcatNonPreciseInterval) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue a = fb.Param("a", p->GetBitsType(4));
+  BValue cc = fb.Concat({fb.Literal(UBits(0, 1)), a});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  RangeQueryEngine qe;
+  XLS_ASSERT_OK(qe.Populate(f).status());
+  XLS_ASSERT_OK_AND_ASSIGN(
+      auto results,
+      PropagateGivensBackwards(
+          qe, f,
+          {{cc.node(),
+            IntervalSet::Of({Interval::Closed(UBits(5, 5), UBits(10, 5))})}}));
+  EXPECT_EQ(results.at(a.node()),
+            IntervalSet::Of({Interval::Closed(UBits(5, 4), UBits(10, 4))}));
+}
+
+TEST_F(BackPropagateRangeAnalysisTest, ConcatMultiOperandNonPrecise) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue a = fb.Param("a", p->GetBitsType(4));
+  BValue b = fb.Param("b", p->GetBitsType(4));
+  BValue cc = fb.Concat({a, b});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  RangeQueryEngine qe;
+  XLS_ASSERT_OK(qe.Populate(f).status());
+  XLS_ASSERT_OK_AND_ASSIGN(
+      auto results, PropagateGivensBackwards(
+                        qe, f,
+                        {{cc.node(), IntervalSet::Of({Interval::Closed(
+                                         UBits(0x20, 8), UBits(0x3F, 8))})}}));
+  EXPECT_EQ(results.at(a.node()),
+            IntervalSet::Of({Interval::Closed(UBits(2, 4), UBits(3, 4))}));
+  EXPECT_FALSE(results.contains(b.node()));
+}
+
 }  // namespace
 }  // namespace xls
