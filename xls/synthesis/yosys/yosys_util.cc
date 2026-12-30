@@ -15,7 +15,9 @@
 
 #include "xls/synthesis/yosys/yosys_util.h"
 
+#include <cmath>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -100,7 +102,8 @@ absl::StatusOr<YosysSynthesisStatistics> ParseYosysJsonOutput(
   return stats;
 }
 
-absl::StatusOr<STAStatistics> ParseOpenSTAOutput(std::string_view sta_output) {
+absl::StatusOr<std::optional<STAStatistics>> ParseOpenSTAOutput(
+    std::string_view sta_output) {
   STAStatistics stats;
 
   std::string clk_period_ps;
@@ -108,9 +111,16 @@ absl::StatusOr<STAStatistics> ParseOpenSTAOutput(std::string_view sta_output) {
   float tmp_float = 0.0;
   std::string slack_ps;
   bool period_ok = false, slack_ok = false;
+  bool infinite_frequency = false;
+  bool infinite_slack = false;
+  bool no_paths = false;
 
   static constexpr LazyRE2 clk_period_regex = {
       .pattern_ = R"(op_clk period_min = (\d+\.\d+) fmax = (\d+\.\d+))"};
+  static constexpr LazyRE2 infinite_frequency_regex = {
+      .pattern_ = R"(op_clk period_min = 0\.0+ fmax = (?i:inf))"};
+  static constexpr LazyRE2 infinite_slack_regex = {
+      .pattern_ = R"(worst slack(?: max)? (?i:inf))"};
   static constexpr LazyRE2 slack_regex = {
       .pattern_ = R"(^(?:worst slack(?: max)?) (-?\d+.\d+))"};
 
@@ -124,22 +134,37 @@ absl::StatusOr<STAStatistics> ParseOpenSTAOutput(std::string_view sta_output) {
 
     if (RE2::PartialMatch(line, *clk_period_regex, &clk_period_ps, &freq_mhz)) {
       XLS_RET_CHECK(absl::SimpleAtof(clk_period_ps, &stats.period_ps));
+      XLS_RET_CHECK(std::isfinite(stats.period_ps) && stats.period_ps > 0.0f)
+          << "Invalid clock period in OpenSTA output: " << line;
       stats.max_frequency_hz = static_cast<int64_t>(
           1e12 / stats.period_ps);  // use clk in ps for accuracy
       period_ok = true;
-    }
-
-    if (RE2::PartialMatch(line, *slack_regex, &slack_ps)) {
+    } else if (RE2::FullMatch(line, *infinite_frequency_regex)) {
+      infinite_frequency = true;
+    } else if (RE2::PartialMatch(line, *slack_regex, &slack_ps)) {
       XLS_RET_CHECK(absl::SimpleAtof(slack_ps, &tmp_float));
+      XLS_RET_CHECK(std::isfinite(tmp_float))
+          << "Invalid slack in OpenSTA output: " << line;
       stats.slack_ps = static_cast<int64_t>(tmp_float);
       // ensure that negative slack (even small) is reported as negative!
       if (tmp_float < 0.0 && stats.slack_ps == 0) {
         stats.slack_ps = -1;
       }
       slack_ok = true;
+    } else if (RE2::FullMatch(line, *infinite_slack_regex)) {
+      infinite_slack = true;
+    } else if (line == "No paths found.") {
+      no_paths = true;
     }
   }
-  bool opensta_ok = period_ok && slack_ok;
+  // Synthesis can fold the whole cut to a constant. There is then no
+  // finite frequency or slack to report.
+  if (!period_ok && !slack_ok && infinite_frequency && infinite_slack &&
+      no_paths) {
+    return std::nullopt;
+  }
+  bool opensta_ok = period_ok && slack_ok && !infinite_frequency &&
+                    !infinite_slack && !no_paths;
   XLS_RET_CHECK(opensta_ok) << "\"Problem parsing results from OpenSTA. "
                                "OpenSTA may have exited unexpectedly.\"";
 

@@ -16,6 +16,7 @@
 #define XLS_SYNTHESIS_YOSYS_YOSYS_UTIL_H_
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -47,14 +48,16 @@ struct YosysSynthesisStatistics {
 absl::StatusOr<YosysSynthesisStatistics> ParseYosysJsonOutput(
     std::string_view json_content);
 
-// Parses the given strings output of STA and returns information about the
-// results.
 struct STAStatistics {
   float period_ps;
   int64_t max_frequency_hz;
   int64_t slack_ps;
 };
-absl::StatusOr<STAStatistics> ParseOpenSTAOutput(std::string_view sta_output);
+
+// Returns std::nullopt for a complete OpenSTA report with no timing paths.
+// Incomplete reports are errors.
+absl::StatusOr<std::optional<STAStatistics>> ParseOpenSTAOutput(
+    std::string_view sta_output);
 
 }  // namespace synthesis
 }  // namespace xls
