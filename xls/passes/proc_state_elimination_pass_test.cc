@@ -452,6 +452,53 @@ TEST_F(BaseProcStateEliminationPassTest, ProcWithWriteNoReads) {
   EXPECT_THAT(proc->StateElements(), ElementsAre(m::StateElement("live")));
 }
 
+TEST_F(BaseProcStateEliminationPassTest,
+       PredicatedStateReadPreservesPredicateStateElement) {
+  auto p = CreatePackage();
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * out, p->CreateStreamingChannel("out", ChannelOps::kSendOnly,
+                                               p->GetBitsType(32)));
+  ProcBuilder pb(TestName(), p.get());
+  BStateElement pred_elem = pb.StateElement("pred", Value(UBits(1, 1)));
+  BValue pred = pb.StateRead(pred_elem);
+  pb.Next(pred_elem, pb.Not(pred));
+
+  BStateElement data_elem = pb.StateElement("data", Value(UBits(42, 32)));
+  BValue data = pb.StateRead(data_elem, /*predicate=*/pred);
+  pb.Next(data_elem, pb.Add(data, pb.Literal(UBits(1, 32))));
+  pb.Send(out, pb.Literal(Value::Token()), data);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+
+  EXPECT_THAT(Run(p.get()), IsOkAndHolds(false));
+  EXPECT_THAT(
+      proc->StateElements(),
+      UnorderedElementsAre(m::StateElement("pred"), m::StateElement("data")));
+}
+
+TEST_F(BaseProcStateEliminationPassTest,
+       PredicatedStateReadUsedOnlyByNextPreservesPredicateStateElement) {
+  auto p = CreatePackage();
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * out, p->CreateStreamingChannel("out", ChannelOps::kSendOnly,
+                                               p->GetBitsType(32)));
+  ProcBuilder pb(TestName(), p.get());
+  BStateElement pred_elem = pb.StateElement("pred", Value(UBits(1, 1)));
+  BValue pred = pb.StateRead(pred_elem);
+  pb.Next(pred_elem, pb.Not(pred));
+
+  BStateElement data_elem = pb.StateElement("data", Value(UBits(0, 32)));
+  BValue data_unpred = pb.StateRead(data_elem);
+  BValue data_pred = pb.StateRead(data_elem, /*predicate=*/pred);
+  pb.Next(data_pred, pb.Literal(UBits(42, 32)));
+  pb.Send(out, pb.Literal(Value::Token()), data_unpred);
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+
+  EXPECT_THAT(Run(p.get()), IsOkAndHolds(false));
+  EXPECT_THAT(
+      proc->StateElements(),
+      UnorderedElementsAre(m::StateElement("pred"), m::StateElement("data")));
+}
+
 INSTANTIATE_TEST_SUITE_P(NextValueTypes, ProcStateEliminationPassTest,
                          testing::Values(NextValueType::kNextStateVector,
                                          NextValueType::kNextValueNodes),
