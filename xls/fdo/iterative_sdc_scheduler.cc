@@ -412,7 +412,8 @@ absl::StatusOr<ScheduleCycleMap> ScheduleByIterativeSDC(
   XLS_ASSIGN_OR_RETURN(ScheduleGraph graph,
                        ScheduleGraph::Create(f, dead_after_synthesis));
   for (int64_t i = 0; i < options.iteration_number; ++i) {
-    IterativeSDCSchedulingModel model(graph, delay_manager);
+    IterativeSDCSchedulingModel model(graph, delay_manager,
+                                      options.worst_case_throughput);
 
     for (const SchedulingConstraint& constraint : constraints) {
       XLS_RETURN_IF_ERROR(model.AddSchedulingConstraint(constraint));

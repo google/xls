@@ -412,7 +412,8 @@ absl::Status HandleScheduleFailure(
 absl::StatusOr<PipelineSchedule> RunIterativeSDCSchedule(
     FunctionBase* f, const SchedulingOptions& options, int64_t clock_period_ps,
     const DelayEstimator& delay_estimator,
-    const synthesis::Synthesizer* synthesizer) {
+    const synthesis::Synthesizer* synthesizer,
+    std::optional<int64_t> worst_case_throughput) {
   if (!options.clock_period_ps().has_value()) {
     return absl::UnimplementedError(
         "Iterative SDC scheduling is only supported when a clock period is "
@@ -421,6 +422,7 @@ absl::StatusOr<PipelineSchedule> RunIterativeSDCSchedule(
 
   IterativeSDCSchedulingOptions isdc_options;
   isdc_options.synthesizer = synthesizer;
+  isdc_options.worst_case_throughput = worst_case_throughput;
   isdc_options.iteration_number = options.fdo_iteration_number();
   isdc_options.delay_driven_path_number =
       options.fdo_delay_driven_path_number();
@@ -852,18 +854,8 @@ absl::StatusOr<PipelineSchedule> RunPipelineScheduleInternal(
 
   // TODO(allight): Rewrite FDO into the scheduler API.
   if (options.use_fdo() && options.strategy() == SchedulingStrategy::SDC) {
-    if (f->IsProc()) {
-      XLS_RET_CHECK_EQ(f->AsProcOrDie()->GetInitiationInterval().has_value(),
-                       worst_case_throughput.has_value())
-          << " ii: " << f->AsProcOrDie()->GetInitiationInterval().value_or(-1)
-          << " wct: " << worst_case_throughput.value_or(-1);
-      if (worst_case_throughput) {
-        XLS_RET_CHECK_EQ(*f->AsProcOrDie()->GetInitiationInterval(),
-                         *worst_case_throughput);
-      }
-    }
     return RunIterativeSDCSchedule(f, options, clock_period_ps, delay_estimator,
-                                   synthesizer);
+                                   synthesizer, worst_case_throughput);
   } else if (options.use_fdo()) {
     return absl::InvalidArgumentError(
         "FDO is only supported with SDC strategy.");

@@ -40,6 +40,7 @@
 #include "xls/estimators/delay_model/delay_estimator.h"
 #include "xls/estimators/delay_model/delay_estimators.h"
 #include "xls/fdo/delay_manager.h"
+#include "xls/fdo/synthesizer.h"
 #include "xls/fuzzer/ir_fuzzer/ir_fuzz_domain.h"
 #include "xls/ir/bits.h"
 #include "xls/ir/channel.h"
@@ -3930,6 +3931,67 @@ TEST_F(PipelineScheduleTest,
           .worst_case_throughput(1)
           .arc_worst_case_throughput({{{"w0", "r0"}, 0}})
           .add_constraint(NodeInCycleConstraint(sum.node(), 2)));
+}
+
+class NoOpSynthesizer : public synthesis::Synthesizer {
+ public:
+  NoOpSynthesizer() : synthesis::Synthesizer("NoOpSynthesizer") {}
+
+  absl::StatusOr<int64_t> SynthesizeVerilogAndGetDelay(
+      std::string_view verilog_text,
+      std::string_view top_module_name) const override {
+    return absl::InternalError("Unexpected synthesis call");
+  }
+};
+
+TEST_F(PipelineScheduleTest, FdoSchedulesProcWithDefaultThroughput) {
+  XLS_ASSERT_OK_AND_ASSIGN(
+      LabeledFeedbackArcProc setup,
+      BuildLabeledFeedbackArcProc(std::nullopt, std::nullopt));
+  SchedulingOptions options;
+  options.clock_period_ps(10)
+      .use_fdo(true)
+      .fdo_iteration_number(2)
+      .fdo_delay_driven_path_number(0);
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      PipelineSchedule schedule,
+      RunPipelineScheduleWithFdo(setup.proc, TestDelayEstimator(), options,
+                                 NoOpSynthesizer()));
+  EXPECT_EQ(schedule.cycle(setup.next.node()),
+            schedule.cycle(setup.read.node()));
+}
+
+TEST_F(PipelineScheduleTest, FdoEnforcesProcThroughput) {
+  XLS_ASSERT_OK_AND_ASSIGN(
+      LabeledFeedbackArcProc setup,
+      BuildLabeledFeedbackArcProc(std::nullopt, std::nullopt));
+  // Pin the state update two cycles after the read. Only an interval of at
+  // least three cycles or unconstrained throughput can satisfy this schedule.
+  SchedulingOptions options;
+  options.pipeline_stages(3)
+      .clock_period_ps(10)
+      .use_fdo(true)
+      .fdo_iteration_number(2)
+      .fdo_delay_driven_path_number(0)
+      .add_constraint(NodeInCycleConstraint(setup.read.node(), 0))
+      .add_constraint(NodeInCycleConstraint(setup.next.node(), 2));
+
+  options.worst_case_throughput(2);
+  EXPECT_THAT(RunPipelineScheduleWithFdo(setup.proc, TestDelayEstimator(),
+                                         options, NoOpSynthesizer()),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("--worst_case_throughput=3")));
+  for (int64_t throughput : {0, 3}) {
+    options.worst_case_throughput(throughput);
+    XLS_ASSERT_OK_AND_ASSIGN(
+        PipelineSchedule schedule,
+        RunPipelineScheduleWithFdo(setup.proc, TestDelayEstimator(), options,
+                                   NoOpSynthesizer()));
+    EXPECT_EQ(
+        schedule.cycle(setup.next.node()) - schedule.cycle(setup.read.node()),
+        2);
+  }
 }
 
 struct FuzzDiffSpec {

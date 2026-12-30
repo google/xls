@@ -554,6 +554,7 @@ cc_test(
         "//xls/estimators/delay_model:delay_estimator",
         "//xls/estimators/delay_model:delay_estimators",
         "//xls/fdo:delay_manager",
+        "//xls/fdo:synthesizer",
         "//xls/fuzzer/ir_fuzzer:ir_fuzz_domain",
         "//xls/ir",
         "//xls/ir:bits",
