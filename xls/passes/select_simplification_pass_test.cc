@@ -14,17 +14,22 @@
 
 #include "xls/passes/select_simplification_pass.h"
 
+#include <algorithm>
+#include <cstdint>
 #include <optional>
 #include <ostream>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "xls/common/fuzzing/fuzztest.h"
+#include "absl/container/flat_hash_map.h"
 #include "absl/status/status_matchers.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/substitute.h"
 #include "xls/common/status/matchers.h"
 #include "xls/common/status/status_macros.h"
@@ -43,6 +48,7 @@
 #include "xls/ir/type.h"
 #include "xls/ir/value.h"
 #include "xls/ir/value_utils.h"
+#include "xls/passes/dce_pass.h"
 #include "xls/passes/optimization_pass.h"
 #include "xls/passes/pass_base.h"
 #include "xls/solvers/ir_equivalence_testutils.h"
@@ -54,6 +60,7 @@ namespace {
 
 using ::absl_testing::IsOk;
 using ::absl_testing::IsOkAndHolds;
+using ::testing::Contains;
 using ::testing::Eq;
 
 enum class AnalysisType {
@@ -68,27 +75,62 @@ std::ostream& operator<<(std::ostream& os, AnalysisType a) {
       return os << "Range";
   }
 }
+
+absl::StatusOr<bool> RunSelectSimplification(FunctionBase* f,
+                                             AnalysisType analysis,
+                                             int64_t opt_level = kMaxOptLevel) {
+  PassResults results;
+  OptimizationContext context;
+  OptimizationPassOptions options =
+      OptimizationPassOptions().WithOptLevel(opt_level);
+  if (analysis == AnalysisType::kTernary) {
+    SelectSimplificationPass tern_pass;
+    XLS_ASSIGN_OR_RETURN(bool changed, tern_pass.RunOnFunctionBase(
+                                           f, options, &results, context));
+    return changed;
+  }
+  SelectRangeSimplificationPass range_pass;
+  XLS_ASSIGN_OR_RETURN(bool changed, range_pass.RunOnFunctionBase(
+                                         f, options, &results, context));
+  return changed;
+}
+
+absl::StatusOr<bool> RunDce(FunctionBase* f) {
+  PassResults results;
+  OptimizationContext context;
+  DeadCodeEliminationPass dce_pass;
+  return dce_pass.RunOnFunctionBase(f, OptimizationPassOptions(), &results,
+                                    context);
+}
+
 class SelectSimplificationPassTest
     : public IrTestBase,
       public testing::WithParamInterface<AnalysisType> {
  protected:
-  absl::StatusOr<bool> Run(FunctionBase* f) {
-    PassResults results;
-    OptimizationContext context;
-    if (GetParam() == AnalysisType::kTernary) {
-      SelectSimplificationPass tern_pass;
-      XLS_ASSIGN_OR_RETURN(
-          bool changed, tern_pass.RunOnFunctionBase(
-                            f, OptimizationPassOptions(), &results, context));
-      return changed;
-    }
-    SelectRangeSimplificationPass range_pass;
-    XLS_ASSIGN_OR_RETURN(
-        bool changed, range_pass.RunOnFunctionBase(f, OptimizationPassOptions(),
-                                                   &results, context));
-    return changed;
+  absl::StatusOr<bool> Run(FunctionBase* f, int64_t opt_level = kMaxOptLevel) {
+    return RunSelectSimplification(f, GetParam(), opt_level);
   }
 };
+
+class BinarySelectParallelPolarityTest
+    : public IrTestBase,
+      public testing::WithParamInterface<std::tuple<AnalysisType, bool, bool>> {
+ protected:
+  AnalysisType analysis() const { return std::get<0>(GetParam()); }
+  bool true_base_in_c1() const { return std::get<1>(GetParam()); }
+  bool false_base_in_c1() const { return std::get<2>(GetParam()); }
+  absl::StatusOr<bool> Run(FunctionBase* f) {
+    return RunSelectSimplification(f, analysis());
+  }
+};
+
+std::string BinarySelectParallelPolarityTestName(
+    const testing::TestParamInfo<std::tuple<AnalysisType, bool, bool>>& info) {
+  const auto& [analysis, true_base_in_c1, false_base_in_c1] = info.param;
+  return absl::StrCat(analysis == AnalysisType::kTernary ? "Ternary" : "Range",
+                      "_", true_base_in_c1 ? "TrueC1" : "TrueC0", "_",
+                      false_base_in_c1 ? "FalseC1" : "FalseC0");
+}
 
 TEST_P(SelectSimplificationPassTest, BinaryTupleSelect) {
   auto p = CreatePackage();
@@ -2033,11 +2075,868 @@ TEST_P(SelectSimplificationPassTest, EmptyCasesSelectConstantSelector) {
   EXPECT_THAT(f->return_value(), m::Param("d"));
 }
 
+TEST_P(SelectSimplificationPassTest,
+       BinarySelectDepth1CommonCaseWithSelectBaseOnCase0) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  Type* u1 = p->GetBitsType(1);
+  Type* u4 = p->GetBitsType(4);
+  BValue sb = fb.Param("sb", u1);
+  BValue p0 = fb.Param("p0", u1);
+  BValue p1 = fb.Param("p1", u1);
+  BValue a = fb.Param("a", u4);
+  BValue b = fb.Param("b", u4);
+  BValue v = fb.Param("v", u4);
+  // Both case 0 (`base`) and case 1 (`inner`) are 2-way selects, and `inner`
+  // shares `base`. Previously, checking `case(0)` with `else if` skipped
+  // checking `case(1)`.
+  BValue base = fb.Select(sb, {a, b});
+  BValue inner = fb.Select(p1, {base, v});
+  fb.Select(p0, {base, inner});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent{f};
+
+  ASSERT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(),
+              m::Select(m::Nand(m::Param("p0"), m::Param("p1")),
+                        {m::Param("v"), base.node()}));
+}
+
+TEST_P(SelectSimplificationPassTest,
+       BinarySelectSameSelectorPrefersInPlaceCollapse) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  Type* u1 = p->GetBitsType(1);
+  Type* u4 = p->GetBitsType(4);
+  BValue p0 = fb.Param("p0", u1);
+  BValue v = fb.Param("v", u4);
+  BValue a = fb.Param("a", u4);
+  // Same-selector collapse should run before depth-1 common-case folding so no
+  // redundant `Or(p0, p0)` selector is created.
+  BValue inner = fb.Select(p0, {v, a});
+  fb.Select(p0, {inner, a});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent{f};
+
+  ASSERT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(),
+              m::Select(m::Param("p0"), {m::Param("v"), m::Param("a")}));
+  EXPECT_THAT(f->nodes(), Contains(m::Or()).Times(0));
+}
+
+TEST_P(BinarySelectParallelPolarityTest, EqualLeafDiamondMergesSelectors) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  Type* u1 = p->GetBitsType(1);
+  Type* u4 = p->GetBitsType(4);
+  BValue cond = fb.Param("cond", u1);
+  BValue a = fb.Param("a", u1);
+  BValue b = fb.Param("b", u1);
+  BValue base = fb.Param("base", u4);
+  BValue v = fb.Param("v", u4);
+  BValue on_true =
+      true_base_in_c1() ? fb.Select(a, {v, base}) : fb.Select(a, {base, v});
+  BValue on_false =
+      false_base_in_c1() ? fb.Select(b, {v, base}) : fb.Select(b, {base, v});
+  fb.Select(cond, {on_false, on_true});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent{f};
+
+  ASSERT_THAT(Run(f), IsOkAndHolds(true));
+  if (true_base_in_c1()) {
+    EXPECT_THAT(f->return_value(),
+                m::Select(m::Select(), {m::Param("v"), m::Param("base")}));
+  } else {
+    EXPECT_THAT(f->return_value(),
+                m::Select(m::Select(), {m::Param("base"), m::Param("v")}));
+  }
+  EXPECT_THAT(f->nodes(), Contains(m::Not()).Times(
+                              true_base_in_c1() == false_base_in_c1() ? 0 : 1));
+}
+
+TEST_P(SelectSimplificationPassTest,
+       BinarySelectParallelEqualLeafSameSelectorReusesArm) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  Type* u1 = p->GetBitsType(1);
+  Type* u4 = p->GetBitsType(4);
+  BValue cond = fb.Param("cond", u1);
+  BValue a = fb.Param("a", u1);
+  BValue base = fb.Param("base", u4);
+  BValue v = fb.Param("v", u4);
+  BValue on_true = fb.Select(a, {v, base});
+  BValue on_false = fb.Select(a, {v, base});
+  fb.Select(cond, {on_false, on_true});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent{f};
+
+  const int64_t nodes_before = f->node_count();
+  ASSERT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_EQ(f->return_value(), on_true.node());
+  EXPECT_EQ(f->node_count(), nodes_before);
+}
+
+TEST_P(SelectSimplificationPassTest,
+       BinarySelectParallelEqualLeafNestedSelectorDiamond) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  Type* u1 = p->GetBitsType(1);
+  Type* u4 = p->GetBitsType(4);
+  BValue cond = fb.Param("cond", u1);
+  BValue p0 = fb.Param("p0", u1);
+  BValue p1 = fb.Param("p1", u1);
+  BValue s_base = fb.Param("s_base", u1);
+  BValue s_val = fb.Param("s_val", u1);
+  BValue base = fb.Param("base", u4);
+  BValue v = fb.Param("v", u4);
+  BValue a_sel = fb.Select(p0, {s_base, s_val});
+  BValue b_sel = fb.Select(p1, {s_base, s_val});
+  BValue on_true = fb.Select(a_sel, {base, v});
+  BValue on_false = fb.Select(b_sel, {base, v});
+  fb.Select(cond, {on_false, on_true});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent{f};
+
+  ASSERT_THAT(Run(f), IsOkAndHolds(true));
+  XLS_ASSERT_OK(RunDce(f));
+  ASSERT_THAT(Run(f), IsOkAndHolds(true));
+  XLS_ASSERT_OK(RunDce(f));
+  EXPECT_THAT(f->return_value(),
+              m::Select(m::Select(m::Select(m::Param("cond"),
+                                            {m::Param("p1"), m::Param("p0")}),
+                                  {m::Param("s_base"), m::Param("s_val")}),
+                        {m::Param("base"), m::Param("v")}));
+  EXPECT_THAT(Run(f), IsOkAndHolds(false));
+}
+
+int64_t CountSelectPathsToNode(const Node* root, const Node* target) {
+  constexpr int64_t kCap = int64_t{1} << 30;
+  absl::flat_hash_map<const Node*, int64_t> memo;
+  auto dfs = [&](auto& self, const Node* cur) -> int64_t {
+    if (cur == nullptr) {
+      return 0;
+    }
+    if (cur == target) {
+      return 1;
+    }
+    if (auto it = memo.find(cur); it != memo.end()) {
+      return it->second;
+    }
+    int64_t total = 0;
+    if (cur->Is<Select>()) {
+      const Select* sel = cur->As<Select>();
+      for (const Node* c : sel->cases()) {
+        total = std::min(kCap, total + self(self, c));
+      }
+      if (sel->default_value().has_value()) {
+        total = std::min(kCap, total + self(self, *sel->default_value()));
+      }
+    }
+    memo.emplace(cur, total);
+    return total;
+  };
+  return dfs(dfs, root);
+}
+
+int64_t CountTotalSelectLeafPaths(const Node* root) {
+  constexpr int64_t kCap = int64_t{1} << 30;
+  absl::flat_hash_map<const Node*, int64_t> memo;
+  auto dfs = [&](auto& self, const Node* cur) -> int64_t {
+    if (cur == nullptr || !cur->Is<Select>()) {
+      return 1;
+    }
+    if (auto it = memo.find(cur); it != memo.end()) {
+      return it->second;
+    }
+    int64_t total = 0;
+    const Select* sel = cur->As<Select>();
+    for (const Node* c : sel->cases()) {
+      total = std::min(kCap, total + self(self, c));
+    }
+    if (sel->default_value().has_value()) {
+      total = std::min(kCap, total + self(self, *sel->default_value()));
+    }
+    memo.emplace(cur, total);
+    return total;
+  };
+  return dfs(dfs, root);
+}
+
+struct SpineFixture {
+  BValue base;
+  BValue spine_root;
+  BValue outer;
+};
+
+SpineFixture BuildDepthNSpine(FunctionBuilder& fb, int64_t depth, Type* u1,
+                              Type* u4) {
+  BValue cond = fb.Param("cond", u1);
+  BValue base = fb.Param("base", u4);
+  BValue cur = base;
+  for (int64_t i = 0; i < depth; ++i) {
+    BValue pi = fb.Param(absl::StrCat("p", i), u1);
+    BValue vi = fb.Param(absl::StrCat("v", i), u4);
+    cur = fb.Select(pi, {cur, vi});
+  }
+  BValue outer = fb.Select(cond, {base, cur});
+  return {.base = base, .spine_root = cur, .outer = outer};
+}
+
+TEST_P(SelectSimplificationPassTest,
+       BinarySelectMultiLevelMixedPolaritySpineOnTrueArm) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  Type* u1 = p->GetBitsType(1);
+  Type* u4 = p->GetBitsType(4);
+  BValue cond = fb.Param("cond", u1);
+  BValue base = fb.Param("base", u4);
+  BValue v0 = fb.Param("v0", u4);
+  BValue v1 = fb.Param("v1", u4);
+  BValue v2 = fb.Param("v2", u4);
+  // Mixed spine polarities: c0, c1, c0.
+  BValue s0 = fb.Select(fb.Param("p0", u1), {base, v0});
+  BValue s1 = fb.Select(fb.Param("p1", u1), {v1, s0});
+  BValue s2 = fb.Select(fb.Param("p2", u1), {s1, v2});
+  fb.Select(cond, {base, s2});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent{f};
+
+  EXPECT_EQ(CountSelectPathsToNode(f->return_value(), base.node()), 2);
+  ASSERT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_EQ(CountSelectPathsToNode(f->return_value(), base.node()), 1);
+  EXPECT_THAT(
+      f->return_value(),
+      m::Select(testing::_,
+                {m::Select(testing::_, {m::Select(testing::_, {m::Param("base"),
+                                                               m::Param("v0")}),
+                                        m::Param("v1")}),
+                 m::Param("v2")}));
+}
+
+TEST_P(SelectSimplificationPassTest,
+       BinarySelectMultiLevelMixedPolaritySpineOnFalseArm) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  Type* u1 = p->GetBitsType(1);
+  Type* u4 = p->GetBitsType(4);
+  BValue cond = fb.Param("cond", u1);
+  BValue base = fb.Param("base", u4);
+  BValue v0 = fb.Param("v0", u4);
+  BValue v1 = fb.Param("v1", u4);
+  BValue v2 = fb.Param("v2", u4);
+  // Mixed spine polarities: c0, c1, c0.
+  BValue s0 = fb.Select(fb.Param("p0", u1), {base, v0});
+  BValue s1 = fb.Select(fb.Param("p1", u1), {v1, s0});
+  BValue s2 = fb.Select(fb.Param("p2", u1), {s1, v2});
+  fb.Select(cond, {s2, base});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent{f};
+
+  EXPECT_EQ(CountSelectPathsToNode(f->return_value(), base.node()), 2);
+  ASSERT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_EQ(CountSelectPathsToNode(f->return_value(), base.node()), 1);
+  EXPECT_THAT(
+      f->return_value(),
+      m::Select(testing::_,
+                {m::Select(testing::_, {m::Select(testing::_, {m::Param("base"),
+                                                               m::Param("v0")}),
+                                        m::Param("v1")}),
+                 m::Param("v2")}));
+}
+
+TEST_P(SelectSimplificationPassTest,
+       BinarySelectSpineBfsSkipsDeepUnrelatedSibling) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  Type* u1 = p->GetBitsType(1);
+  Type* u4 = p->GetBitsType(4);
+  BValue cond = fb.Param("cond", u1);
+  BValue p_root = fb.Param("p_root", u1);
+  BValue p_spine = fb.Param("p_spine", u1);
+  BValue base = fb.Param("base", u4);
+  BValue leaf = fb.Param("leaf", u4);
+
+  // Build a full depth-5 unrelated select tree (31 selects) on cases[0] using
+  // distinct selectors and leaf params so it is not simplified away before the
+  // outer select is visited. A budget-16 DFS descending cases[0] first would
+  // starve before reaching the depth-2 spine on cases[1].
+  int64_t node_id = 0;
+  auto make_full_tree = [&](auto& self, int64_t depth) -> BValue {
+    if (depth == 0) {
+      return fb.Param(absl::StrCat("u", node_id++), u4);
+    }
+    BValue lo = self(self, depth - 1);
+    BValue hi = self(self, depth - 1);
+    return fb.Select(fb.Param(absl::StrCat("sp", node_id++), u1), {lo, hi});
+  };
+  BValue deep_unrelated = make_full_tree(make_full_tree, 5);
+  BValue spine_arm = fb.Select(p_spine, {base, leaf});
+  BValue spine_root = fb.Select(p_root, {deep_unrelated, spine_arm});
+  fb.Select(cond, {base, spine_root});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent{f};
+
+  EXPECT_EQ(CountSelectPathsToNode(f->return_value(), base.node()), 2);
+  ASSERT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_EQ(CountSelectPathsToNode(f->return_value(), base.node()), 1);
+}
+
+TEST_P(SelectSimplificationPassTest, BinarySelectSpineFoldsAtMaxDepth8) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  SpineFixture fix =
+      BuildDepthNSpine(fb, /*depth=*/8, p->GetBitsType(1), p->GetBitsType(4));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent{f};
+
+  ASSERT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_EQ(CountSelectPathsToNode(f->return_value(), fix.base.node()), 1);
+}
+
+TEST_P(SelectSimplificationPassTest,
+       BinarySelectSpineDoesNotFoldAboveMaxDepth8) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  SpineFixture fix =
+      BuildDepthNSpine(fb, /*depth=*/9, p->GetBitsType(1), p->GetBitsType(4));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent{f};
+
+  ASSERT_THAT(Run(f), IsOkAndHolds(false));
+  EXPECT_EQ(CountSelectPathsToNode(f->return_value(), fix.base.node()), 2);
+}
+
+TEST_P(SelectSimplificationPassTest, BinarySelectSpineRespectsVisitBudget) {
+  // Visit-budget boundary: `base` at the rightmost leaf of a full depth-5 tree
+  // (31 internal selects > budget 16) stays unfolded.
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  Type* u1 = p->GetBitsType(1);
+  Type* u4 = p->GetBitsType(4);
+  BValue cond = fb.Param("cond", u1);
+  BValue base = fb.Param("base", u4);
+  int64_t node_id = 0;
+  auto make_tree = [&](auto& self, int64_t depth, bool rightmost) -> BValue {
+    if (depth == 0) {
+      return rightmost ? base : fb.Param(absl::StrCat("u", node_id++), u4);
+    }
+    BValue lo = self(self, depth - 1, /*rightmost=*/false);
+    BValue hi = self(self, depth - 1, rightmost);
+    return fb.Select(fb.Param(absl::StrCat("sp", node_id++), u1), {lo, hi});
+  };
+  BValue wide_tree = make_tree(make_tree, 5, /*rightmost=*/true);
+  fb.Select(cond, {base, wide_tree});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  ASSERT_THAT(Run(f), IsOkAndHolds(false));
+  EXPECT_EQ(CountSelectPathsToNode(f->return_value(), base.node()), 2);
+}
+
+TEST_P(SelectSimplificationPassTest,
+       BinarySelectMultiUseSpineWithLeafBaseStaysUnfolded) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  Type* u1 = p->GetBitsType(1);
+  Type* u4 = p->GetBitsType(4);
+  SpineFixture fix = BuildDepthNSpine(fb, /*depth=*/2, u1, u4);
+  // Keep `spine_root` alive via another use.
+  fb.Add(fix.outer, fix.spine_root);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent{f};
+
+  ASSERT_THAT(Run(f), IsOkAndHolds(false));
+  EXPECT_EQ(
+      CountSelectPathsToNode(f->return_value()->operand(0), fix.base.node()),
+      2);
+}
+
+TEST_P(SelectSimplificationPassTest,
+       BinarySelectMultiUseSpineWithSelectBaseStaysUnfolded) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  Type* u1 = p->GetBitsType(1);
+  Type* u4 = p->GetBitsType(4);
+  BValue cond = fb.Param("cond", u1);
+  BValue base =
+      fb.Select(fb.Param("sb", u1), {fb.Param("b0", u4), fb.Param("b1", u4)});
+  BValue s0 = fb.Select(fb.Param("p0", u1), {base, fb.Param("v0", u4)});
+  BValue s1 = fb.Select(fb.Param("p1", u1), {s0, fb.Param("v1", u4)});
+  BValue outer = fb.Select(cond, {base, s1});
+  // Keep `s1` alive via another use.
+  fb.Add(outer, s1);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent{f};
+
+  ASSERT_THAT(Run(f), IsOkAndHolds(false));
+  EXPECT_EQ(CountSelectPathsToNode(f->return_value()->operand(0), base.node()),
+            2);
+}
+
+TEST_P(SelectSimplificationPassTest,
+       BinarySelectSpineMultiOperandInstanceGuard) {
+  // At opt_level 1 (`NarrowingEnabled` is false so 1-bit mux gate explosion
+  // does not preempt nested binary select folding), `outer = sel(s1, [base,
+  // s1])` uses `s1` twice (as both selector and case 1). Even though
+  // `HasSingleUse(s1)` is true, `OperandInstanceCount(s1) == 2` prevents
+  // treating `s1` as dead after replacing `outer`, so the depth-2 spine over a
+  // non-select leaf stays unfolded.
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  Type* u1 = p->GetBitsType(1);
+  BValue p0 = fb.Param("p0", u1);
+  BValue p1 = fb.Param("p1", u1);
+  BValue base = fb.Param("base", u1);
+  BValue v0 = fb.Param("v0", u1);
+  BValue v1 = fb.Param("v1", u1);
+  BValue s0 = fb.Select(p0, {base, v0});
+  BValue s1 = fb.Select(p1, {s0, v1});
+  fb.Select(s1, {base, s1});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent{f};
+
+  ASSERT_THAT(Run(f, /*opt_level=*/1), IsOkAndHolds(false));
+  EXPECT_EQ(CountSelectPathsToNode(f->return_value(), base.node()), 2);
+}
+
+TEST_P(SelectSimplificationPassTest, BinarySelectZeroBitSpine) {
+  // Zero-bit (`bits[0]`) depth-2 spine folds safely at opt_level 2 (where mask
+  // conversion does not preempt binary select folding).
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  Type* u1 = p->GetBitsType(1);
+  Type* u0 = p->GetBitsType(0);
+  BValue cond = fb.Param("cond", u1);
+  BValue p0 = fb.Param("p0", u1);
+  BValue p1 = fb.Param("p1", u1);
+  BValue base = fb.Param("base", u0);
+  BValue v0 = fb.Param("v0", u0);
+  BValue v1 = fb.Param("v1", u0);
+  BValue inner = fb.Select(p1, {fb.Select(p0, {base, v0}), v1});
+  fb.Select(cond, {base, inner});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent{f};
+
+  EXPECT_EQ(CountSelectPathsToNode(f->return_value(), base.node()), 2);
+  ASSERT_THAT(Run(f, /*opt_level=*/2), IsOkAndHolds(true));
+  EXPECT_EQ(CountSelectPathsToNode(f->return_value(), base.node()), 1);
+  XLS_ASSERT_OK(RunDce(f));
+  EXPECT_THAT(Run(f, /*opt_level=*/2), IsOkAndHolds(false));
+}
+
+TEST_P(SelectSimplificationPassTest,
+       BinarySelectSpineNegatedSelectorDeduplicatesNotAndAnd) {
+  // False-arm depth-2 spine where the inner link uses `cond` with
+  // `spine_is_c0 == false` (`!cond & !cond`): should reuse `not(cond)` directly
+  // without allocating a second `Not(cond)` or an `And(not(cond), not(cond))`.
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  Type* u1 = p->GetBitsType(1);
+  Type* u4 = p->GetBitsType(4);
+  BValue cond = fb.Param("cond", u1);
+  BValue p1 = fb.Param("p1", u1);
+  BValue base = fb.Param("base", u4);
+  BValue v0 = fb.Param("v0", u4);
+  BValue v1 = fb.Param("v1", u4);
+  BValue s0 = fb.Select(cond, {v0, base});
+  BValue s1 = fb.Select(p1, {s0, v1});
+  fb.Select(cond, {s1, base});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent{f};
+
+  ASSERT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_EQ(CountSelectPathsToNode(f->return_value(), base.node()), 1);
+  EXPECT_THAT(f->nodes(), Contains(m::Not()).Times(1));
+  EXPECT_THAT(f->nodes(), Contains(m::And()).Times(1));
+}
+
+BValue BuildParallelMultiLevelDiamond(FunctionBuilder& fb, int64_t mt,
+                                      int64_t mf, Type* u1, Type* u4) {
+  BValue cond = fb.Param("cond", u1);
+  BValue sb = fb.Param("sb", u1);
+  BValue base = fb.Select(sb, {fb.Param("b0", u4), fb.Param("b1", u4)});
+  BValue on_true = fb.Select(fb.Param("t0", u1), {base, fb.Param("vt0", u4)});
+  if (mt == 2) {
+    on_true = fb.Select(fb.Param("t1", u1), {fb.Param("vt1", u4), on_true});
+  }
+  BValue on_false = fb.Select(fb.Param("f0", u1), {fb.Param("vf0", u4), base});
+  if (mf == 2) {
+    on_false = fb.Select(fb.Param("f1", u1), {on_false, fb.Param("vf1", u4)});
+  }
+  fb.Select(cond, {on_false, on_true});
+  return base;
+}
+
+TEST_P(BinarySelectParallelPolarityTest,
+       DistinctLeafSharedBaseDiamondCollapsesLinearly) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  Type* u1 = p->GetBitsType(1);
+  Type* u4 = p->GetBitsType(4);
+  BValue cond = fb.Param("cond", u1);
+  BValue a = fb.Param("a", u1);
+  BValue b = fb.Param("b", u1);
+  BValue base = fb.Param("base", u4);
+  BValue vt = fb.Param("vt", u4);
+  BValue vf = fb.Param("vf", u4);
+  BValue on_true =
+      true_base_in_c1() ? fb.Select(a, {vt, base}) : fb.Select(a, {base, vt});
+  BValue on_false =
+      false_base_in_c1() ? fb.Select(b, {vf, base}) : fb.Select(b, {base, vf});
+  fb.Select(cond, {on_false, on_true});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent{f};
+
+  EXPECT_EQ(CountSelectPathsToNode(f->return_value(), base.node()), 2);
+  ASSERT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_EQ(CountSelectPathsToNode(f->return_value(), base.node()), 1);
+  EXPECT_THAT(
+      f->return_value(),
+      m::Select(testing::_, {m::Select(testing::_, {base.node(), testing::_}),
+                             testing::_}));
+}
+
+TEST_P(SelectSimplificationPassTest,
+       BinarySelectParallelBothArmsMultiUseWithLeafBaseStaysUnfolded) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  Type* u1 = p->GetBitsType(1);
+  Type* u4 = p->GetBitsType(4);
+  BValue cond = fb.Param("cond", u1);
+  BValue base = fb.Param("base", u4);
+  BValue on_true = fb.Select(fb.Param("a", u1), {base, fb.Param("vt", u4)});
+  BValue on_false = fb.Select(fb.Param("b", u1), {base, fb.Param("vf", u4)});
+  BValue outer = fb.Select(cond, {on_false, on_true});
+  fb.Add(outer, fb.Add(on_true, on_false));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent{f};
+
+  ASSERT_THAT(Run(f), IsOkAndHolds(false));
+  EXPECT_EQ(CountSelectPathsToNode(f->return_value()->operand(0), base.node()),
+            2);
+}
+
+TEST_P(SelectSimplificationPassTest,
+       BinarySelectParallelBothArmsMultiUseWithSelectBaseStaysUnfolded) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  Type* u1 = p->GetBitsType(1);
+  Type* u4 = p->GetBitsType(4);
+  BValue cond = fb.Param("cond", u1);
+  BValue base =
+      fb.Select(fb.Param("sb", u1), {fb.Param("b0", u4), fb.Param("b1", u4)});
+  BValue on_true = fb.Select(fb.Param("a", u1), {base, fb.Param("vt", u4)});
+  BValue on_false = fb.Select(fb.Param("b", u1), {base, fb.Param("vf", u4)});
+  BValue outer = fb.Select(cond, {on_false, on_true});
+  fb.Add(outer, fb.Add(on_true, on_false));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent{f};
+
+  ASSERT_THAT(Run(f), IsOkAndHolds(false));
+  EXPECT_EQ(CountSelectPathsToNode(f->return_value()->operand(0), base.node()),
+            2);
+}
+
+TEST_P(SelectSimplificationPassTest,
+       BinarySelectParallelMultiLevelDepth2And1Diamond) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue base = BuildParallelMultiLevelDiamond(
+      fb, /*mt=*/2, /*mf=*/1, p->GetBitsType(1), p->GetBitsType(4));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent{f};
+
+  EXPECT_EQ(CountSelectPathsToNode(f->return_value(), base.node()), 2);
+  ASSERT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_EQ(CountSelectPathsToNode(f->return_value(), base.node()), 1);
+}
+
+TEST_P(SelectSimplificationPassTest,
+       BinarySelectParallelMultiLevelDepth1And2Diamond) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue base = BuildParallelMultiLevelDiamond(
+      fb, /*mt=*/1, /*mf=*/2, p->GetBitsType(1), p->GetBitsType(4));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent{f};
+
+  EXPECT_EQ(CountSelectPathsToNode(f->return_value(), base.node()), 2);
+  ASSERT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_EQ(CountSelectPathsToNode(f->return_value(), base.node()), 1);
+}
+
+TEST_P(SelectSimplificationPassTest,
+       BinarySelectParallelMultiLevelDepth2And2Diamond) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue base = BuildParallelMultiLevelDiamond(
+      fb, /*mt=*/2, /*mf=*/2, p->GetBitsType(1), p->GetBitsType(4));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent{f};
+
+  EXPECT_EQ(CountSelectPathsToNode(f->return_value(), base.node()), 2);
+  ASSERT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_EQ(CountSelectPathsToNode(f->return_value(), base.node()), 1);
+}
+
+TEST_P(SelectSimplificationPassTest,
+       BinarySelectParallelMultiLevelNonSelectBaseStaysUnfolded) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  Type* u1 = p->GetBitsType(1);
+  Type* u4 = p->GetBitsType(4);
+  BValue cond = fb.Param("cond", u1);
+  BValue leaf_base = fb.Param("leaf_base", u4);
+  BValue on_true = fb.Select(
+      fb.Param("t1", u1),
+      {fb.Select(fb.Param("t0", u1), {leaf_base, fb.Param("vt0", u4)}),
+       fb.Param("vt1", u4)});
+  BValue on_false =
+      fb.Select(fb.Param("f0", u1), {leaf_base, fb.Param("vf0", u4)});
+  fb.Select(cond, {on_false, on_true});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  ASSERT_THAT(Run(f), IsOkAndHolds(false));
+  EXPECT_EQ(CountSelectPathsToNode(f->return_value(), leaf_base.node()), 2);
+}
+
+TEST_P(SelectSimplificationPassTest,
+       BinarySelectParallelMultiLevelAboveMaxDepthStaysUnfolded) {
+  // (5, 4) combined depth 9 > 8 stays unfolded even with a 2-way select base.
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  Type* u1 = p->GetBitsType(1);
+  Type* u4 = p->GetBitsType(4);
+  BValue cond = fb.Param("cond", u1);
+  BValue base =
+      fb.Select(fb.Param("sb", u1), {fb.Param("b0", u4), fb.Param("b1", u4)});
+  BValue on_true = base;
+  for (int64_t i = 0; i < 5; ++i) {
+    on_true = fb.Select(fb.Param(absl::StrCat("tp", i), u1),
+                        {on_true, fb.Param(absl::StrCat("tv", i), u4)});
+  }
+  BValue on_false = base;
+  for (int64_t i = 0; i < 4; ++i) {
+    on_false = fb.Select(fb.Param(absl::StrCat("fp", i), u1),
+                         {on_false, fb.Param(absl::StrCat("fv", i), u4)});
+  }
+  fb.Select(cond, {on_false, on_true});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  ASSERT_THAT(Run(f), IsOkAndHolds(false));
+  EXPECT_EQ(CountSelectPathsToNode(f->return_value(), base.node()), 2);
+}
+
+TEST_P(SelectSimplificationPassTest,
+       BinarySelectParallelMultiLevelSelectOffSpineLeafStaysUnfolded) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  Type* u1 = p->GetBitsType(1);
+  Type* u4 = p->GetBitsType(4);
+  BValue cond = fb.Param("cond", u1);
+  BValue base =
+      fb.Select(fb.Param("sb", u1), {fb.Param("b0", u4), fb.Param("b1", u4)});
+  BValue nested_leaf =
+      fb.Select(fb.Param("sl", u1), {fb.Param("l0", u4), fb.Param("l1", u4)});
+  BValue on_true =
+      fb.Select(fb.Param("t1", u1),
+                {fb.Select(fb.Param("t0", u1), {base, fb.Param("vt0", u4)}),
+                 nested_leaf});
+  BValue on_false = fb.Select(fb.Param("f0", u1), {base, fb.Param("vf0", u4)});
+  fb.Select(cond, {on_false, on_true});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  ASSERT_THAT(Run(f), IsOkAndHolds(false));
+  EXPECT_EQ(CountSelectPathsToNode(f->return_value(), base.node()), 2);
+}
+
+TEST_P(SelectSimplificationPassTest,
+       BinarySelectParallelMultiLevelMultiUseTrueArmStaysUnfolded) {
+  // (2, 1) sharing `on_true` leaves only 1 dead inner mux (< 2), so it stays
+  // unfolded to avoid adding an extra data-path mux.
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  Type* u1 = p->GetBitsType(1);
+  Type* u4 = p->GetBitsType(4);
+  BValue cond = fb.Param("cond", u1);
+  BValue base =
+      fb.Select(fb.Param("sb", u1), {fb.Param("b0", u4), fb.Param("b1", u4)});
+  BValue on_true =
+      fb.Select(fb.Param("t1", u1),
+                {fb.Select(fb.Param("t0", u1), {base, fb.Param("vt0", u4)}),
+                 fb.Param("vt1", u4)});
+  BValue on_false = fb.Select(fb.Param("f0", u1), {base, fb.Param("vf0", u4)});
+  BValue outer = fb.Select(cond, {on_false, on_true});
+  fb.Add(outer, on_true);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent{f};
+
+  ASSERT_THAT(Run(f), IsOkAndHolds(false));
+  EXPECT_EQ(CountSelectPathsToNode(f->return_value()->operand(0), base.node()),
+            2);
+}
+
+TEST_P(SelectSimplificationPassTest,
+       BinarySelectParallelMultiLevelMultiUseFalseArmFoldsWithoutExtraMux) {
+  // (2, 1) sharing only `on_false` leaves 2 dead inner muxes (>= 2), so it
+  // folds without increasing mux count.
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  Type* u1 = p->GetBitsType(1);
+  Type* u4 = p->GetBitsType(4);
+  BValue cond = fb.Param("cond", u1);
+  BValue base =
+      fb.Select(fb.Param("sb", u1), {fb.Param("b0", u4), fb.Param("b1", u4)});
+  BValue on_true =
+      fb.Select(fb.Param("t1", u1),
+                {fb.Select(fb.Param("t0", u1), {base, fb.Param("vt0", u4)}),
+                 fb.Param("vt1", u4)});
+  BValue on_false = fb.Select(fb.Param("f0", u1), {base, fb.Param("vf0", u4)});
+  BValue outer = fb.Select(cond, {on_false, on_true});
+  fb.Add(outer, on_false);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent{f};
+
+  ASSERT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_EQ(CountSelectPathsToNode(f->return_value()->operand(0), base.node()),
+            1);
+}
+
+TEST_P(SelectSimplificationPassTest,
+       BinarySelectParallelPrefersSelectBaseOverLeaf) {
+  // Both arms share `shared_leaf` at depth (1, 1) and `base_sel` (a 2-way
+  // select) at depth (2, 2). Parallel folding must prefer `base_sel` over
+  // `shared_leaf` so the select diamond collapses to 1 path to `base_sel`.
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  Type* u1 = p->GetBitsType(1);
+  Type* u4 = p->GetBitsType(4);
+  BValue cond = fb.Param("cond", u1);
+  BValue sb = fb.Param("sb", u1);
+  BValue t0 = fb.Param("t0", u1);
+  BValue t1 = fb.Param("t1", u1);
+  BValue f0 = fb.Param("f0", u1);
+  BValue f1 = fb.Param("f1", u1);
+  BValue shared_leaf = fb.Param("shared_leaf", u4);
+  BValue base_sel = fb.Select(sb, {fb.Param("b0", u4), fb.Param("b1", u4)});
+  BValue on_true = fb.Select(
+      t1, {fb.Select(t0, {base_sel, fb.Param("vt0", u4)}), shared_leaf});
+  BValue on_false = fb.Select(
+      f1, {fb.Select(f0, {base_sel, fb.Param("vf0", u4)}), shared_leaf});
+  fb.Select(cond, {on_false, on_true});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent{f};
+
+  EXPECT_EQ(CountSelectPathsToNode(f->return_value(), base_sel.node()), 2);
+  EXPECT_EQ(CountSelectPathsToNode(f->return_value(), shared_leaf.node()), 2);
+  // Pass 1 picks `base_sel` over `shared_leaf` (collapsing `base_sel` to 1 path
+  // while leaving `shared_leaf` on both rebuilt spine steps).
+  ASSERT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_EQ(CountSelectPathsToNode(f->return_value(), base_sel.node()), 1);
+  EXPECT_EQ(CountSelectPathsToNode(f->return_value(), shared_leaf.node()), 2);
+  XLS_ASSERT_OK(RunDce(f));
+  // Pass 2 folds the remaining duplicate `shared_leaf` along the linear chain.
+  ASSERT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_EQ(CountSelectPathsToNode(f->return_value(), base_sel.node()), 1);
+  EXPECT_EQ(CountSelectPathsToNode(f->return_value(), shared_leaf.node()), 1);
+  XLS_ASSERT_OK(RunDce(f));
+  EXPECT_THAT(Run(f), IsOkAndHolds(false));
+}
+
+TEST_P(SelectSimplificationPassTest, BinarySelectArrayTypedParallelDiamond) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  Type* u1 = p->GetBitsType(1);
+  Type* arr_ty = p->GetArrayType(2, p->GetBitsType(4));
+  BValue cond = fb.Param("cond", u1);
+  BValue sb = fb.Param("sb", u1);
+  BValue t0 = fb.Param("t0", u1);
+  BValue t1 = fb.Param("t1", u1);
+  BValue f0 = fb.Param("f0", u1);
+  BValue base = fb.Select(sb, {fb.Param("b0", arr_ty), fb.Param("b1", arr_ty)});
+  BValue on_true =
+      fb.Select(t1, {fb.Select(t0, {base, fb.Param("vt0", arr_ty)}),
+                     fb.Param("vt1", arr_ty)});
+  BValue on_false = fb.Select(f0, {base, fb.Param("vf0", arr_ty)});
+  fb.Select(cond, {on_false, on_true});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent{f};
+
+  EXPECT_EQ(CountSelectPathsToNode(f->return_value(), base.node()), 2);
+  ASSERT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_EQ(CountSelectPathsToNode(f->return_value(), base.node()), 1);
+  XLS_ASSERT_OK(RunDce(f));
+  EXPECT_THAT(Run(f), IsOkAndHolds(false));
+}
+
+TEST_P(SelectSimplificationPassTest,
+       BinarySelectStackedNestedAndParallelDiamondsCollapseLinearly) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  Type* u1 = p->GetBitsType(1);
+  Type* u4 = p->GetBitsType(4);
+  constexpr int64_t kIters = 10;
+
+  BValue init = fb.Param("init", u4);
+  BValue init_flag = fb.Param("init_flag", u1);
+  BValue flag_val = fb.Param("flag_val", u1);
+  BValue cur = init;
+  BValue cur_flag = init_flag;
+  for (int64_t i = 0; i < kIters; ++i) {
+    BValue g_outer = fb.Param(absl::StrCat("go", i), u1);
+    BValue g_inner = fb.Param(absl::StrCat("gi", i), u1);
+    BValue p0 = fb.Param(absl::StrCat("p0_", i), u1);
+    BValue p1 = fb.Param(absl::StrCat("p1_", i), u1);
+    BValue p2 = fb.Param(absl::StrCat("p2_", i), u1);
+    BValue r0 = fb.Param(absl::StrCat("r0_", i), u4);
+    BValue r1 = fb.Param(absl::StrCat("r1_", i), u4);
+    BValue r2 = fb.Param(absl::StrCat("r2_", i), u4);
+
+    BValue x1 = fb.Select(p0, {cur, r0});
+    BValue x2 = fb.Select(p1, {x1, r1});
+    BValue x3 = fb.Select(g_inner, {cur, x2});
+    BValue x4 = fb.Select(p2, {x3, r2});
+    cur = fb.Select(g_outer, {cur, x4});
+
+    BValue f0 = fb.Select(p0, {cur_flag, flag_val});
+    BValue f1 = fb.Select(p1, {cur_flag, flag_val});
+    BValue f2 = fb.Select(g_inner, {f0, f1});
+    cur_flag = fb.Select(g_outer, {cur_flag, f2});
+  }
+  fb.Tuple({cur, cur_flag});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent{f};
+
+  EXPECT_GE(CountSelectPathsToNode(f->return_value()->operand(0), init.node()),
+            10000);
+  EXPECT_GE(
+      CountSelectPathsToNode(f->return_value()->operand(1), init_flag.node()),
+      10000);
+
+  ASSERT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_EQ(CountSelectPathsToNode(f->return_value()->operand(0), init.node()),
+            1);
+  EXPECT_LE(CountTotalSelectLeafPaths(f->return_value()->operand(0)),
+            1 + 3 * kIters);
+  EXPECT_EQ(
+      CountSelectPathsToNode(f->return_value()->operand(1), init_flag.node()),
+      1);
+  XLS_ASSERT_OK(RunDce(f));
+  // Fixed point: a second run makes no further changes.
+  EXPECT_THAT(Run(f), IsOkAndHolds(false));
+}
+
 INSTANTIATE_TEST_SUITE_P(SelectSimplificationPassTest,
                          SelectSimplificationPassTest,
                          testing::Values(AnalysisType::kTernary,
                                          AnalysisType::kRange),
                          testing::PrintToStringParamName());
+
+INSTANTIATE_TEST_SUITE_P(
+    BinarySelectParallelPolarityTest, BinarySelectParallelPolarityTest,
+    testing::Combine(testing::Values(AnalysisType::kTernary,
+                                     AnalysisType::kRange),
+                     testing::Bool(), testing::Bool()),
+    BinarySelectParallelPolarityTestName);
 
 void IrFuzzSelectSimplification(FuzzPackageWithArgs fuzz_package_with_args) {
   SelectSimplificationPass pass;

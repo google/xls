@@ -133,10 +133,13 @@ absl::StatusOr<PrioritySelect*> SimplifyPrioritySelectDuplicateCases(
 //     arms, and (when `with_range_analysis` is `true`) squeezes common
 //     sign-extended MSBs using `interval_ops::MinimumSignedBitCount`.
 //
-// 10. **Collapsing Consecutive 2-Way `Select`s**:
-//     Folds cascaded 2-way (1-bit-selector) `Select`s that share a common arm
-//     (combining their selectors with `or`/`nand`/`not`) or share the exact
-//     same selector.
+// 10. **Collapsing Consecutive and Diamond-Shaped 2-Way `Select`s**:
+//     Folds cascaded 2-way (1-bit-selector) `Select`s that share the exact
+//     same selector, share a common arm at depth 1 (combining their selectors
+//     with `or`/`nand`/`not`) or along a bounded multi-level arbitrary-polarity
+//     spine, or form parallel shared-base diamonds (merging 1-bit selectors for
+//     equal-leaf `(1, 1)` diamonds and collapsing bounded shared-base diamonds
+//     into linear chains).
 //
 // 11. **`OneHot` Simplifications and Bit-Based Splitting**:
 //     *   Replaces `OneHotSelect(OneHot(x))` with an equivalent
