@@ -123,6 +123,29 @@ for full details.
 -   [tools/lec_main.cc](https://github.com/google/xls/tree/main/xls/tools/lec_main.cc):
     Driver function for performing IR-to-netlist LEC.
 
+Run this example from the repository root. The IR and netlist are the same
+four-bit inverter used by `Z3LecTest.SimpleLec`; the small Liberty library
+defines the `DFF` and `INV` cells in the netlist:
+
+```sh
+bazel run //xls/tools:lec_main -- \
+  --ir_path="$PWD/xls/tools/testdata/lec_example.ir" \
+  --netlist_path="$PWD/xls/tools/testdata/lec_example.v" \
+  --netlist_module_name=main \
+  --cell_lib_path="$PWD/xls/tools/testdata/lec_example.lib"
+```
+
+The solver should report `satisfiable: false`, meaning that it found no
+counterexample to equivalence. For a real design, replace all three
+input files with your optimized IR, synthesized netlist, and its cell library.
+Use `--cell_lib_path` for a Liberty library, or `--cell_proto_path` for a
+preprocessed binary `CellLibraryProto`; exactly one is required. This command
+selects the `main` netlist module explicitly. Use `--entry_function_name` to
+select a different IR function and `--netlist_module_name` to select a
+different netlist module. A netlist spanning multiple pipeline stages also
+needs `--schedule_path`; use `--stage` to check one stage
+or `--auto_stage` to let the tool choose between a staged and full check.
+
 ## Current Limitations
 
 ### Time-to-result
