@@ -13,7 +13,6 @@
 // limitations under the License.
 
 #include <cstdint>
-#include <filesystem>
 #include <iostream>
 #include <string>
 #include <string_view>
@@ -21,7 +20,9 @@
 
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
-#include "absl/strings/str_join.h"
+#include "absl/strings/ascii.h"
+#include "absl/strings/match.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/str_split.h"
 #include "absl/types/span.h"
 #include "xls/common/exit_status.h"
@@ -58,32 +59,49 @@ namespace xls {
 namespace synthesis {
 namespace {
 
-absl::StatusOr<std::string> GetJsonOutputPath(
-    absl::Span<const std::string> args) {
-  // Find the "-json PATH" substring in the arguments and extract the path. The
-  // string could conceivably span arguments so just join all the arguments then
-  // split them.
-  std::string joined_args = absl::StrJoin(args, " ");
-  std::vector<std::string> split_args = absl::StrSplit(joined_args, ' ');
-  for (int64_t i = 0; i < split_args.size(); ++i) {
-    if (split_args[i] == "-json") {
-      return split_args[i + 1];
+absl::StatusOr<std::string> GetOutputPath(std::string_view command,
+                                          std::string_view flag) {
+  std::vector<std::string_view> words =
+      absl::StrSplit(command, ' ', absl::SkipEmpty());
+  for (int64_t i = 0; i + 1 < words.size(); ++i) {
+    if (words[i] == flag) {
+      return std::string(words[i + 1]);
     }
   }
   return absl::InvalidArgumentError(
-      "'-json FILE' substring not found in arguments.");
+      absl::StrCat("Missing output path for ", flag));
 }
 
 absl::Status RealMain(absl::Span<const std::string> args) {
-  XLS_ASSIGN_OR_RETURN(std::string json_out_path, GetJsonOutputPath(args));
+  // Only produce the files requested by the Yosys script. In particular,
+  // writing a netlist does not also generate a statistics report.
+  std::string json_out_path;
+  std::string json_stats_out_path;
+  for (int64_t i = 0; i + 1 < args.size(); ++i) {
+    if (args[i] != "-p") {
+      continue;
+    }
+    for (std::string_view command : absl::StrSplit(args[++i], ';')) {
+      command = absl::StripAsciiWhitespace(command);
+      if (command.starts_with("synth_")) {
+        XLS_ASSIGN_OR_RETURN(json_out_path, GetOutputPath(command, "-json"));
+      } else if (command.starts_with("tee ") &&
+                 absl::StrContains(command, "stat -json")) {
+        XLS_ASSIGN_OR_RETURN(json_stats_out_path, GetOutputPath(command, "-o"));
+      }
+    }
+  }
+  if (json_out_path.empty()) {
+    return absl::InvalidArgumentError("Missing synthesis command.");
+  }
   XLS_ASSIGN_OR_RETURN(
       std::string runfile_path,
       GetXlsRunfilePath("xls/synthesis/yosys/testdata/netlist.json"));
   XLS_ASSIGN_OR_RETURN(std::string json, GetFileContents(runfile_path));
   XLS_RETURN_IF_ERROR(SetFileContents(json_out_path, json));
-  std::filesystem::path json_stats_out_path =
-      std::filesystem::path(json_out_path).parent_path() / "stats.json";
-  XLS_RETURN_IF_ERROR(SetFileContents(json_stats_out_path, kYosysOutput));
+  if (!json_stats_out_path.empty()) {
+    XLS_RETURN_IF_ERROR(SetFileContents(json_stats_out_path, kYosysOutput));
+  }
   std::cout << kYosysOutput;
   return absl::OkStatus();
 }
