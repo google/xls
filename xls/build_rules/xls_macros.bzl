@@ -498,40 +498,53 @@ def xls_synthesis_metrics(
         **kwargs
     )
 
-def xls_dslx_fmt_test_macro(name, src, opportunistic_postcondition = False):
-    """Creates a test target that confirms `src` is auto-formatted.
+def xls_dslx_fmt_test_macro(name, src = None, opportunistic_postcondition = False, srcs = None):
+    """Creates tests that confirm the given DSLX sources are auto-formatted.
 
     Args:
-        name: Name of the (diff) test target this will emit.
-        src: Source file to auto-format.
+        name: Name of the test target this will emit.
+        src: Single source file to auto-format. Mutually exclusive with srcs.
         opportunistic_postcondition: Flag that checks whether the output text
             is highly similar to the input text. Note that sometimes this /can/
             flag an error for some set of valid auto-formattings, so is
             intended primarily for use as a development/debugging tool.
+        srcs: Source files to auto-format. Mutually exclusive with src.
     """
-    out = name + ".fmt.x"
+    if (src == None) == (srcs == None):
+        fail("Exactly one of src or srcs must be set")
+    if srcs != None and not srcs:
+        fail("srcs must contain at least one file")
+
     flag = "--opportunistic_postcondition" if opportunistic_postcondition else ""
     cmd = "$(execpath %s) %s $< > $@" % (Label(DEFAULT_DSLX_FMT_TARGET), flag)
-    native.genrule(
-        name = name + "_dslx_fmt",
-        srcs = [src],
-        outs = [out],
-        tools = [Label(DEFAULT_DSLX_FMT_TARGET)],
-        cmd = cmd,
-    )
-
-    # TODO(tedhong): 2023-11-02, adjust package_name depending on the WORKSPACE
-    # the target is in.
     package_name = native.package_name()
-    target = package_name + ":" + out
-    src_file = package_name + "/" + src
-    out_file = package_name + "/" + out
-    diff_test(
-        name = name,
-        file1 = src,
-        file2 = ":" + name + "_dslx_fmt",
-        failure_message = "File %s was not canonically auto-formatted; to update, in the top level directory of your WORKSPACE run: bazel build -c opt %s && cp bazel-genfiles/%s %s" % (src_file, target, out_file, src_file),
-    )
+    test_names = []
+    for i, source in enumerate([src] if src != None else srcs):
+        test_name = name if src != None else "%s_%d" % (name, i)
+        out = test_name + ".fmt.x"
+        native.genrule(
+            name = test_name + "_dslx_fmt",
+            srcs = [source],
+            outs = [out],
+            tools = [Label(DEFAULT_DSLX_FMT_TARGET)],
+            cmd = cmd,
+        )
+
+        # TODO(tedhong): 2023-11-02, adjust package_name depending on the WORKSPACE
+        # the target is in.
+        target = package_name + ":" + out
+        src_file = package_name + "/" + source
+        out_file = package_name + "/" + out
+        diff_test(
+            name = test_name,
+            file1 = source,
+            file2 = ":" + test_name + "_dslx_fmt",
+            failure_message = "File %s was not canonically auto-formatted; to update, in the top level directory of your WORKSPACE run: bazel build -c opt %s && cp bazel-genfiles/%s %s" % (src_file, target, out_file, src_file),
+        )
+        test_names.append(":" + test_name)
+
+    if srcs != None:
+        native.test_suite(name = name, tests = test_names)
 
 def xls_full_benchmark_ir_macro(
         name,

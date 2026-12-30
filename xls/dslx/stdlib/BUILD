@@ -87,6 +87,11 @@ xls_dslx_fmt_test(
     opportunistic_postcondition = True,
 )
 
+xls_dslx_fmt_test(
+    name = "multiple_sources_dslx_fmt_test",
+    srcs = ["acm_random.x", "abs_diff.x"],
+)
+
 xls_dslx_test(
     name = "abs_diff_dslx_test",
     srcs = ["abs_diff.x"],
