@@ -43,6 +43,7 @@ compound_passes: [
       "proc_instantiation_lowering",
       "idle_insertion",
       "global_channel_block_stitching",
+      "opt_pass<dfe>",
       "global_channel_removal",
       "merge_registers",
       "merge_ports",
