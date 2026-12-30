@@ -1362,7 +1362,8 @@ bool VisibilityDependsOn(
     if (!f->Contains(node)) {
       continue;
     }
-    if (auto gs = GenericSelect::From(node); gs.ok()) {
+    if (std::optional<GenericSelect> gs = GenericSelect::TryFrom(node);
+        gs.has_value()) {
       if (f->Contains(gs->selector()) &&
           nda.IsDependent(target, gs->selector())) {
         return true;

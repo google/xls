@@ -1212,44 +1212,43 @@ absl::StatusOr<bool> TryHoistCompareThroughSelectLike(
   }
   CompareOp* cmp = node->As<CompareOp>();
 
-  std::optional<GenericSelect> sel;
-  Node* other = nullptr;
-  bool select_like_is_lhs = false;
   // Look for `cmp(sel_like, literal)` or `cmp(literal, sel_like)` where
   // `sel_like` is any select-like node wrapped by `GenericSelect`. We keep
   // track of which side the select-like node is on so we preserve operand
   // ordering for non-commutative compares (e.g. ULT/UGT).
-  if (auto gs = GenericSelect::From(cmp->operand(0)); gs.ok()) {
-    sel = *gs;
+  //
+  // Requiring the other operand to be a literal maximizes folding opportunities
+  // after hoisting the comparison through the select(-like) into the arms. This
+  // keeps the rewrite roughly area-preserving in the intended cases:
+  // all-but-(at most)-one arm becomes a constant after folding.
+  std::optional<GenericSelect> sel;
+  Node* other = nullptr;
+  bool select_like_is_lhs = false;
+  if (cmp->operand(1)->Is<Literal>()) {
+    sel = GenericSelect::TryFrom(cmp->operand(0));
     other = cmp->operand(1);
     select_like_is_lhs = true;
-  } else if (auto gs = GenericSelect::From(cmp->operand(1)); gs.ok()) {
-    sel = *gs;
+  } else if (cmp->operand(0)->Is<Literal>()) {
+    sel = GenericSelect::TryFrom(cmp->operand(1));
     other = cmp->operand(0);
-    select_like_is_lhs = false;
-  } else {
+  }
+  if (!sel.has_value()) {
     return false;
   }
-  XLS_RET_CHECK(sel.has_value() && sel->valid());
+  XLS_RET_CHECK(sel->valid());
+
+  // Single use: avoids duplicating the select tree under multiple
+  // compares/users (this rewrite clones the compare into each arm). Use
+  // `HasSingleUse()` so we account for implicit uses.
+  if (!HasSingleUse(sel->AsNode())) {
+    return false;
+  }
   if (sel->kind() == GenericSelect::Kind::kOneHotSel &&
       !query_engine.ExactlyOneBitTrue(sel->selector())) {
     // For `one_hot_sel`, hoisting the compare into the arms is only semantics-
     // preserving when the selector is exactly-one-hot. Otherwise, `one_hot_sel`
     // has "multiple active arms" behavior which is not equivalent to selecting
     // exactly one arm and then comparing.
-    return false;
-  }
-
-  // Guardrails:
-  //
-  // - Single use: avoids duplicating the select tree under multiple
-  //   compares/users (this rewrite clones the compare into each arm). Use
-  //   `HasSingleUse()` so we account for implicit uses.
-  // - Literal other operand: maximizes folding opportunities after hoisting the
-  //   comparison through the select(-like) into the arms.
-  //   This keeps the rewrite roughly area-preserving in the intended cases:
-  //   all-but-(at most)-one arm becomes a constant after folding.
-  if (!HasSingleUse(sel->AsNode()) || !other->Is<Literal>()) {
     return false;
   }
 
