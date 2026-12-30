@@ -79,6 +79,49 @@
 
 namespace xls {
 
+namespace {
+
+absl::Status AppendPos(absl::Status status, TokenPos pos) {
+  if (status.ok()) {
+    return status;
+  }
+  return absl::Status(
+      status.code(),
+      absl::StrFormat("%s @ %s", status.message(), pos.ToHumanString()));
+}
+
+absl::Status ValidateNodeId(int64_t id, TokenPos pos, bool allow_zero = false) {
+  if (id < 0 || (!allow_zero && id == 0)) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Invalid node id %d, must be %s @ %s", id,
+                        allow_zero ? "non-negative" : "greater than zero",
+                        pos.ToHumanString()));
+  }
+  if (id == std::numeric_limits<int64_t>::max()) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Invalid node id %d, must be less than INT64_MAX @ %s",
+                        id, pos.ToHumanString()));
+  }
+  return absl::OkStatus();
+}
+
+absl::Status CheckArrayTypeLimits(int64_t size, const Type* element_type,
+                                  TokenPos pos) {
+  return AppendPos(ValidateArrayTypeLimits(size, element_type), pos);
+}
+
+absl::Status CheckTupleTypeLimits(absl::Span<Type* const> element_types,
+                                  TokenPos pos) {
+  return AppendPos(ValidateTupleTypeLimits(element_types), pos);
+}
+
+}  // namespace
+
+std::string Parser::CurrentPosString() const {
+  return scanner_.AtEof() ? "EOF"
+                          : scanner_.PeekTokenOrDie().pos().ToHumanString();
+}
+
 absl::Status Parser::ParseKeywordArguments(
     const absl::flat_hash_map<std::string, std::function<absl::Status()>>&
         handlers,
@@ -108,9 +151,9 @@ absl::Status Parser::ParseKeywordArguments(
   // Verify all mandatory keywords are present.
   for (const std::string& keyword : mandatory_keywords) {
     if (!seen_keywords.contains(keyword)) {
-      return absl::InvalidArgumentError(absl::StrFormat(
-          "Mandatory keyword argument `%s` not found @ %s", keyword,
-          scanner_.PeekTokenOrDie().pos().ToHumanString()));
+      return absl::InvalidArgumentError(
+          absl::StrFormat("Mandatory keyword argument `%s` not found @ %s",
+                          keyword, CurrentPosString()));
     }
   }
 
@@ -148,11 +191,7 @@ absl::StatusOr<std::vector<Parser::TypedArgument>> Parser::ParseTypedArguments(
           XLS_ASSIGN_OR_RETURN(Token literal, scanner_.PopTokenOrError(
                                                   LexicalTokenType::kLiteral));
           XLS_ASSIGN_OR_RETURN(id, literal.GetValueInt64());
-          if (id.value() <= 0) {
-            return absl::InvalidArgumentError(absl::StrFormat(
-                "Invalid node id %d, must be greater than zero @ %s",
-                id.value(), name.pos().ToHumanString()));
-          }
+          XLS_RETURN_IF_ERROR(ValidateNodeId(id.value(), name.pos()));
         } else if (keyword.value() == "pos") {
           if (!loc.Empty()) {
             return absl::InvalidArgumentError(absl::StrFormat(
@@ -208,11 +247,13 @@ absl::StatusOr<Type*> Parser::ParseType(Package* package) {
   } else {
     XLS_ASSIGN_OR_RETURN(type, ParseBitsType(package));
   }
-  while (scanner_.TryDropToken(LexicalTokenType::kBracketOpen)) {
+  while (scanner_.PeekTokenIs(LexicalTokenType::kBracketOpen)) {
+    Token open_bracket = scanner_.PopToken();
     // Array type.
     XLS_ASSIGN_OR_RETURN(int64_t size, ParseInt64());
     XLS_RETURN_IF_ERROR(
         scanner_.DropTokenOrError(LexicalTokenType::kBracketClose));
+    XLS_RETURN_IF_ERROR(CheckArrayTypeLimits(size, type, open_bracket.pos()));
     type = package->GetArrayType(size, type);
   }
   return type;
@@ -532,7 +573,13 @@ absl::StatusOr<Value> Parser::ParseValueInternal(std::optional<Type*> type) {
       }
       std::optional<Type*> element_type = std::nullopt;
       if (type.has_value()) {
-        element_type = type.value()->AsArrayOrDie()->element_type();
+        ArrayType* array_type = type.value()->AsArrayOrDie();
+        if (static_cast<int64_t>(values.size()) >= array_type->size()) {
+          return absl::InvalidArgumentError(absl::StrFormat(
+              "Too many elements in array literal; expected %d @ %s",
+              array_type->size(), start_pos.ToHumanString()));
+        }
+        element_type = array_type->element_type();
       }
       XLS_ASSIGN_OR_RETURN(Value element_value,
                            ParseValueInternal(element_type));
@@ -554,8 +601,13 @@ absl::StatusOr<Value> Parser::ParseValueInternal(std::optional<Type*> type) {
       }
       std::optional<Type*> element_type = std::nullopt;
       if (type.has_value()) {
-        element_type =
-            type.value()->AsTupleOrDie()->element_type(values.size());
+        TupleType* tuple_type = type.value()->AsTupleOrDie();
+        if (static_cast<int64_t>(values.size()) >= tuple_type->size()) {
+          return absl::InvalidArgumentError(absl::StrFormat(
+              "Too many elements in tuple literal; expected %d @ %s",
+              tuple_type->size(), start_pos.ToHumanString()));
+        }
+        element_type = tuple_type->element_type(values.size());
       }
       XLS_ASSIGN_OR_RETURN(Value element_value,
                            ParseValueInternal(element_type));
@@ -745,23 +797,30 @@ bool HasReceiveChannelRef(const Proc* proc, std::string_view name) {
 
 // Reassign IDs of nodes which were *not* explicitly assigned in the IR (e.g.,
 // `id=42`).
-/* static */ void Parser::SetUnassignedNodeIds(
+/* static */ absl::Status Parser::SetUnassignedNodeIds(
     Package* package, std::optional<FunctionBase*> scope) {
-  auto assign_functionbase_node_ids = [&](FunctionBase* f) {
+  auto assign_functionbase_node_ids = [&](FunctionBase* f) -> absl::Status {
     for (Node* node : f->nodes()) {
       if (node->id() == kUnassignedNodeId) {
+        int64_t next_id = package->next_node_id();
+        if (next_id == std::numeric_limits<int64_t>::max()) {
+          return absl::InvalidArgumentError(
+              "Package next_node_id overflowed INT64_MAX while assigning "
+              "unassigned node IDs");
+        }
         // SetId increments the package's next_node_id under the hood.
-        node->SetId(package->next_node_id());
+        node->SetId(next_id);
       }
     }
+    return absl::OkStatus();
   };
   if (scope.has_value()) {
-    assign_functionbase_node_ids(scope.value());
-    return;
+    return assign_functionbase_node_ids(scope.value());
   }
   for (FunctionBase* f : package->GetFunctionBases()) {
-    assign_functionbase_node_ids(f);
+    XLS_RETURN_IF_ERROR(assign_functionbase_node_ids(f));
   }
+  return absl::OkStatus();
 }
 
 absl::StatusOr<BValue> Parser::ParseNode(
@@ -780,6 +839,14 @@ absl::StatusOr<BValue> Parser::ParseNode(
       scanner_.PopTokenOrError(LexicalTokenType::kIdent, "operator"));
 
   XLS_ASSIGN_OR_RETURN(Op op, StringToOp(op_token.value()));
+  // Params are already created when parsing the signature; other ops allocate a
+  // new node ID.
+  if (op != Op::kParam &&
+      package->next_node_id() == std::numeric_limits<int64_t>::max()) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Package next_node_id overflowed INT64_MAX @ %s",
+                        output_name.pos().ToHumanString()));
+  }
 
   ArgParser arg_parser(*name_to_value, type, this);
   SourceInfo* loc =
@@ -1038,7 +1105,7 @@ absl::StatusOr<BValue> Parser::ParseNode(
     case Op::kTupleIndex: {
       int64_t* index = arg_parser.AddKeywordArg<int64_t>("index");
       XLS_ASSIGN_OR_RETURN(operands, arg_parser.Run(/*arity=*/1));
-      if (operands[0].valid() && !operands[0].GetType()->IsTuple()) {
+      if (!operands[0].GetType()->IsTuple()) {
         return absl::InvalidArgumentError(absl::StrFormat(
             "tuple_index operand is not a tuple; got %s @ %s",
             operands[0].GetType()->ToString(), op_token.pos().ToHumanString()));
@@ -1137,6 +1204,11 @@ absl::StatusOr<BValue> Parser::ParseNode(
     case Op::kSMul:
     case Op::kUMul: {
       XLS_ASSIGN_OR_RETURN(operands, arg_parser.Run(/*arity=*/2));
+      if (!type->IsBits()) {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "%s op has annotated type %s, but it should be a bits type.",
+            OpToString(op), type->ToString()));
+      }
       bvalue =
           fb->AddArithOp(op, operands[0], operands[1],
                          type->AsBitsOrDie()->bit_count(), *loc, node_name);
@@ -1215,16 +1287,29 @@ absl::StatusOr<BValue> Parser::ParseNode(
         channel_type = std::get<Channel*>(channel_ref)->type();
       }
 
-      Type* expected_type =
-          (*is_blocking)
-              ? package->GetTupleType({package->GetTokenType(), channel_type})
-              : package->GetTupleType({package->GetTokenType(), channel_type,
-                                       package->GetBitsType(1)});
-
-      if (expected_type != type) {
-        return absl::InvalidArgumentError(
-            absl::StrFormat("Receive op type is type: %s. Expected: %s",
-                            type->ToString(), expected_type->ToString()));
+      // Compare element-wise; calling GetTupleType() would CHECK-fail if
+      // channel_type is INT64_MAX bits wide (non-blocking appends bits[1]).
+      bool type_matches = false;
+      if (type->IsTuple()) {
+        const TupleType* tuple_type = type->AsTupleOrDie();
+        if (*is_blocking) {
+          type_matches =
+              tuple_type->size() == 2 &&
+              tuple_type->element_type(0) == package->GetTokenType() &&
+              tuple_type->element_type(1) == channel_type;
+        } else {
+          type_matches =
+              tuple_type->size() == 3 &&
+              tuple_type->element_type(0) == package->GetTokenType() &&
+              tuple_type->element_type(1) == channel_type &&
+              tuple_type->element_type(2) == package->GetBitsType(1);
+        }
+      }
+      if (!type_matches) {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "Receive op type is type: %s. Expected: (%s, %s%s)",
+            type->ToString(), package->GetTokenType()->ToString(),
+            channel_type->ToString(), *is_blocking ? "" : ", bits[1]"));
       }
       if (predicate->has_value()) {
         if (*is_blocking) {
@@ -1337,6 +1422,11 @@ absl::StatusOr<BValue> Parser::ParseNode(
           arg_parser.AddOptionalKeywordArg<QuotedString>("sv_type");
       XLS_ASSIGN_OR_RETURN(operands, arg_parser.Run(/*arity=*/0));
       bvalue = bb->InputPort(name->value, type, *loc);
+      if (!bvalue.valid()) {
+        XLS_RETURN_IF_ERROR(fb->GetError());
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "Failed to build input_port @ %s", op_token.pos().ToHumanString()));
+      }
 
       std::optional<std::string> sv_type_string;
       if (sv_type->has_value()) {
@@ -1357,6 +1447,12 @@ absl::StatusOr<BValue> Parser::ParseNode(
           arg_parser.AddOptionalKeywordArg<QuotedString>("sv_type");
       XLS_ASSIGN_OR_RETURN(operands, arg_parser.Run(/*arity=*/1));
       bvalue = bb->OutputPort(name->value, operands[0], *loc);
+      if (!bvalue.valid()) {
+        XLS_RETURN_IF_ERROR(fb->GetError());
+        return absl::InvalidArgumentError(
+            absl::StrFormat("Failed to build output_port @ %s",
+                            op_token.pos().ToHumanString()));
+      }
 
       std::optional<std::string> sv_type_string;
       if (sv_type->has_value()) {
@@ -1467,10 +1563,17 @@ absl::StatusOr<BValue> Parser::ParseNode(
           bvalue, BuildBinaryOrUnaryOp(op, fb, loc, node_name, &arg_parser));
   }
 
+  if (!bvalue.valid()) {
+    XLS_RETURN_IF_ERROR(fb->GetError());
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Failed to build %s node @ %s", OpToString(op),
+                        op_token.pos().ToHumanString()));
+  }
+
   // Verify name is unique. Skip Params & StateReads because these nodes are
   // already added to the name_to_value map during function signature parsing.
   if (name_to_value->contains(output_name.value()) &&
-      (!bvalue.valid() || !bvalue.node()->OpIn({Op::kParam, Op::kStateRead}))) {
+      !bvalue.node()->OpIn({Op::kParam, Op::kStateRead})) {
     return absl::InvalidArgumentError(
         absl::StrFormat("Name '%s' has already been defined @ %s",
                         output_name.value(), op_token.pos().ToHumanString()));
@@ -1478,56 +1581,52 @@ absl::StatusOr<BValue> Parser::ParseNode(
 
   (*name_to_value)[output_name.value()] = bvalue;
 
-  if (bvalue.valid()) {
-    Node* node = bvalue.node();
+  Node* node = bvalue.node();
 
-    // Verify that the type of the newly constructed node matches the parsed
-    // type.
-    if (type != node->GetType()) {
+  // Verify that the type of the newly constructed node matches the parsed
+  // type.
+  if (type != node->GetType()) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Declared type %s does not match expected type %s @ %s",
+                        type->ToString(), node->GetType()->ToString(),
+                        op_token.pos().ToHumanString()));
+  }
+
+  if (id_attribute->has_value()) {
+    XLS_RETURN_IF_ERROR(ValidateNodeId(id_attribute->value(), op_token.pos()));
+  } else {
+    node->SetId(kUnassignedNodeId);
+  }
+
+  if (split_name.has_value()) {
+    // If the name is a generated from opcode and id (e.g., "add.42") then
+    // verify the opcode and id attribute (if given) match then set the id.
+    XLS_RETURN_IF_ERROR(ValidateNodeId(split_name->node_id, op_token.pos(),
+                                       /*allow_zero=*/true));
+    if (id_attribute->has_value() &&
+        id_attribute->value() != split_name->node_id) {
       return absl::InvalidArgumentError(absl::StrFormat(
-          "Declared type %s does not match expected type %s @ %s",
-          type->ToString(), node->GetType()->ToString(),
+          "The id '%d' in node name %s does not match the id '%d' "
+          "specified as an attribute @ %s",
+          split_name->node_id, output_name.value(), id_attribute->value(),
           op_token.pos().ToHumanString()));
     }
-
-    if (id_attribute->has_value()) {
-      if (id_attribute->value() <= 0) {
-        return absl::InvalidArgumentError(absl::StrFormat(
-            "Invalid node id %d, must be greater than zero @ %s",
-            id_attribute->value(), op_token.pos().ToHumanString()));
-      }
-    } else {
-      node->SetId(kUnassignedNodeId);
+    node->SetId(split_name->node_id);
+    if (split_name->op_name != OpToString(node->op())) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "The substring '%s' in node name %s does not match the node op "
+          "'%s' @ %s",
+          split_name->op_name, output_name.value(), OpToString(node->op()),
+          op_token.pos().ToHumanString()));
     }
-
-    if (split_name.has_value()) {
-      // If the name is a generated from opcode and id (e.g., "add.42") then
-      // verify the opcode and id attribute (if given) match then set the id.
-      if (id_attribute->has_value() &&
-          id_attribute->value() != split_name->node_id) {
-        return absl::InvalidArgumentError(absl::StrFormat(
-            "The id '%d' in node name %s does not match the id '%d' "
-            "specified as an attribute @ %s",
-            split_name->node_id, output_name.value(), id_attribute->value(),
-            op_token.pos().ToHumanString()));
-      }
-      node->SetId(split_name->node_id);
-      if (split_name->op_name != OpToString(node->op())) {
-        return absl::InvalidArgumentError(absl::StrFormat(
-            "The substring '%s' in node name %s does not match the node op "
-            "'%s' @ %s",
-            split_name->op_name, output_name.value(), OpToString(node->op()),
-            op_token.pos().ToHumanString()));
-      }
-    } else {
-      // Otherwise, the output_name is a non-generated name. Verify a name
-      // was assigned to the op. OK to XLS_RET_CHECK as a mismatch here is an
-      // error in the parser not in the input file.
-      XLS_RET_CHECK(node->HasAssignedName()) << node->ToString();
-      // Also set the ID to the attribute ID (if given).
-      if (id_attribute->has_value()) {
-        node->SetId(id_attribute->value());
-      }
+  } else {
+    // Otherwise, the output_name is a non-generated name. Verify a name
+    // was assigned to the op. OK to XLS_RET_CHECK as a mismatch here is an
+    // error in the parser not in the input file.
+    XLS_RET_CHECK(node->HasAssignedName()) << node->ToString();
+    // Also set the ID to the attribute ID (if given).
+    if (id_attribute->has_value()) {
+      node->SetId(id_attribute->value());
     }
   }
   return bvalue;
@@ -1997,6 +2096,11 @@ absl::StatusOr<Parser::BodyResult> Parser::ParseBody(
       XLS_ASSIGN_OR_RETURN(Token source_ret_name,
                            scanner_.PopTokenOrError(LexicalTokenType::kIdent,
                                                     "return value name"));
+      if (bb->block()->source() == nullptr ||
+          !bb->block()->source()->IsFunction()) {
+        return absl::InvalidArgumentError(
+            "ret in scheduled_block is only valid with a function source");
+      }
       const auto it = name_to_value->find(source_ret_name.value());
       if (it == name_to_value->end()) {
         return absl::InvalidArgumentError(absl::StrCat(
@@ -2092,7 +2196,8 @@ absl::StatusOr<Parser::BodyResult> Parser::ParseBody(
 
 absl::StatusOr<Type*> Parser::ParseTupleType(Package* package) {
   std::vector<Type*> types;
-  scanner_.PopToken();
+  XLS_ASSIGN_OR_RETURN(Token open_paren,
+                       scanner_.PopTokenOrError(LexicalTokenType::kParenOpen));
   if (!scanner_.PeekTokenIs(LexicalTokenType::kParenClose)) {
     do {
       XLS_ASSIGN_OR_RETURN(Type * type, ParseType(package));
@@ -2100,11 +2205,12 @@ absl::StatusOr<Type*> Parser::ParseTupleType(Package* package) {
     } while (scanner_.TryDropToken(LexicalTokenType::kComma));
   }
   if (!scanner_.PeekTokenIs(LexicalTokenType::kParenClose)) {
-    return absl::InvalidArgumentError(
-        absl::StrFormat("Expected ')' to terminate tuple type; found %s",
-                        scanner_.PopToken().value()));
+    std::string found = scanner_.AtEof() ? "EOF" : scanner_.PopToken().value();
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Expected ')' to terminate tuple type; found %s", found));
   }
   scanner_.PopToken();
+  XLS_RETURN_IF_ERROR(CheckTupleTypeLimits(types, open_paren.pos()));
   return package->GetTupleType(types);
 }
 
@@ -2130,6 +2236,11 @@ Parser::ParseFunctionSignature(
   XLS_ASSIGN_OR_RETURN(std::vector<TypedArgument> params,
                        Parser::ParseTypedArguments(package));
   for (const TypedArgument& param : params) {
+    if (package->next_node_id() == std::numeric_limits<int64_t>::max()) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("Package next_node_id overflowed INT64_MAX @ %s",
+                          param.token.pos().ToHumanString()));
+    }
     BValue param_bvalue = fb->Param(param.name, param.type, param.loc);
     if (!param_bvalue.valid()) {
       return fb->GetError();
@@ -2309,11 +2420,19 @@ absl::StatusOr<std::unique_ptr<ProcBuilder>> Parser::ParseProcSignature(
                                             /*should_verify=*/false);
   }
   for (int64_t i = 0; i < state_params.size(); ++i) {
+    if (package->next_node_id() == std::numeric_limits<int64_t>::max()) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("Package next_node_id overflowed INT64_MAX @ %s",
+                          state_params[i].token.pos().ToHumanString()));
+    }
     bool non_synthesizable =
         non_synthesizable_states.contains(state_params[i].name);
     BValue param_bvalue =
         builder->ReadStateElement(state_params[i].name, init_values[i],
                                   non_synthesizable, state_params[i].loc);
+    if (!param_bvalue.valid()) {
+      return builder->GetError();
+    }
     (*name_to_value)[state_params[i].name] = param_bvalue;
     param_bvalue.node()->SetId(state_params[i].id.value_or(kUnassignedNodeId));
   }
@@ -2534,6 +2653,16 @@ absl::StatusOr<Proc*> Parser::ParseProcInternal(
   XLS_RET_CHECK(std::holds_alternative<ProcBodyResult>(body_result));
   ProcBodyResult proc_body_result = std::get<ProcBodyResult>(body_result);
 
+  if (!proc_body_result.next_state.empty()) {
+    const int64_t next_count =
+        static_cast<int64_t>(proc_body_result.next_state.size());
+    const int64_t next_id = package->next_node_id();
+    if (next_count > std::numeric_limits<int64_t>::max() - next_id) {
+      return absl::InvalidArgumentError(
+          "Package next_node_id overflowed INT64_MAX while building proc "
+          "next-state nodes");
+    }
+  }
   XLS_ASSIGN_OR_RETURN(Proc * proc, pb->Build(proc_body_result.next_state));
 
   for (const IrAttribute& attribute : outer_attributes) {
@@ -3376,7 +3505,7 @@ static absl::Status VerifyAndSwapError(Package* package) {
                        p.MaybeParseOuterAttributes(package));
   XLS_ASSIGN_OR_RETURN(Function * function,
                        p.ParseFunction(package, more_attributes));
-  SetUnassignedNodeIds(package, function);
+  XLS_RETURN_IF_ERROR(SetUnassignedNodeIds(package, function));
 
   if (verify_function_only) {
     XLS_RETURN_IF_ERROR(VerifyFunction(function));
@@ -3393,7 +3522,7 @@ static absl::Status VerifyAndSwapError(Package* package) {
   XLS_ASSIGN_OR_RETURN(auto scanner, Scanner::Create(input_string));
   Parser p(std::move(scanner));
   XLS_ASSIGN_OR_RETURN(Proc * proc, p.ParseProc(package));
-  SetUnassignedNodeIds(package, proc);
+  XLS_RETURN_IF_ERROR(SetUnassignedNodeIds(package, proc));
 
   // Verify the whole package because the addition of the proc may break
   // package-scoped invariants (eg, duplicate proc name).
@@ -3406,7 +3535,7 @@ static absl::Status VerifyAndSwapError(Package* package) {
   XLS_ASSIGN_OR_RETURN(auto scanner, Scanner::Create(input_string));
   Parser p(std::move(scanner));
   XLS_ASSIGN_OR_RETURN(Block * block, p.ParseBlock(package));
-  SetUnassignedNodeIds(package, block);
+  XLS_RETURN_IF_ERROR(SetUnassignedNodeIds(package, block));
 
   // Verify the whole package because the addition of the block may break
   // package-scoped invariants (eg, duplicate block name).
@@ -3491,7 +3620,7 @@ absl::StatusOr<Stage> Parser::ParseScheduledStage(
   Parser p(std::move(scanner));
   XLS_ASSIGN_OR_RETURN(ScheduledFunction * function,
                        p.ParseScheduledFunction(package));
-  SetUnassignedNodeIds(package, function);
+  XLS_RETURN_IF_ERROR(SetUnassignedNodeIds(package, function));
 
   // Verify the whole package because the addition of the function may break
   // package-scoped invariants (eg, duplicate function name).
@@ -3504,7 +3633,7 @@ absl::StatusOr<Stage> Parser::ParseScheduledStage(
   XLS_ASSIGN_OR_RETURN(auto scanner, Scanner::Create(input_string));
   Parser p(std::move(scanner));
   XLS_ASSIGN_OR_RETURN(ScheduledProc * proc, p.ParseScheduledProc(package));
-  SetUnassignedNodeIds(package, proc);
+  XLS_RETURN_IF_ERROR(SetUnassignedNodeIds(package, proc));
 
   // Verify the whole package because the addition of the proc may break
   // package-scoped invariants (eg, duplicate proc name).
@@ -3517,7 +3646,7 @@ absl::StatusOr<Stage> Parser::ParseScheduledStage(
   XLS_ASSIGN_OR_RETURN(auto scanner, Scanner::Create(input_string));
   Parser p(std::move(scanner));
   XLS_ASSIGN_OR_RETURN(ScheduledBlock * block, p.ParseScheduledBlock(package));
-  SetUnassignedNodeIds(package, block);
+  XLS_RETURN_IF_ERROR(SetUnassignedNodeIds(package, block));
 
   // Verify the whole package because the addition of the block may break
   // package-scoped invariants (eg, duplicate block name).
@@ -3618,17 +3747,16 @@ absl::Status Parser::ParseControlledStage(
   if (!active_inputs_valid.has_value()) {
     return absl::InvalidArgumentError(absl::StrFormat(
         "No 'active_inputs_valid' node found in controlled_stage @ %s",
-        scanner_.PeekTokenOrDie().pos().ToHumanString()));
+        CurrentPosString()));
   }
   if (!active_outputs_ready.has_value()) {
     return absl::InvalidArgumentError(absl::StrFormat(
         "No 'active_outputs_ready' node found in controlled_stage @ %s",
-        scanner_.PeekTokenOrDie().pos().ToHumanString()));
+        CurrentPosString()));
   }
   if (!outputs_valid.has_value()) {
-    return absl::InvalidArgumentError(
-        absl::StrFormat("No 'ret' node found in controlled_stage @ %s",
-                        scanner_.PeekTokenOrDie().pos().ToHumanString()));
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "No 'ret' node found in controlled_stage @ %s", CurrentPosString()));
   }
 
   builder->EndStage(*active_inputs_valid, *active_outputs_ready,

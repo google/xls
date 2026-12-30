@@ -26,6 +26,7 @@
 #include "absl/container/inlined_vector.h"
 #include "absl/container/linked_hash_map.h"
 #include "absl/log/check.h"
+#include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
@@ -377,6 +378,16 @@ int64_t GetArrayDimensionCount(Type* type);
 // Returns true if the given type is a token type or has a token type as a
 // subelement.
 bool TypeHasToken(Type* type);
+
+// Validates that an ArrayType with the given `size` and `element_type` can be
+// constructed without negative size, int64_t flat-bit-count overflow, or leaf
+// count exceeding container limits.
+absl::Status ValidateArrayTypeLimits(int64_t size, const Type* element_type);
+
+// Validates that a TupleType with the given `element_types` can be constructed
+// without int64_t flat-bit-count overflow or leaf count exceeding container
+// limits.
+absl::Status ValidateTupleTypeLimits(absl::Span<Type* const> element_types);
 
 }  // namespace xls
 

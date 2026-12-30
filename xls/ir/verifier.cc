@@ -15,8 +15,10 @@
 #include "xls/ir/verifier.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -75,33 +77,69 @@ bool NodeNeedsStageInScheduledContainer(Node* node) {
   return !node->operands().empty();
 }
 
-absl::Status VerifyNodeIdUnique(Node* node, std::vector<bool>* ids_seen,
-                                int64_t* max_id_seen) {
-  const int64_t id = node->id();
-  if (id >= ids_seen->size()) {
-    return absl::InternalError(
-        absl::StrFormat("ID %d larger than expected max id in package", id));
+// Tracks seen node IDs for uniqueness checking without allocating proportional
+// to `next_node_id` when IDs are sparse.
+class NodeIdTracker {
+ public:
+  NodeIdTracker(int64_t next_node_id, int64_t expected_node_count)
+      : next_node_id_(next_node_id) {
+    // Use a dense bitvector when IDs stay within 4x of node count (floor 1024).
+    constexpr int64_t kMinDenseThreshold = 1024;
+    const int64_t dense_threshold =
+        expected_node_count > std::numeric_limits<int64_t>::max() / 4
+            ? std::numeric_limits<int64_t>::max()
+            : std::max<int64_t>(kMinDenseThreshold, expected_node_count * 4);
+    if (next_node_id_ >= 0 && next_node_id_ <= dense_threshold) {
+      dense_seen_.assign(static_cast<size_t>(next_node_id_), false);
+      use_dense_ = true;
+    } else if (expected_node_count > 0) {
+      sparse_seen_.reserve(static_cast<size_t>(expected_node_count));
+    }
   }
-  *max_id_seen = std::max(id, *max_id_seen);
 
-  if ((*ids_seen)[id]) {
-    // Find locations of all nodes in the package with this node ID for error
-    // message.
-    std::vector<std::string> location_strings;
-    for (FunctionBase* f : node->package()->GetFunctionBases()) {
-      for (Node* n : f->nodes()) {
-        if (n->id() == node->id()) {
-          location_strings.push_back(n->loc().ToString());
+  absl::Status CheckAndRecord(Node* node, int64_t* max_id_seen) {
+    const int64_t id = node->id();
+    if (id < 0) {
+      return absl::InternalError(
+          absl::StrFormat("Negative node ID %d in package", id));
+    }
+    if (id >= next_node_id_) {
+      return absl::InternalError(
+          absl::StrFormat("ID %d larger than expected max id in package", id));
+    }
+    *max_id_seen = std::max(id, *max_id_seen);
+
+    bool already_seen = false;
+    if (use_dense_) {
+      already_seen = dense_seen_[static_cast<size_t>(id)];
+      dense_seen_[static_cast<size_t>(id)] = true;
+    } else {
+      already_seen = !sparse_seen_.insert(id).second;
+    }
+    if (already_seen) {
+      // Find locations of all nodes in the package with this node ID for error
+      // message.
+      std::vector<std::string> location_strings;
+      for (FunctionBase* f : node->package()->GetFunctionBases()) {
+        for (Node* n : f->nodes()) {
+          if (n->id() == node->id()) {
+            location_strings.push_back(n->loc().ToString());
+          }
         }
       }
+      return absl::InternalError(absl::StrFormat(
+          "ID %d is not unique; source locations of nodes with same id:\n%s",
+          node->id(), absl::StrJoin(location_strings, ", ")));
     }
-    return absl::InternalError(absl::StrFormat(
-        "ID %d is not unique; source locations of nodes with same id:\n%s",
-        node->id(), absl::StrJoin(location_strings, ", ")));
+    return absl::OkStatus();
   }
-  (*ids_seen)[id] = true;
-  return absl::OkStatus();
-}
+
+ private:
+  int64_t next_node_id_;
+  bool use_dense_ = false;
+  std::vector<bool> dense_seen_;
+  absl::flat_hash_set<int64_t> sparse_seen_;
+};
 
 absl::Status VerifyName(FunctionBase* function_base) {
   if (Token::GetKeywords().contains(function_base->name())) {
@@ -162,10 +200,11 @@ absl::Status VerifyFunctionBase(FunctionBase* function) {
   }
 
   // Verify ids are unique within the function.
-  std::vector<bool> ids_seen(function->package()->next_node_id());
+  NodeIdTracker ids_seen(function->package()->next_node_id(),
+                         function->node_count());
   int64_t max_id_seen = -1;
   for (Node* node : function->nodes()) {
-    XLS_RETURN_IF_ERROR(VerifyNodeIdUnique(node, &ids_seen, &max_id_seen));
+    XLS_RETURN_IF_ERROR(ids_seen.CheckAndRecord(node, &max_id_seen));
   }
 
   // Verify that there are no cycles in the node graph.
@@ -593,12 +632,12 @@ absl::Status VerifyPackage(
 
   // Verify node IDs are unique within the package and uplinks point to this
   // package.
-  std::vector<bool> ids_seen(package->next_node_id());
+  NodeIdTracker ids_seen(package->next_node_id(), package->GetNodeCount());
   int64_t max_id_seen = -1;
   for (FunctionBase* function : package->GetFunctionBases()) {
     XLS_RET_CHECK(function->package() == package);
     for (Node* node : function->nodes()) {
-      XLS_RETURN_IF_ERROR(VerifyNodeIdUnique(node, &ids_seen, &max_id_seen));
+      XLS_RETURN_IF_ERROR(ids_seen.CheckAndRecord(node, &max_id_seen));
       XLS_RET_CHECK(node->package() == package);
     }
   }

@@ -14,6 +14,8 @@
 
 #include "xls/ir/verifier.h"
 
+#include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -28,11 +30,14 @@
 #include "xls/common/status/matchers.h"
 #include "xls/ir/bits.h"
 #include "xls/ir/channel.h"
+#include "xls/ir/channel_ops.h"
 #include "xls/ir/function_builder.h"
 #include "xls/ir/ir_test_base.h"
 #include "xls/ir/nodes.h"
 #include "xls/ir/package.h"
+#include "xls/ir/proc.h"
 #include "xls/ir/source_location.h"
+#include "xls/ir/type.h"
 #include "xls/ir/value.h"
 
 namespace xls {
@@ -858,6 +863,163 @@ TEST_F(VerifierTest, CoverWithEmptyLabel) {
                                              /*original_label=*/std::nullopt),
               StatusIs(absl::StatusCode::kInternal,
                        HasSubstr("The label of a cover node cannot be empty")));
+}
+
+TEST_F(VerifierTest, SparseLargeNodeIdsVerifyWithoutOom) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(8));
+  BValue y = fb.Not(x);
+  XLS_ASSERT_OK(fb.BuildWithReturnValue(y).status());
+
+  constexpr int64_t kMaxValidId = std::numeric_limits<int64_t>::max() - 1;
+  x.node()->SetId(100'000'000'000);
+  y.node()->SetId(kMaxValidId);
+  XLS_EXPECT_OK(VerifyPackage(p.get()));
+}
+
+TEST_F(VerifierTest, DuplicateSparseLargeNodeIdsRejected) {
+  auto p = CreatePackage();
+  p->AcceptInvalid();
+  FunctionBuilder fb(TestName(), p.get(), /*should_verify=*/false);
+  BValue x = fb.Param("x", p->GetBitsType(8));
+  BValue y = fb.Not(x);
+  XLS_ASSERT_OK(fb.BuildWithReturnValue(y).status());
+
+  x.node()->SetId(100'000'000'000);
+  y.node()->SetId(100'000'000'000);
+  EXPECT_THAT(VerifyPackage(p.get()),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("ID 100000000000 is not unique")));
+}
+
+TEST_F(VerifierTest, NegativeNodeIdRejected) {
+  auto p = CreatePackage();
+  p->AcceptInvalid();
+  FunctionBuilder fb(TestName(), p.get(), /*should_verify=*/false);
+  BValue x = fb.Param("x", p->GetBitsType(8));
+  XLS_ASSERT_OK(fb.BuildWithReturnValue(x).status());
+  x.node()->SetId(-1);
+  EXPECT_THAT(
+      VerifyPackage(p.get()),
+      StatusIs(absl::StatusCode::kInternal, HasSubstr("Negative node ID -1")));
+}
+
+TEST_F(VerifierTest, BitSliceStartPlusWidthOverflowRejected) {
+  auto p = CreatePackage();
+  p->AcceptInvalid();
+  FunctionBuilder fb(TestName(), p.get(), /*should_verify=*/false);
+  BValue x = fb.Param("x", p->GetBitsType(8));
+  BValue s = fb.BitSlice(x, std::numeric_limits<int64_t>::max() - 4, 8);
+  XLS_ASSERT_OK(fb.BuildWithReturnValue(s).status());
+  EXPECT_THAT(VerifyPackage(p.get()),
+              StatusIs(absl::StatusCode::kInternal, HasSubstr("overflows")));
+}
+
+TEST_F(VerifierTest, ConcatWidthOverflowRejected) {
+  auto p = CreatePackage();
+  p->AcceptInvalid();
+  FunctionBuilder fb(TestName(), p.get(), /*should_verify=*/false);
+  BValue x = fb.Param("x", p->GetBitsType(1));
+  BValue a =
+      fb.Param("a", p->GetBitsType(std::numeric_limits<int64_t>::max() - 2));
+  BValue b = fb.Param("b", p->GetBitsType(8));
+  BValue c = fb.Concat({x, b});
+  XLS_ASSERT_OK(fb.BuildWithReturnValue(c).status());
+  XLS_ASSERT_OK(c.node()->ReplaceOperandNumber(0, a.node(),
+                                               /*type_must_match=*/false));
+  EXPECT_THAT(VerifyPackage(p.get()),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("Total bit count of concat")));
+}
+
+TEST_F(VerifierTest, OneHotWidthOverflowRejected) {
+  auto p = CreatePackage();
+  p->AcceptInvalid();
+  FunctionBuilder fb(TestName(), p.get(), /*should_verify=*/false);
+  BValue x = fb.Param("x", p->GetBitsType(1));
+  BValue max_bits =
+      fb.Param("max_bits", p->GetBitsType(std::numeric_limits<int64_t>::max()));
+  BValue oh = fb.OneHot(x, LsbOrMsb::kLsb);
+  XLS_ASSERT_OK(fb.BuildWithReturnValue(oh).status());
+  XLS_ASSERT_OK(oh.node()->ReplaceOperandNumber(0, max_bits.node(),
+                                                /*type_must_match=*/false));
+  EXPECT_THAT(VerifyPackage(p.get()),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("overflows output bit width")));
+}
+
+TEST_F(VerifierTest, NonBlockingReceiveOverflowingChannelTypeRejected) {
+  auto p = CreatePackage();
+  p->AcceptInvalid();
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * ch, p->CreateStreamingChannel(
+                        "max_bits_ch", ChannelOps::kReceiveOnly,
+                        p->GetBitsType(std::numeric_limits<int64_t>::max())));
+  ProcBuilder pb(TestName(), p.get(), /*should_verify=*/false);
+  BValue tok = pb.Literal(Value::Token());
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+  proc->AddNode(std::make_unique<Receive>(
+      SourceInfo(), tok.node(), /*predicate=*/std::nullopt, ch->name(),
+      /*is_blocking=*/false, p->GetBitsType(1), /*name=*/"", proc));
+  EXPECT_THAT(
+      VerifyPackage(p.get()),
+      StatusIs(absl::StatusCode::kInternal,
+               HasSubstr("to have type (token, bits[9223372036854775807], "
+                         "bits[1]), has type (token, bits[1], bits[1])")));
+}
+
+TEST_F(VerifierTest, ArrayConcatTotalSizeOverflowRejected) {
+  auto p = CreatePackage();
+  p->AcceptInvalid();
+  FunctionBuilder fb(TestName(), p.get(), /*should_verify=*/false);
+  Type* empty_tuple = p->GetTupleType({});
+  BValue small_arr = fb.Param("small_arr", p->GetArrayType(1, empty_tuple));
+  BValue huge_arr = fb.Param(
+      "huge_arr",
+      p->GetArrayType(std::numeric_limits<int64_t>::max(), empty_tuple));
+  BValue ac = fb.ArrayConcat({small_arr, small_arr});
+  XLS_ASSERT_OK(fb.BuildWithReturnValue(ac).status());
+  XLS_ASSERT_OK(ac.node()->ReplaceOperandNumber(0, huge_arr.node(),
+                                                /*type_must_match=*/false));
+  EXPECT_THAT(VerifyPackage(p.get()),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("Total array size of array_concat")));
+}
+
+TEST_F(VerifierTest, CountedForNegativeStrideWithZeroTripCountRejected) {
+  auto p = CreatePackage();
+  p->AcceptInvalid();
+  FunctionBuilder body_fb("body", p.get());
+  body_fb.Param("i", p->GetBitsType(8));
+  BValue acc = body_fb.Param("acc", p->GetBitsType(8));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * body, body_fb.BuildWithReturnValue(acc));
+
+  // trip_count == 0 with stride == INT64_MIN must not trigger signed overflow.
+  FunctionBuilder fb("neg_stride", p.get(), /*should_verify=*/false);
+  BValue init = fb.Param("init", p->GetBitsType(8));
+  fb.CountedFor(init, /*trip_count=*/0,
+                /*stride=*/std::numeric_limits<int64_t>::min(), body);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  EXPECT_THAT(VerifyFunction(f), StatusIs(absl::StatusCode::kInternal));
+}
+
+TEST_F(VerifierTest, CountedForOverflowingStrideRejected) {
+  auto p = CreatePackage();
+  p->AcceptInvalid();
+  FunctionBuilder body_fb("body", p.get());
+  body_fb.Param("i", p->GetBitsType(8));
+  BValue acc = body_fb.Param("acc", p->GetBitsType(8));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * body, body_fb.BuildWithReturnValue(acc));
+
+  // stride * (trip_count - 1) overflowing int64_t must fail cleanly.
+  FunctionBuilder fb("overflow_stride", p.get(), /*should_verify=*/false);
+  BValue init = fb.Param("init", p->GetBitsType(8));
+  fb.CountedFor(init, /*trip_count=*/3,
+                /*stride=*/std::numeric_limits<int64_t>::max(), body);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  EXPECT_THAT(VerifyFunction(f), StatusIs(absl::StatusCode::kInternal,
+                                          HasSubstr("overflows int64_t")));
 }
 
 }  // namespace

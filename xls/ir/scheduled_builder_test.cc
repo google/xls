@@ -16,6 +16,7 @@
 
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
+#include "absl/status/status.h"
 #include "xls/common/status/matchers.h"
 #include "xls/ir/bits.h"
 #include "xls/ir/function.h"
@@ -26,7 +27,9 @@
 namespace xls {
 namespace {
 
-using absl_testing::IsOkAndHolds;
+using ::absl_testing::IsOkAndHolds;
+using ::absl_testing::StatusIs;
+using ::testing::HasSubstr;
 
 class ScheduledBuilderTest : public IrTestBase {};
 
@@ -116,6 +119,63 @@ TEST_F(ScheduledBuilderTest, ProcAssignNodeToStage) {
   EXPECT_THAT(proc->GetStageIndex(neg_state.node()), IsOkAndHolds(1));
   EXPECT_THAT(proc->GetStageIndex(not_state.node()), IsOkAndHolds(0));
   EXPECT_THAT(proc->GetStageIndex(add.node()), IsOkAndHolds(1));
+}
+
+TEST_F(ScheduledBuilderTest,
+       ScheduledFunctionBuildWithReturnValueReturnsPendingError) {
+  auto p = CreatePackage();
+  ScheduledFunctionBuilder sfb("err_fn_ret", p.get());
+  BValue x = sfb.Param("x", p->GetBitsType(8));
+  BValue bad = sfb.ZeroExtend(x, -1);
+  EXPECT_THAT(
+      sfb.BuildWithReturnValue(bad),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("ZeroExtend new_bit_count must be non-negative")));
+}
+
+TEST_F(ScheduledBuilderTest, ScheduledFunctionBuildReturnsPendingError) {
+  auto p = CreatePackage();
+  ScheduledFunctionBuilder sfb("err_fn", p.get());
+  BValue x = sfb.Param("x", p->GetBitsType(8));
+  sfb.ZeroExtend(x, -1);
+  EXPECT_THAT(
+      sfb.Build(),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("ZeroExtend new_bit_count must be non-negative")));
+}
+
+TEST_F(ScheduledBuilderTest,
+       ScheduledProcBuildWithNextStateReturnsPendingError) {
+  auto p = CreatePackage();
+  ScheduledProcBuilder spb("err_proc_next", p.get());
+  BValue state = spb.ReadStateElement("s", Value(UBits(0, 8)));
+  BValue bad = spb.ZeroExtend(state, -1);
+  EXPECT_THAT(
+      spb.Build({bad}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("ZeroExtend new_bit_count must be non-negative")));
+}
+
+TEST_F(ScheduledBuilderTest, ScheduledProcBuildReturnsPendingError) {
+  auto p = CreatePackage();
+  ScheduledProcBuilder spb("err_proc", p.get());
+  BValue state = spb.ReadStateElement("s", Value(UBits(0, 8)));
+  spb.ZeroExtend(state, -1);
+  EXPECT_THAT(
+      spb.Build(),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("ZeroExtend new_bit_count must be non-negative")));
+}
+
+TEST_F(ScheduledBuilderTest, ScheduledBlockBuildReturnsPendingError) {
+  auto p = CreatePackage();
+  ScheduledBlockBuilder sbb("err_block", p.get());
+  BValue in = sbb.InputPort("in", p->GetBitsType(8));
+  sbb.ZeroExtend(in, -1);
+  EXPECT_THAT(
+      sbb.Build(),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("ZeroExtend new_bit_count must be non-negative")));
 }
 
 }  // namespace

@@ -58,6 +58,9 @@ BValue ScheduledFunctionBuilder::AssignNodeToStage(BValue node, int64_t stage) {
 }
 
 absl::StatusOr<ScheduledFunction*> ScheduledFunctionBuilder::Build() {
+  if (ErrorPending()) {
+    return GetError();
+  }
   const int64_t max_stage =
       absl::c_max_element(node_to_stage_, [](std::pair<Node*, int64_t> a,
                                              std::pair<Node*, int64_t> b) {
@@ -73,6 +76,9 @@ absl::StatusOr<ScheduledFunction*> ScheduledFunctionBuilder::Build() {
 
 absl::StatusOr<ScheduledFunction*>
 ScheduledFunctionBuilder::BuildWithReturnValue(BValue return_value) {
+  if (ErrorPending()) {
+    return GetError();
+  }
   const int64_t max_stage =
       absl::c_max_element(node_to_stage_, [](std::pair<Node*, int64_t> a,
                                              std::pair<Node*, int64_t> b) {
@@ -103,6 +109,9 @@ BValue ScheduledProcBuilder::AssignNodeToStage(BValue node, int64_t stage) {
 }
 
 absl::StatusOr<ScheduledProc*> ScheduledProcBuilder::Build() {
+  if (ErrorPending()) {
+    return GetError();
+  }
   const int64_t max_stage =
       absl::c_max_element(node_to_stage_, [](std::pair<Node*, int64_t> a,
                                              std::pair<Node*, int64_t> b) {
@@ -118,6 +127,9 @@ absl::StatusOr<ScheduledProc*> ScheduledProcBuilder::Build() {
 
 absl::StatusOr<ScheduledProc*> ScheduledProcBuilder::Build(
     absl::Span<const BValue> next_state) {
+  if (ErrorPending()) {
+    return GetError();
+  }
   if (!next_state.empty()) {
     if (next_state.size() != proc()->GetStateElementCount()) {
       return absl::InvalidArgumentError(
@@ -189,6 +201,9 @@ void ScheduledBlockBuilder::ResumeStaging() {
 }
 
 absl::StatusOr<ScheduledBlock*> ScheduledBlockBuilder::Build() {
+  if (ErrorPending()) {
+    return GetError();
+  }
   XLS_RET_CHECK(!staging_nodes_) << "Build() called without ending all stages.";
 
   bool should_verify = should_verify_;

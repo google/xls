@@ -175,7 +175,9 @@ class Parser {
  private:
   friend class ArgParser;
 
-  explicit Parser(Scanner scanner) : scanner_(scanner) {}
+  explicit Parser(Scanner scanner) : scanner_(std::move(scanner)) {}
+
+  std::string CurrentPosString() const;
 
   // Parse a function starting at the current scanner position.
   absl::StatusOr<Function*> ParseFunction(
@@ -324,7 +326,7 @@ class Parser {
   // TODO(https://github.com/google/xls/issues/1601): Consider alternate
   // approaches if SetId is removed.
   static constexpr int64_t kUnassignedNodeId = 0;
-  static void SetUnassignedNodeIds(
+  static absl::Status SetUnassignedNodeIds(
       Package* package, std::optional<FunctionBase*> scope = std::nullopt);
 
   // Parses a node in a function/proc body. Example: "foo: bits[32] = add(x, y)"
@@ -556,7 +558,7 @@ absl::StatusOr<std::unique_ptr<PackageT>> Parser::ParseDerivedPackageNoVerify(
     XLS_RETURN_IF_ERROR(package->SetTopByName(entry.value()));
     XLS_RETURN_IF_ERROR(package->GetFunction(*entry).status());
   }
-  SetUnassignedNodeIds(package.get());
+  XLS_RETURN_IF_ERROR(SetUnassignedNodeIds(package.get()));
   return package;
 }
 
