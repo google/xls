@@ -182,6 +182,9 @@ class BddQueryEngine
   absl::Status MergeWithGiven(BddVector& info,
                               const BddVector& given) const override;
 
+  void OnNodeDeleted(Node* node) override;
+  void OnFunctionBaseChanged() override;
+
   absl::Status PerformGarbageCollection() override;
 
  private:
@@ -255,6 +258,9 @@ class BddQueryEngine
     return bdd().complexity(std::get<BddNodeIndex>(node)) > complexity_limit_;
   }
 
+  void EraseFromBddToBitLocs(const BddTree& tree) const;
+  void EraseBitVariablesFor(NodeRef node) const;
+
   // The maximum complexity of an expression in the BDD before truncating.
   int64_t complexity_limit_;
 
@@ -263,9 +269,12 @@ class BddQueryEngine
   std::unique_ptr<BinaryDecisionDiagram> bdd_;
   std::unique_ptr<SaturatingBddEvaluator> evaluator_;
 
-  // A map from bit locations to BDD variables; used when the BDD is saturated
-  // to avoid creating new variables for the same bit.
-  mutable absl::flat_hash_map<TreeBitLocation, BddNodeIndex> bit_variables_;
+  // A map from node to bit locations to BDD variables; used when the BDD is
+  // saturated to avoid creating new variables for the same bit. Keyed by
+  // NodeRef first for O(1) pruning on NodeDeleted.
+  mutable absl::flat_hash_map<
+      NodeRef, absl::flat_hash_map<TreeBitLocation, BddNodeIndex>>
+      bit_variables_;
   BddNodeIndex GetVariableFor(TreeBitLocation location) const;
 
   // A map from node IDs to BDD variables used to represent fully-unknown
