@@ -314,6 +314,9 @@ _VERILOG_FIELDS = {
     "verilog_line_map_file": "File: The Verilog line map file.",
     "verilog_file": "File: The Verilog file.",
     "block_metrics_file": "File: The block metrics file.",
+    "codegen_options_proto": "Optional(File): Codegen options protobuf file.",
+    "scheduling_options_proto": "Optional(File): Scheduling options protobuf file.",
+    "ir_interface_proto": "Optional(File): IR interface protobuf file.",
 }
 
 _CODEGEN_FIELDS = dicts.add(CODEGEN_FIELDS, SCHEDULING_FIELDS, _VERILOG_FIELDS)

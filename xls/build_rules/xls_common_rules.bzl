@@ -136,15 +136,15 @@ def args_to_string(arguments, limit_list = None):
     return my_args
 
 def append_cmd_line_args_to(cmd):
-    """Appends the syntax for command line arguments ("$*") to the cmd
+    """Appends the syntax for command line arguments ('"$@"') to the cmd.
 
     Args:
       cmd: A string representing the command.
 
     Returns:
-      'cmd' with the syntax for command line arguments ("$*") appended
+      'cmd' with the syntax for command line arguments ('"$@"') appended.
     """
-    return cmd + " $*"
+    return cmd + ' "$@"'
 
 def get_output_filename_value(ctx, output_attr_name, default_filename):
     """Returns the filename for an output attribute within the context.
