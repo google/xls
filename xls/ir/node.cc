@@ -907,16 +907,18 @@ int64_t Node::OperandInstanceCount(const Node* target) const {
 }
 
 void Node::SetId(int64_t id) {
-  // The data structure (vector) containing the users of each node is sorted by
-  // node id. To avoid violating invariants of the data structure, remove this
-  // node from all users lists, change id, then re-add to users list.
-  for (Node* operand : operands()) {
-    operand->RemoveUser(this);
-  }
-  id_ = id;
-  for (Node* operand : operands()) {
-    operand->AddUser(this);
-  }
+  // The data structures containing the users of each node and ID-ordered
+  // `FunctionBase` side tables are sorted by node id. To avoid violating their
+  // invariants, remove this node before changing id_, then re-add it.
+  function_base_->UpdateNodeIdOrderedSets(this, [&]() {
+    for (Node* operand : operands()) {
+      operand->RemoveUser(this);
+    }
+    id_ = id;
+    for (Node* operand : operands()) {
+      operand->AddUser(this);
+    }
+  });
   package()->set_next_node_id(std::max(id + 1, package()->next_node_id()));
 }
 

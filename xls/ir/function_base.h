@@ -31,6 +31,7 @@
 #include "absl/base/optimization.h"
 #include "absl/container/btree_set.h"
 #include "absl/container/flat_hash_map.h"
+#include "absl/functional/function_ref.h"
 #include "absl/log/check.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
@@ -641,6 +642,13 @@ class FunctionBase {
   // Whether this `FunctionBase` is the embedded source entity of a scheduled
   // block.
   bool is_block_source_ = false;
+
+ private:
+  friend class Node;
+
+  // Removes `node` from any ID-ordered `FunctionBase` side tables, invokes
+  // `update_id`, and reinserts `node` so those sets remain sorted by node ID.
+  void UpdateNodeIdOrderedSets(Node* node, absl::FunctionRef<void()> update_id);
 };
 
 inline absl::Span<ChangeListener* const> GetChangeListeners(
