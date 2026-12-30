@@ -332,6 +332,33 @@ TEST(PartialInformationTest, PopCountMixed) {
   EXPECT_EQ(info.MaxPopCount(), 2);
 }
 
+TEST(PartialInformationTest, GetPuncturedValueRespectsTernaryConstraints) {
+  // With >4 unknown bits above a fixed bit, FromTernary widens to [0, 62] or
+  // [1, 63], which is a punctured range even though half the domain is
+  // excluded by the known LSB.
+  PartialInformation even_6b(*StringToTernaryVector("0bXXXXX0"));
+  EXPECT_EQ(even_6b.GetPuncturedValue(), std::nullopt);
+
+  PartialInformation odd_6b(*StringToTernaryVector("0bXXXXX1"));
+  EXPECT_EQ(odd_6b.GetPuncturedValue(), std::nullopt);
+
+  // A punctured range combined with an additional known bit is not punctured.
+  PartialInformation punctured_with_ternary(
+      *StringToTernaryVector("0bXXXXX0X"),
+      IntervalSet::Punctured(UBits(10, 7)));
+  EXPECT_EQ(punctured_with_ternary.GetPuncturedValue(), std::nullopt);
+}
+
+TEST(PartialInformationTest, GetPuncturedValueRangeOnly) {
+  PartialInformation genuine_punctured(IntervalSet::Punctured(UBits(10, 6)));
+  EXPECT_EQ(genuine_punctured.GetPuncturedValue(), UBits(10, 6));
+}
+
+TEST(PartialInformationTest, GetPuncturedValueOneBitPrecise) {
+  PartialInformation one_bit_zero = PartialInformation::Precise(UBits(0, 1));
+  EXPECT_EQ(one_bit_zero.GetPuncturedValue(), UBits(1, 1));
+}
+
 void PopCountBoundsConsistent(std::tuple<std::optional<TernaryVector>,
                                          std::optional<IntervalSet>, int64_t>
                                   inputs) {

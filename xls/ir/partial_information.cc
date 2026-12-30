@@ -106,6 +106,14 @@ std::optional<Bits> PartialInformation::GetPuncturedValue() const {
   if (!range_.has_value()) {
     return std::nullopt;
   }
+  // `ReconcileInformation` drops all-unknown ternaries, so a present `ternary_`
+  // always fixes at least one bit. That bounds the set to at most 2^(n-1)
+  // values, which is fewer than the 2^n - 1 values of a punctured set whenever
+  // n > 1. (For n == 1 the known bit makes the value precise, which the range
+  // logic below reports as punctured at the other value.)
+  if (ternary_.has_value() && bit_count_ > 1) {
+    return std::nullopt;
+  }
   absl::Span<const Interval> intervals = range_->Intervals();
   if (intervals.empty() || intervals.size() > 2) {
     return std::nullopt;
