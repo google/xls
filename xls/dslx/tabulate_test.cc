@@ -563,5 +563,36 @@ fn constrained_tabulate_unconstrained_fuzz(x: u32) -> u32 {
             "| 7   | 14     |\n");
 }
 
+TEST(TabulateTest, CustomHeadersWithoutRowMdFn) {
+  constexpr std::string_view kProgram = R"(
+#[tabulate(headers="In | Out")]
+fn inc(x: u2) -> u2 {
+    x + u2:1
+}
+)";
+  XLS_ASSERT_OK_AND_ASSIGN(std::string md, ParseAndTabulate(kProgram, "inc"));
+  EXPECT_EQ(md,
+            "| In  | Out |\n"
+            "| --- | --- |\n"
+            "| 0   | 1   |\n"
+            "| 1   | 2   |\n"
+            "| 2   | 3   |\n"
+            "| 3   | 0   |\n");
+}
+
+TEST(TabulateTest, CustomHeadersCountMismatchError) {
+  constexpr std::string_view kProgram = R"(
+#[tabulate(headers="In | Mid | Out")]
+fn inc(x: u2) -> u2 {
+    x + u2:1
+}
+)";
+  EXPECT_THAT(
+      ParseAndTabulate(kProgram, "inc"),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("tabulate attribute header count (3) does not match "
+                         "column count (2) for function `inc`")));
+}
+
 }  // namespace
 }  // namespace xls::dslx
