@@ -85,6 +85,7 @@ cc_library(
         "@abseil-cpp//absl/types:span",
         "@googletest//:gtest",
         "@llvm-project//clang:ast",
+        "@llvm-project//clang:basic",
     ],
 )
 
@@ -184,6 +185,7 @@ cc_test(
         "//xls/ir:function_builder",
         "//xls/ir:state_element",
         "//xls/ir:value",
+        "//xls/ir:xls_type_cc_proto",
         "@abseil-cpp//absl/container:flat_hash_map",
         "@abseil-cpp//absl/container:flat_hash_set",
         "@abseil-cpp//absl/container:inlined_vector",
@@ -306,6 +308,7 @@ cc_test(
         ":unit_test",
         "//xls/common:xls_gunit_main",
         "//xls/common/status:matchers",
+        "//xls/contrib/xlscc:hls_block_cc_proto",
         "//xls/contrib/xlscc:metadata_output_cc_proto",
         "//xls/contrib/xlscc:translator",
         "//xls/ir",
@@ -400,6 +403,7 @@ cc_test(
         "@googletest//:gtest",
         "@llvm-project//clang:ast",
         "@llvm-project//clang:basic",
+        "@llvm-project//llvm:Support",
     ],
 )
 

@@ -44,6 +44,7 @@
 #include "xls/ir/proc_elaboration.h"
 #include "xls/ir/source_location.h"
 #include "xls/ir/value.h"
+#include "xls/scheduling/io_constraint.h"
 #include "xls/scheduling/schedule_graph.h"
 #include "xls/scheduling/scheduling_options.h"
 

@@ -282,6 +282,7 @@ cc_library(
     deps = [
         ":c_api_impl_helpers",
         "//xls/common/status:status_macros",
+        "//xls/data_structures:leaf_type_tree",
         "//xls/ir",
         "//xls/ir:bits",
         "//xls/ir:interval",

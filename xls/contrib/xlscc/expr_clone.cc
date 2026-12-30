@@ -21,7 +21,9 @@
 #include "absl/strings/str_cat.h"
 #include "clang/include/clang/AST/DeclCXX.h"
 #include "clang/include/clang/AST/Expr.h"
+#include "clang/include/clang/AST/ExprCXX.h"
 #include "clang/include/clang/AST/StmtVisitor.h"
+#include "clang/include/clang/AST/TemplateBase.h"
 
 namespace xlscc {
 namespace {

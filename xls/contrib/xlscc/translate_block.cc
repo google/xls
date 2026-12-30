@@ -63,6 +63,7 @@
 #include "xls/ir/state_element.h"
 #include "xls/ir/value.h"
 #include "xls/ir/value_utils.h"
+#include "xls/ir/xls_type.pb.h"
 
 using ::std::shared_ptr;
 using ::std::string;

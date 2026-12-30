@@ -18,6 +18,7 @@
 
 #include "gtest/gtest.h"
 #include "xls/codegen/codegen_options.h"
+#include "xls/codegen/codegen_result.h"
 #include "xls/codegen_v_1_5/block_conversion_pass.h"
 #include "xls/codegen_v_1_5/codegen.h"
 #include "xls/common/file/filesystem.h"

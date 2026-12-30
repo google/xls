@@ -33,6 +33,7 @@
 #include "absl/types/span.h"
 #include "clang/include/clang/AST/Decl.h"
 #include "clang/include/clang/AST/Stmt.h"
+#include "clang/include/clang/Basic/LLVM.h"
 #include "xls/common/file/temp_directory.h"
 #include "xls/common/file/temp_file.h"
 #include "xls/common/source_location.h"

@@ -35,6 +35,7 @@
 #include "xls/common/status/status_macros.h"
 #include "xls/ir/evaluator_result.pb.h"
 #include "xls/ir/value.h"
+#include "xls/ir/xls_value.pb.h"
 
 static constexpr std::string_view kUsage = R"(
 Reads a EvaluatorResultsProto and prints the trace call messages

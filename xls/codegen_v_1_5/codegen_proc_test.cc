@@ -52,6 +52,7 @@
 #include "xls/ir/topo_sort.h"
 #include "xls/ir/value.h"
 #include "xls/ir/value_flattening.h"
+#include "xls/scheduling/io_constraint.h"
 #include "xls/scheduling/pipeline_schedule.h"
 #include "xls/scheduling/pipeline_schedule.pb.h"
 #include "xls/scheduling/schedule_graph.h"
@@ -59,6 +60,7 @@
 #include "xls/simulation/module_simulator.h"
 #include "xls/simulation/module_testbench.h"
 #include "xls/simulation/module_testbench_thread.h"
+#include "xls/simulation/testbench_signal_capture.h"
 #include "xls/simulation/verilog_include.h"
 #include "xls/simulation/verilog_test_base.h"
 

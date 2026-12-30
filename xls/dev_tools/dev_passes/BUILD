@@ -195,6 +195,7 @@ cc_test(
         "//xls/ir:value",
         "//xls/passes:optimization_pass",
         "//xls/passes:optimization_pass_pipeline",
+        "//xls/passes:optimization_pass_pipeline_cc_proto",
         "//xls/passes:optimization_pass_registry",
         "//xls/passes:pass_base",
         "//xls/tools:opt",

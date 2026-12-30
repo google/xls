@@ -46,6 +46,7 @@
 #include "xls/dslx/frontend/module.h"
 #include "xls/dslx/frontend/pos.h"
 #include "xls/dslx/interp_value.h"
+#include "xls/ir/bits.h"
 #include "xls/ir/bits_ops.h"
 
 namespace xls::dslx {

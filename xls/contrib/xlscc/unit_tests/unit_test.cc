@@ -51,6 +51,7 @@
 #include "clang/include/clang/AST/Decl.h"
 #include "xls/codegen/module_signature.pb.h"
 #include "xls/common/file/get_runfile_path.h"
+#include "xls/common/file/temp_directory.h"
 #include "xls/common/file/temp_file.h"
 #include "xls/common/source_location.h"
 #include "xls/common/status/matchers.h"

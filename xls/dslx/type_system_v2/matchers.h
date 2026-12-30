@@ -26,6 +26,7 @@
 #include "absl/status/statusor.h"
 #include "absl/strings/match.h"
 #include "absl/strings/substitute.h"
+#include "xls/dslx/frontend/pos.pb.h"
 #include "xls/dslx/parse_and_typecheck.h"
 #include "xls/dslx/status_payload.pb.h"
 #include "xls/dslx/status_payload_utils.h"

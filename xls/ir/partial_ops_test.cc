@@ -27,6 +27,7 @@
 #include "xls/ir/bits.h"
 #include "xls/ir/bits_ops.h"
 #include "xls/ir/bits_test_utils.h"
+#include "xls/ir/interval_set.h"
 #include "xls/ir/interval_set_test_utils.h"
 #include "xls/ir/partial_information.h"
 #include "xls/ir/partial_information_test_utils.h"

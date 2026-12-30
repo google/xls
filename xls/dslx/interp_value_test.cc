@@ -34,6 +34,7 @@
 #include "xls/ir/bits.h"
 #include "xls/ir/format_preference.h"
 #include "xls/ir/value.h"
+#include "xls/ir/xls_value.pb.h"
 
 namespace xls::dslx {
 namespace {

@@ -43,6 +43,7 @@
 #include "llvm/include/llvm/ExecutionEngine/Orc/MemoryAccess.h"
 #include "llvm/include/llvm/ExecutionEngine/Orc/Shared/ExecutorAddress.h"
 #include "llvm/include/llvm/ExecutionEngine/Orc/Shared/ExecutorSymbolDef.h"
+#include "llvm/include/llvm/ExecutionEngine/Orc/Shared/JITDylibLookupFlags.h"
 #include "llvm/include/llvm/ExecutionEngine/Orc/SymbolStringPool.h"
 #include "llvm/include/llvm/ExecutionEngine/Orc/TaskDispatch.h"
 #include "llvm/include/llvm/ExecutionEngine/Orc/ThreadSafeModule.h"

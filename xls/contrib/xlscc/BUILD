@@ -254,6 +254,7 @@ cc_library(
         "//xls/ir:type",
         "//xls/ir:value",
         "//xls/ir:value_utils",
+        "//xls/ir:xls_type_cc_proto",
         "//xls/passes",
         "//xls/passes:data_flow_node_info",
         "//xls/passes:dce_pass",

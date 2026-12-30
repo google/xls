@@ -27,6 +27,7 @@
 #include "absl/types/span.h"
 #include "xls/codegen_v_1_5/block_conversion_pass.h"
 #include "xls/codegen_v_1_5/block_conversion_wrapper_pass.h"
+#include "xls/codegen_v_1_5/codegen_pass_pipeline.pb.h"
 #include "xls/common/status/status_macros.h"
 #include "xls/passes/optimization_pass.h"
 #include "xls/passes/optimization_pass_registry.h"

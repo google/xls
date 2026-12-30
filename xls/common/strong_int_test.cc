@@ -14,6 +14,8 @@
 
 #include "xls/common/strong_int.h"
 
+#include <stdlib.h>  // NOLINT: needed for abort()
+
 #include <cstddef>
 #include <cstdint>
 #include <iostream>

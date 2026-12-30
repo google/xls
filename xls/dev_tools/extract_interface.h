@@ -21,6 +21,7 @@
 #include "xls/ir/package.h"
 #include "xls/ir/xls_ir_interface.pb.h"
 #include "xls/scheduling/pipeline_schedule.h"
+#include "xls/scheduling/pipeline_schedule.pb.h"
 
 namespace xls {
 

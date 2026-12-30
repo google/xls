@@ -28,6 +28,7 @@
 #include "xls/estimators/delay_model/delay_estimator.h"
 #include "xls/ir/package.h"
 #include "xls/passes/pass_base.h"
+#include "xls/scheduling/pipeline_schedule.pb.h"
 #include "xls/scheduling/scheduling_options.h"
 #include "xls/scheduling/scheduling_result.h"
 #include "xls/tools/schedule.h"

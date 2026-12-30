@@ -171,6 +171,7 @@ cc_library(
     srcs = ["sdc_util.cc"],
     hdrs = ["sdc_util.h"],
     deps = [
+        ":io_constraint",
         ":schedule_bounds",
         ":schedule_graph",
         ":schedule_util",
@@ -199,6 +200,7 @@ cc_test(
     name = "sdc_util_test",
     srcs = ["sdc_util_test.cc"],
     deps = [
+        ":io_constraint",
         ":schedule_graph",
         ":schedule_util",
         ":scheduling_options",
@@ -228,6 +230,7 @@ cc_library(
     srcs = ["sdc_mcf_scheduler.cc"],
     hdrs = ["sdc_mcf_scheduler.h"],
     deps = [
+        ":io_constraint",
         ":schedule_graph",
         ":schedule_util",
         ":scheduler",
@@ -260,6 +263,7 @@ cc_test(
     name = "sdc_mcf_scheduler_test",
     srcs = ["sdc_mcf_scheduler_test.cc"],
     deps = [
+        ":io_constraint",
         ":schedule_graph",
         ":schedule_util",
         ":scheduling_options",
@@ -268,6 +272,7 @@ cc_test(
         ":sdc_util",
         "//xls/common:xls_gunit_main",
         "//xls/common/status:matchers",
+        "//xls/common/status:status_macros",
         "//xls/estimators/delay_model:delay_estimator",
         "//xls/ir",
         "//xls/ir:bits",
@@ -293,6 +298,7 @@ cc_library(
     srcs = ["sdc_scheduler.cc"],
     hdrs = ["sdc_scheduler.h"],
     deps = [
+        ":io_constraint",
         ":schedule_graph",
         ":schedule_util",
         ":scheduler",
@@ -325,6 +331,7 @@ cc_test(
     name = "sdc_scheduler_test",
     srcs = ["sdc_scheduler_test.cc"],
     deps = [
+        ":io_constraint",
         ":schedule_graph",
         ":scheduling_options",
         ":sdc_scheduler",
@@ -398,6 +405,7 @@ cc_library(
     srcs = ["pipeline_schedule.cc"],
     hdrs = ["pipeline_schedule.h"],
     deps = [
+        ":io_constraint",
         ":pipeline_schedule_cc_proto",
         ":schedule_graph",
         ":schedule_util",
@@ -532,6 +540,7 @@ cc_test(
     srcs = ["pipeline_schedule_test.cc"],
     shard_count = 5,
     deps = [
+        ":io_constraint",
         ":pipeline_schedule",
         ":pipeline_schedule_cc_proto",
         ":run_pipeline_schedule",
@@ -573,6 +582,7 @@ cc_test(
     name = "schedule_bounds_test",
     srcs = ["schedule_bounds_test.cc"],
     deps = [
+        ":io_constraint",
         ":schedule_bounds",
         ":schedule_graph",
         ":scheduling_options",
@@ -606,6 +616,7 @@ cc_library(
     srcs = ["schedule_bounds.cc"],
     hdrs = ["schedule_bounds.h"],
     deps = [
+        ":io_constraint",
         ":schedule_graph",
         ":schedule_util",
         ":scheduling_options",
@@ -959,6 +970,7 @@ cc_test(
         "@org_theopenroadproject//openroad/sta:opensta",
     ],
     deps = [
+        ":io_constraint",
         ":pipeline_scheduling_pass",
         ":scheduling_options",
         ":scheduling_pass",
@@ -1029,6 +1041,7 @@ cc_test(
     srcs = ["asap_scheduler_test.cc"],
     deps = [
         ":asap_scheduler",
+        ":io_constraint",
         ":schedule_graph",
         ":scheduling_options",
         "//xls/common:xls_gunit_main",
@@ -1076,6 +1089,7 @@ cc_test(
     name = "random_scheduler_test",
     srcs = ["random_scheduler_test.cc"],
     deps = [
+        ":io_constraint",
         ":random_scheduler",
         ":schedule_graph",
         ":scheduling_options",
