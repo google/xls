@@ -14,7 +14,9 @@
 
 #include "xls/passes/comparison_simplification_pass.h"
 
+#include <cstdint>
 #include <utility>
+#include <vector>
 
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
@@ -44,11 +46,12 @@ class ComparisonSimplificationPassTest : public IrTestBase {
  protected:
   ComparisonSimplificationPassTest() = default;
 
-  absl::StatusOr<bool> Run(Package* p) {
+  absl::StatusOr<bool> Run(Package* p, int64_t opt_level = kMaxOptLevel) {
     PassResults results;
     OptimizationContext context;
-    return ComparisonSimplificationPass().Run(p, OptimizationPassOptions(),
-                                              &results, context);
+    return ComparisonSimplificationPass().Run(
+        p, OptimizationPassOptions().WithOptLevel(opt_level), &results,
+        context);
   }
 };
 
@@ -438,6 +441,350 @@ TEST_F(ComparisonSimplificationPassTest, UltAndCommutedSle) {
   EXPECT_THAT(f->return_value(),
               m::Tuple(m::ULt(m::Param("x"), m::Param("y")),
                        m::Not(m::ULt(m::Param("x"), m::Param("y")))));
+}
+
+TEST_F(ComparisonSimplificationPassTest, DomainFoldsComparisonsToConstants) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x =
+      fb.UMod(fb.Param("raw", p->GetBitsType(4)), fb.Literal(UBits(10, 4)));
+  fb.Tuple({fb.ULt(x, fb.Literal(UBits(12, 4))),
+            fb.UGt(x, fb.Literal(UBits(12, 4)))});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent(f);
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(), m::Tuple(m::Literal(1), m::Literal(0)));
+  // Re-running without DCE must skip the now-dead original comparisons.
+  EXPECT_THAT(Run(p.get()), IsOkAndHolds(false));
+}
+
+TEST_F(ComparisonSimplificationPassTest, DomainReducesComparisonsToEqOrNe) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  // x in [0, 9]: (x > 8) iff x == 9, and (x < 9) iff x != 9.
+  BValue x =
+      fb.UMod(fb.Param("raw", p->GetBitsType(4)), fb.Literal(UBits(10, 4)));
+  fb.Tuple(
+      {fb.UGt(x, fb.Literal(UBits(8, 4))), fb.ULt(x, fb.Literal(UBits(9, 4)))});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent(f);
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(), m::Tuple(m::Eq(x.node(), m::Literal(9)),
+                                          m::Ne(x.node(), m::Literal(9))));
+}
+
+TEST_F(ComparisonSimplificationPassTest, DomainCollapsesOrOfEqsToULtAndUGt) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  // x in [5, 10]: (x == 5 || x == 6) iff x < 7, and (x == 9 || x == 10) iff
+  // x > 8.
+  BValue x = fb.Add(
+      fb.UMod(fb.Param("raw", p->GetBitsType(4)), fb.Literal(UBits(6, 4))),
+      fb.Literal(UBits(5, 4)));
+  BValue low = fb.Or(fb.Eq(x, fb.Literal(UBits(5, 4))),
+                     fb.Eq(x, fb.Literal(UBits(6, 4))));
+  BValue high = fb.Or(fb.Eq(x, fb.Literal(UBits(9, 4))),
+                      fb.Eq(x, fb.Literal(UBits(10, 4))));
+  fb.Tuple({low, high});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent(f);
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(), m::Tuple(m::ULt(x.node(), m::Literal(7)),
+                                          m::UGt(x.node(), m::Literal(8))));
+}
+
+TEST_F(ComparisonSimplificationPassTest, NotOfMultiUseULtNotReplacedByUGt) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(4));
+  BValue cmp = fb.ULt(x, fb.Literal(UBits(5, 4)));
+  fb.Tuple({cmp, fb.Not(cmp)});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(false));
+  EXPECT_THAT(f->return_value(), m::Tuple(cmp.node(), m::Not(cmp.node())));
+}
+
+TEST_F(ComparisonSimplificationPassTest, DomainPicksPowerOfTwoAcrossGap) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  // x in [4, 5] U [8, 10] (via select over two bounded ranges).
+  BValue sel = fb.Param("sel", p->GetBitsType(1));
+  BValue lo = fb.Add(fb.ZeroExtend(fb.Param("a", p->GetBitsType(1)), 4),
+                     fb.Literal(UBits(4, 4)));
+  BValue hi =
+      fb.Add(fb.UMod(fb.Param("b", p->GetBitsType(4)), fb.Literal(UBits(3, 4))),
+             fb.Literal(UBits(8, 4)));
+  BValue x = fb.Select(sel, {lo, hi});
+  // Newly folded comparisons pick 8 (for ULt) and 7 (for UGt) across the [6, 7]
+  // gap even when narrowing is disabled.
+  BValue is_lo = fb.Or(fb.Eq(x, fb.Literal(UBits(4, 4))),
+                       fb.Eq(x, fb.Literal(UBits(5, 4))));
+  BValue is_hi = fb.Or({fb.Eq(x, fb.Literal(UBits(8, 4))),
+                        fb.Eq(x, fb.Literal(UBits(9, 4))),
+                        fb.Eq(x, fb.Literal(UBits(10, 4)))});
+  fb.Tuple({is_lo, is_hi});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent(f);
+  ASSERT_THAT(Run(p.get(), /*opt_level=*/1), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(), m::Tuple(m::ULt(x.node(), m::Literal(8)),
+                                          m::UGt(x.node(), m::Literal(7))));
+}
+
+TEST_F(ComparisonSimplificationPassTest,
+       DomainUpgradesExistingCompareAcrossGapWhenNarrowingEnabled) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  // x in [0, 5] U [8, 15].
+  BValue sel = fb.Param("sel", p->GetBitsType(1));
+  BValue lo =
+      fb.UMod(fb.Param("a", p->GetBitsType(4)), fb.Literal(UBits(6, 4)));
+  BValue hi = fb.Add(fb.ZeroExtend(fb.Param("b", p->GetBitsType(3)), 4),
+                     fb.Literal(UBits(8, 4)));
+  BValue x = fb.Select(sel, {lo, hi});
+  fb.Tuple(
+      {fb.ULt(x, fb.Literal(UBits(6, 4))), fb.UGt(x, fb.Literal(UBits(5, 4)))});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent(f);
+
+  // Reuse one OptimizationContext across opt_level=1 -> opt_level=2 to verify
+  // both the narrowing gate and GetRedundancyGuard.
+  PassResults results;
+  OptimizationContext context;
+  ComparisonSimplificationPass pass;
+  ASSERT_THAT(pass.Run(p.get(), OptimizationPassOptions().WithOptLevel(1),
+                       &results, context),
+              IsOkAndHolds(false));
+  ASSERT_THAT(pass.Run(p.get(), OptimizationPassOptions().WithOptLevel(2),
+                       &results, context),
+              IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(), m::Tuple(m::ULt(x.node(), m::Literal(8)),
+                                          m::UGt(x.node(), m::Literal(7))));
+  EXPECT_THAT(pass.Run(p.get(), OptimizationPassOptions().WithOptLevel(2),
+                       &results, context),
+              IsOkAndHolds(false));
+}
+
+TEST_F(ComparisonSimplificationPassTest,
+       DomainUpgradesCompareToPrefixRelativePowerOfTwoAndMaxTrailingBits) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue sel = fb.Param("sel", p->GetBitsType(1));
+  // x in [0x50, 0x55] U [0x58, 0x5F]: gap [0x56, 0x58] picks 0x58 / 0x57.
+  BValue x_lo =
+      fb.Add(fb.UMod(fb.Param("a", p->GetBitsType(8)), fb.Literal(UBits(6, 8))),
+             fb.Literal(UBits(0x50, 8)));
+  BValue x_hi = fb.Add(fb.ZeroExtend(fb.Param("b", p->GetBitsType(3)), 8),
+                       fb.Literal(UBits(0x58, 8)));
+  BValue x = fb.Select(sel, {x_lo, x_hi});
+
+  // y in [0, 9] U [13, 15]: no power of two in [10, 13], picks 12 (2 trailing
+  // zeros) for ULt and 11 (2 trailing ones) for UGt.
+  BValue y_lo =
+      fb.UMod(fb.Param("c", p->GetBitsType(4)), fb.Literal(UBits(10, 4)));
+  BValue y_hi =
+      fb.Add(fb.UMod(fb.Param("d", p->GetBitsType(4)), fb.Literal(UBits(3, 4))),
+             fb.Literal(UBits(13, 4)));
+  BValue y = fb.Select(sel, {y_lo, y_hi});
+
+  // z in [0, 7] U [12, 15]: lower bound 8 of [8, 12] has more trailing zeros
+  // (3) than 12 (2), so picks 8 for ULt and 7 for UGt.
+  BValue z_lo = fb.ZeroExtend(fb.Param("e", p->GetBitsType(3)), 4);
+  BValue z_hi = fb.Add(fb.ZeroExtend(fb.Param("f", p->GetBitsType(2)), 4),
+                       fb.Literal(UBits(12, 4)));
+  BValue z = fb.Select(sel, {z_lo, z_hi});
+
+  fb.Tuple({fb.ULt(x, fb.Literal(UBits(0x56, 8))),
+            fb.UGt(x, fb.Literal(UBits(0x55, 8))),
+            fb.ULt(y, fb.Literal(UBits(10, 4))),
+            fb.UGt(y, fb.Literal(UBits(9, 4))),
+            fb.ULt(z, fb.Literal(UBits(10, 4))),
+            fb.UGt(z, fb.Literal(UBits(9, 4)))});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent(f);
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(), m::Tuple(m::ULt(x.node(), m::Literal(0x58)),
+                                          m::UGt(x.node(), m::Literal(0x57)),
+                                          m::ULt(y.node(), m::Literal(12)),
+                                          m::UGt(y.node(), m::Literal(11)),
+                                          m::ULt(z.node(), m::Literal(8)),
+                                          m::UGt(z.node(), m::Literal(7))));
+}
+
+TEST_F(ComparisonSimplificationPassTest, XorOfEqsCollapsesToULt) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(2));
+  fb.Xor(fb.Eq(x, fb.Literal(UBits(0, 2))), fb.Eq(x, fb.Literal(UBits(1, 2))));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent(f);
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(), m::ULt(x.node(), m::Literal(2)));
+}
+
+TEST_F(ComparisonSimplificationPassTest,
+       CorrelatedXorCarryFoldsToOneWhenRangeStraddlesMsb) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue raw = fb.Param("raw", p->GetBitsType(3));
+  // x in [5, 12], straddling 8 (bit 3 unknown on its own).
+  BValue x = fb.Add(fb.ZeroExtend(raw, 4), fb.Literal(UBits(5, 4)));
+  // Equivalent to (x + 3)[3], which is 1 iff x in [5, 12].
+  fb.Xor(fb.BitSlice(x, 3, 1),
+         fb.UGt(fb.BitSlice(x, 0, 3), fb.Literal(UBits(4, 3))));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent(f);
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(), m::Literal(1));
+}
+
+TEST_F(ComparisonSimplificationPassTest,
+       CorrelatedXorCarryFoldsToZeroOutsideInterval) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue raw = fb.Param("raw", p->GetBitsType(4));
+  // x in [0, 4].
+  BValue x = fb.UMod(raw, fb.Literal(UBits(5, 4)));
+  fb.Xor(fb.BitSlice(x, 3, 1),
+         fb.UGt(fb.BitSlice(x, 0, 3), fb.Literal(UBits(4, 3))));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent(f);
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(), m::Literal(0));
+}
+
+TEST_F(ComparisonSimplificationPassTest,
+       CorrelatedXorCarryCollapsesToUGtWithoutWraparound) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue raw = fb.Param("raw", p->GetBitsType(4));
+  // x in [0, 12], so x + 3 cannot wrap past 16; (x + 3)[3] == (x > 4).
+  BValue x = fb.UMod(raw, fb.Literal(UBits(13, 4)));
+  fb.Xor(fb.BitSlice(x, 3, 1),
+         fb.UGt(fb.BitSlice(x, 0, 3), fb.Literal(UBits(4, 3))));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent(f);
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(), m::UGt(x.node(), m::Literal(4)));
+}
+
+TEST_F(ComparisonSimplificationPassTest,
+       CorrelatedXorCarryCollapsesToULtAboveLowerThreshold) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue raw = fb.Param("raw", p->GetBitsType(4));
+  // x in [5, 15], so (x + 3)[3] == (x < 13).
+  BValue x =
+      fb.Add(fb.UMod(raw, fb.Literal(UBits(11, 4))), fb.Literal(UBits(5, 4)));
+  fb.Xor(fb.BitSlice(x, 3, 1),
+         fb.UGt(fb.BitSlice(x, 0, 3), fb.Literal(UBits(4, 3))));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent(f);
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(), m::ULt(x.node(), m::Literal(13)));
+}
+
+TEST_F(ComparisonSimplificationPassTest,
+       CorrelatedXorCarryUnchangedWhenBothCrossingsPossible) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(4));
+  fb.Xor(fb.BitSlice(x, 3, 1),
+         fb.UGt(fb.BitSlice(x, 0, 3), fb.Literal(UBits(4, 3))));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(false));
+  EXPECT_THAT(f->return_value(), m::Xor(m::BitSlice(), m::UGt()));
+}
+
+TEST_F(ComparisonSimplificationPassTest, MsbBitSliceNotReplacedByComparison) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(8));
+  fb.Tuple({fb.BitSlice(x, 7, 1), fb.Not(fb.BitSlice(x, 7, 1))});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(false));
+  EXPECT_THAT(f->return_value(), m::Tuple(m::BitSlice(x.node(), 7, 1),
+                                          m::Not(m::BitSlice(x.node(), 7, 1))));
+}
+
+TEST_F(ComparisonSimplificationPassTest,
+       MsbBitSliceNotReplacedByEqWhenDomainMakesItPrecise) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  // x in [0, 128]: bit 7 is 1 iff x == 128, but a wire slice and its negation
+  // must not be replaced by full-width eq/ne comparisons.
+  BValue x =
+      fb.UMod(fb.Param("raw", p->GetBitsType(8)), fb.Literal(UBits(129, 8)));
+  fb.Tuple({fb.BitSlice(x, 7, 1), fb.Not(fb.BitSlice(x, 7, 1))});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(false));
+  EXPECT_THAT(f->return_value(), m::Tuple(m::BitSlice(x.node(), 7, 1),
+                                          m::Not(m::BitSlice(x.node(), 7, 1))));
+}
+
+TEST_F(ComparisonSimplificationPassTest,
+       MsbBitSliceFoldsToConstantWhenKnownInDomain) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  // x in [0, 127]: bit 7 is always 0.
+  BValue x =
+      fb.UMod(fb.Param("raw", p->GetBitsType(8)), fb.Literal(UBits(128, 8)));
+  fb.BitSlice(x, 7, 1);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent(f);
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(), m::Literal(0));
+}
+
+TEST_F(ComparisonSimplificationPassTest,
+       AndOfMsbBitSliceAndLowSliceComparison) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(4));
+  // x[3] && (x[2:0] > 4) iff x in [13, 15] iff x > 12.
+  fb.And(fb.BitSlice(x, 3, 1),
+         fb.UGt(fb.BitSlice(x, 0, 3), fb.Literal(UBits(4, 3))));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent(f);
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(), m::UGt(x.node(), m::Literal(12)));
+}
+
+TEST_F(ComparisonSimplificationPassTest,
+       LowSliceLiftedWithKnownMultiBitPrefix) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  // x in [0x50, 0x5F]: high nibble is known to be 0x5, so lifting x[3:0] > 5
+  // yields x > 0x55 and And(x > 0x52, x[3:0] > 5) simplifies to x > 0x55.
+  BValue x = fb.Add(fb.ZeroExtend(fb.Param("raw", p->GetBitsType(4)), 8),
+                    fb.Literal(UBits(0x50, 8)));
+  fb.And(fb.UGt(x, fb.Literal(UBits(0x52, 8))),
+         fb.UGt(fb.BitSlice(x, 0, 4), fb.Literal(UBits(5, 4))));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent(f);
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(), m::UGt(x.node(), m::Literal(0x55)));
+}
+
+TEST_F(ComparisonSimplificationPassTest,
+       LowSliceLiftWithMoreThan16IntervalsRemainsExact) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  // x in [0, 63] with high bit known 0; `even_pred` holds on 17 disjoint even
+  // values (0, 2, ..., 32), exceeding interval_ops::Concat's 16-segment cap.
+  BValue x = fb.ZeroExtend(fb.Param("raw", p->GetBitsType(6)), 7);
+  BValue low = fb.BitSlice(x, 0, 6);
+  std::vector<BValue> terms;
+  for (int i = 0; i <= 32; i += 2) {
+    terms.push_back(fb.Eq(low, fb.Literal(UBits(i, 6))));
+  }
+  BValue even_pred = fb.Or(terms);
+  // x == 1 is disjoint from all 17 even intervals, so the conjunction must
+  // fold to 0 rather than over-approximating across a gap.
+  fb.And(fb.Eq(x, fb.Literal(UBits(1, 7))), even_pred);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent(f);
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(), m::Literal(0));
 }
 
 void IrFuzzComparisonSimplification(

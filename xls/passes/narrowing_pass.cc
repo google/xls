@@ -507,15 +507,36 @@ class NarrowVisitor final : public DfsVisitorWithDefault {
       }
       return bit_count;
     };
-    auto matched_trailing_operand_bits = [&](CompareOp* c) -> int64_t {
-      int64_t bit_count = c->operand(0)->BitCountOrDie();
-      for (int64_t i = 0; i < bit_count; ++i) {
-        if (!query_engine.KnownEquals(TreeBitLocation(c->operand(0), i),
-                                      TreeBitLocation(c->operand(1), i))) {
-          return i;
+    auto irrelevant_trailing_operand_bits =
+        [&](CompareOp* c, int64_t max_trailing) -> int64_t {
+      // For ordered comparisons, when the high bits are equal:
+      //  - `a < b` / `a >= b` cannot have `a_lo < b_lo` if every low bit
+      //    satisfies `a[i] >= b[i]` (matched, `b[i] == 0`, or `a[i] == 1`).
+      //  - `a > b` / `a <= b` cannot have `a_lo > b_lo` if every low bit
+      //    satisfies `a[i] <= b[i]` (matched, `a[i] == 0`, or `b[i] == 1`).
+      // `max_trailing` is strictly less than the remaining width so the sign
+      // bit of signed comparisons is never stripped as a trailing bit.
+      const bool check_a_ge_b =
+          c->OpIn({Op::kULt, Op::kUGe, Op::kSLt, Op::kSGe});
+      const bool check_a_le_b =
+          c->OpIn({Op::kUGt, Op::kULe, Op::kSGt, Op::kSLe});
+      for (int64_t i = 0; i < max_trailing; ++i) {
+        TreeBitLocation lhs_bit(c->operand(0), i);
+        TreeBitLocation rhs_bit(c->operand(1), i);
+        if (query_engine.KnownEquals(lhs_bit, rhs_bit)) {
+          continue;
         }
+        if (check_a_ge_b &&
+            (query_engine.IsZero(rhs_bit) || query_engine.IsOne(lhs_bit))) {
+          continue;
+        }
+        if (check_a_le_b &&
+            (query_engine.IsZero(lhs_bit) || query_engine.IsOne(rhs_bit))) {
+          continue;
+        }
+        return i;
       }
-      return bit_count;
+      return max_trailing;
     };
 
     // Narrow the operands of the compare to the given bit count. Replace the
@@ -551,13 +572,14 @@ class NarrowVisitor final : public DfsVisitorWithDefault {
     // special cased for this, and that case is handled via other optimization
     // passes.
     int64_t matched_leading_bits = matched_leading_operand_bits(compare);
-    int64_t matched_trailing_bits = matched_trailing_operand_bits(compare);
     bool all_bits_match =
         matched_leading_bits == compare->operand(0)->BitCountOrDie();
     if (all_bits_match) {
       return NoChange();
     }
-    if (matched_leading_bits > 0 || matched_trailing_bits > 0) {
+    int64_t irrelevant_trailing_bits = irrelevant_trailing_operand_bits(
+        compare, operand_width - matched_leading_bits - 1);
+    if (matched_leading_bits > 0 || irrelevant_trailing_bits > 0) {
       // In most cases, we narrow to the same op.
       Op new_op = compare->op();
       // Signed comparisons can be narrowed to unsigned comparisons if operands
@@ -568,12 +590,12 @@ class NarrowVisitor final : public DfsVisitorWithDefault {
         XLS_ASSIGN_OR_RETURN(new_op, SignedCompareToUnsigned(compare->op()));
       }
       VLOG(3) << absl::StreamFormat(
-          "Leading %d bits and trailing %d bits of comparison operation %s "
-          "match",
-          matched_leading_bits, matched_trailing_bits, compare->GetName());
+          "Leading %d bits match and trailing %d bits are irrelevant in "
+          "comparison operation %s",
+          matched_leading_bits, irrelevant_trailing_bits, compare->GetName());
       XLS_RETURN_IF_ERROR(narrow_compare_operands(
-          compare, /*start=*/matched_trailing_bits,
-          operand_width - matched_leading_bits - matched_trailing_bits,
+          compare, /*start=*/irrelevant_trailing_bits,
+          operand_width - matched_leading_bits - irrelevant_trailing_bits,
           /*new_op=*/new_op));
       return Change();
     }

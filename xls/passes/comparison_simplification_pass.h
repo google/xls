@@ -110,7 +110,8 @@ class ComparisonSimplificationPass : public OptimizationFunctionBasePass {
   RedundancyGuard GetRedundancyGuard(
       const OptimizationPassOptions& options,
       OptimizationContext& context) const override {
-    return RedundancyGuard::CanSkip();
+    return RedundancyGuard::CanSkip(
+        options.narrowing_enabled() ? "narrowing" : "no_narrowing");
   }
 
  protected:

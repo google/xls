@@ -1817,6 +1817,263 @@ TEST_F(ContextSensitiveRangeQueryEngineTest,
           testing::AnyOf(TernaryValue::kKnownZero, TernaryValue::kUnknown)));
 }
 
+TEST_F(ContextSensitiveRangeQueryEngineTest,
+       NarrowedBitSliceComparisonSpecializesOperand) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue raw = fb.Param("raw", p->GetBitsType(8));
+  // x is in [0, 11], so bits [7:4] are known zero.
+  BValue x = fb.UMod(raw, fb.Literal(UBits(12, 8)));
+  BValue cmp = fb.UGt(fb.BitSlice(x, 0, 4), fb.Literal(UBits(5, 4)));
+  BValue sel = fb.Select(cmp, {x, x});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  ContextSensitiveRangeQueryEngine engine;
+  XLS_ASSERT_OK(engine.Populate(f));
+
+  auto consequent = engine.SpecializeGivenPredicate(
+      {PredicateState(sel.node()->As<Select>(), kConsequentArm)});
+  auto alternate = engine.SpecializeGivenPredicate(
+      {PredicateState(sel.node()->As<Select>(), kAlternateArm)});
+  EXPECT_EQ(consequent->GetIntervals(x.node()),
+            BitsLTT(x.node(), {Interval::Closed(UBits(6, 8), UBits(11, 8))}));
+  EXPECT_EQ(alternate->GetIntervals(x.node()),
+            BitsLTT(x.node(), {Interval::Closed(UBits(0, 8), UBits(5, 8))}));
+}
+
+TEST_F(ContextSensitiveRangeQueryEngineTest,
+       DynamicSubBorrowPatternSpecializesBothOperands) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue pa = fb.Param("pa", p->GetBitsType(5));
+  BValue pb = fb.Param("pb", p->GetBitsType(5));
+  // a in [0, 11], b in [0, 9]; both have known leading zero.
+  BValue a = fb.UMod(pa, fb.Literal(UBits(12, 5)));
+  BValue b = fb.UMod(pb, fb.Literal(UBits(10, 5)));
+  // Borrow-out of a[3:0] - b[3:0]: a[3:0] < b[3:0].
+  BValue borrow = fb.ULt(fb.BitSlice(a, 0, 4), fb.BitSlice(b, 0, 4));
+  BValue sel = fb.Select(borrow, {fb.Subtract(a, b), fb.Subtract(a, b)});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  ContextSensitiveRangeQueryEngine engine;
+  XLS_ASSERT_OK(engine.Populate(f));
+
+  auto consequent = engine.SpecializeGivenPredicate(
+      {PredicateState(sel.node()->As<Select>(), kConsequentArm)});
+  EXPECT_EQ(consequent->GetIntervals(a.node()),
+            BitsLTT(a.node(), {Interval::Closed(UBits(0, 5), UBits(8, 5))}));
+  EXPECT_EQ(consequent->GetIntervals(b.node()),
+            BitsLTT(b.node(), {Interval::Closed(UBits(1, 5), UBits(9, 5))}));
+}
+
+TEST_F(ContextSensitiveRangeQueryEngineTest, SelectOnNotOfHighBitSlice) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(4));
+  BValue sel = fb.Select(fb.Not(fb.BitSlice(x, 3, 1)), {x, x});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  ContextSensitiveRangeQueryEngine engine;
+  XLS_ASSERT_OK(engine.Populate(f));
+
+  auto consequent = engine.SpecializeGivenPredicate(
+      {PredicateState(sel.node()->As<Select>(), kConsequentArm)});
+  auto alternate = engine.SpecializeGivenPredicate(
+      {PredicateState(sel.node()->As<Select>(), kAlternateArm)});
+  EXPECT_EQ(consequent->GetIntervals(x.node()),
+            BitsLTT(x.node(), {Interval::Closed(UBits(0, 4), UBits(7, 4))}));
+  EXPECT_EQ(alternate->GetIntervals(x.node()),
+            BitsLTT(x.node(), {Interval::Closed(UBits(8, 4), UBits(15, 4))}));
+}
+
+TEST_F(ContextSensitiveRangeQueryEngineTest, SelectOnConcatComparison) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(4));
+  BValue cc = fb.Concat({fb.Literal(UBits(0, 1)), x});
+  BValue sel = fb.Select(fb.UGt(cc, fb.Literal(UBits(5, 5))), {x, x});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  ContextSensitiveRangeQueryEngine engine;
+  XLS_ASSERT_OK(engine.Populate(f));
+
+  auto consequent = engine.SpecializeGivenPredicate(
+      {PredicateState(sel.node()->As<Select>(), kConsequentArm)});
+  auto alternate = engine.SpecializeGivenPredicate(
+      {PredicateState(sel.node()->As<Select>(), kAlternateArm)});
+  EXPECT_EQ(consequent->GetIntervals(x.node()),
+            BitsLTT(x.node(), {Interval::Closed(UBits(6, 4), UBits(15, 4))}));
+  EXPECT_EQ(alternate->GetIntervals(x.node()),
+            BitsLTT(x.node(), {Interval::Closed(UBits(0, 4), UBits(5, 4))}));
+}
+
+TEST_F(ContextSensitiveRangeQueryEngineTest,
+       SelectOnCorrelatedXorCarryExpression) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(4));
+  // Equivalent to bit 3 of (x + 3): x[3] ^ (x[2:0] > 4).
+  BValue cond = fb.Xor(fb.BitSlice(x, 3, 1),
+                       fb.UGt(fb.BitSlice(x, 0, 3), fb.Literal(UBits(4, 3))));
+  BValue sel = fb.Select(cond, {x, x});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  ContextSensitiveRangeQueryEngine engine;
+  XLS_ASSERT_OK(engine.Populate(f));
+
+  auto consequent = engine.SpecializeGivenPredicate(
+      {PredicateState(sel.node()->As<Select>(), kConsequentArm)});
+  auto alternate = engine.SpecializeGivenPredicate(
+      {PredicateState(sel.node()->As<Select>(), kAlternateArm)});
+  EXPECT_EQ(consequent->GetIntervals(x.node()),
+            BitsLTT(x.node(), {Interval::Closed(UBits(5, 4), UBits(12, 4))}));
+  EXPECT_EQ(alternate->GetIntervals(x.node()),
+            BitsLTT(x.node(), {Interval::Closed(UBits(0, 4), UBits(4, 4)),
+                               Interval::Closed(UBits(13, 4), UBits(15, 4))}));
+}
+
+TEST_F(ContextSensitiveRangeQueryEngineTest, SelectOnXorWithConstant) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(4));
+  BValue cond =
+      fb.Xor(fb.UGt(x, fb.Literal(UBits(5, 4))), fb.Literal(UBits(1, 1)));
+  BValue sel = fb.Select(cond, {x, x});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  ContextSensitiveRangeQueryEngine engine;
+  XLS_ASSERT_OK(engine.Populate(f));
+
+  auto consequent = engine.SpecializeGivenPredicate(
+      {PredicateState(sel.node()->As<Select>(), kConsequentArm)});
+  auto alternate = engine.SpecializeGivenPredicate(
+      {PredicateState(sel.node()->As<Select>(), kAlternateArm)});
+  EXPECT_EQ(consequent->GetIntervals(x.node()),
+            BitsLTT(x.node(), {Interval::Closed(UBits(0, 4), UBits(5, 4))}));
+  EXPECT_EQ(alternate->GetIntervals(x.node()),
+            BitsLTT(x.node(), {Interval::Closed(UBits(6, 4), UBits(15, 4))}));
+}
+
+TEST_F(ContextSensitiveRangeQueryEngineTest, SelectOnWideXorWithConstant) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(4));
+  BValue cond = fb.Eq(fb.Xor(x, fb.Literal(UBits(0b0101, 4))),
+                      fb.Literal(UBits(0b0110, 4)));
+  BValue sel = fb.Select(cond, {x, x});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  ContextSensitiveRangeQueryEngine engine;
+  XLS_ASSERT_OK(engine.Populate(f));
+
+  auto consequent = engine.SpecializeGivenPredicate(
+      {PredicateState(sel.node()->As<Select>(), kConsequentArm)});
+  EXPECT_EQ(consequent->GetIntervals(x.node()),
+            BitsLTT(x.node(), {Interval::Precise(UBits(0b0011, 4))}));
+}
+
+TEST_F(ContextSensitiveRangeQueryEngineTest,
+       SelectOnArithmeticAndExtendComparisons) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue x = fb.Param("x", p->GetBitsType(4));
+  BValue y = fb.Param("y", p->GetBitsType(4));
+  BValue z = fb.Param("z", p->GetBitsType(4));
+
+  // zero_ext(x, 5) + 3 < 8 iff x in [0, 4].
+  BValue sel_add =
+      fb.Select(fb.ULt(fb.Add(fb.ZeroExtend(x, 5), fb.Literal(UBits(3, 5))),
+                       fb.Literal(UBits(8, 5))),
+                {x, x});
+  // y - 3 == 5 iff y == 8.
+  BValue sel_sub = fb.Select(
+      fb.Eq(fb.Subtract(y, fb.Literal(UBits(3, 4))), fb.Literal(UBits(5, 4))),
+      {y, y});
+  // sign_ext(z, 8) <s 0 iff z in [8, 15].
+  BValue sel_sext =
+      fb.Select(fb.SLt(fb.SignExtend(z, 8), fb.Literal(UBits(0, 8))), {z, z});
+  fb.Tuple({sel_add, sel_sub, sel_sext});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  ContextSensitiveRangeQueryEngine engine;
+  XLS_ASSERT_OK(engine.Populate(f));
+
+  EXPECT_EQ(engine
+                .SpecializeGivenPredicate({PredicateState(
+                    sel_add.node()->As<Select>(), kConsequentArm)})
+                ->GetIntervals(x.node()),
+            BitsLTT(x.node(), {Interval::Closed(UBits(0, 4), UBits(4, 4))}));
+  EXPECT_EQ(engine
+                .SpecializeGivenPredicate({PredicateState(
+                    sel_sub.node()->As<Select>(), kConsequentArm)})
+                ->GetIntervals(y.node()),
+            BitsLTT(y.node(), {Interval::Precise(UBits(8, 4))}));
+  EXPECT_EQ(engine
+                .SpecializeGivenPredicate({PredicateState(
+                    sel_sext.node()->As<Select>(), kConsequentArm)})
+                ->GetIntervals(z.node()),
+            BitsLTT(z.node(), {Interval::Closed(UBits(8, 4), UBits(15, 4))}));
+}
+
+TEST_F(ContextSensitiveRangeQueryEngineTest,
+       SelectOnBooleanAndReductionPredicates) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue a = fb.Param("a", p->GetBitsType(4));
+  BValue b = fb.Param("b", p->GetBitsType(4));
+  BValue c = fb.Param("c", p->GetBitsType(4));
+  BValue d = fb.Param("d", p->GetBitsType(4));
+  BValue e = fb.Param("e", p->GetBitsType(4));
+
+  BValue sel_or = fb.Select(fb.Or(fb.Eq(a, fb.Literal(UBits(0, 4))),
+                                  fb.ULt(a, fb.Literal(UBits(3, 4)))),
+                            {a, a});
+  BValue sel_nor = fb.Select(fb.Nor(fb.Eq(b, fb.Literal(UBits(0, 4))),
+                                    fb.ULt(b, fb.Literal(UBits(3, 4)))),
+                             {b, b});
+  BValue sel_nand = fb.Select(fb.Nand(fb.UGt(c, fb.Literal(UBits(2, 4))),
+                                      fb.ULt(c, fb.Literal(UBits(6, 4)))),
+                              {c, c});
+  BValue sel_or_red = fb.Select(fb.OrReduce(d), {d, d});
+  BValue sel_and_red = fb.Select(fb.AndReduce(e), {e, e});
+  fb.Tuple({sel_or, sel_nor, sel_nand, sel_or_red, sel_and_red});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  ContextSensitiveRangeQueryEngine engine;
+  XLS_ASSERT_OK(engine.Populate(f));
+
+  // Or == 0 -> a >= 3.
+  EXPECT_EQ(engine
+                .SpecializeGivenPredicate({PredicateState(
+                    sel_or.node()->As<Select>(), kAlternateArm)})
+                ->GetIntervals(a.node()),
+            BitsLTT(a.node(), {Interval::Closed(UBits(3, 4), UBits(15, 4))}));
+  // Nor == 1 -> b >= 3.
+  EXPECT_EQ(engine
+                .SpecializeGivenPredicate({PredicateState(
+                    sel_nor.node()->As<Select>(), kConsequentArm)})
+                ->GetIntervals(b.node()),
+            BitsLTT(b.node(), {Interval::Closed(UBits(3, 4), UBits(15, 4))}));
+  // Nand == 0 -> c in [3, 5].
+  EXPECT_EQ(engine
+                .SpecializeGivenPredicate({PredicateState(
+                    sel_nand.node()->As<Select>(), kAlternateArm)})
+                ->GetIntervals(c.node()),
+            BitsLTT(c.node(), {Interval::Closed(UBits(3, 4), UBits(5, 4))}));
+  // OrReduce == 0 -> d == 0.
+  EXPECT_EQ(engine
+                .SpecializeGivenPredicate({PredicateState(
+                    sel_or_red.node()->As<Select>(), kAlternateArm)})
+                ->GetIntervals(d.node()),
+            BitsLTT(d.node(), {Interval::Precise(UBits(0, 4))}));
+  // AndReduce == 1 -> e == 15.
+  EXPECT_EQ(engine
+                .SpecializeGivenPredicate({PredicateState(
+                    sel_and_red.node()->As<Select>(), kConsequentArm)})
+                ->GetIntervals(e.node()),
+            BitsLTT(e.node(), {Interval::Precise(UBits(15, 4))}));
+}
+
 MATCHER_P(TernaryTreeCompatible, base,
           absl::StrCat("Interval set tree overlaps with ", base->ToString())) {
   std::optional<TernaryTreeView> tree = base;
