@@ -82,12 +82,17 @@ class GlobalChannelBlockStitchingPassTest : public IrTestBase {
     };
   }
 
-  absl::StatusOr<bool> Run(Package* p, int64_t pipeline_stages) {
+  absl::StatusOr<bool> Run(Package* p, int64_t pipeline_stages,
+                           ::xls::verilog::CodegenOptions codegen_options =
+                               ::xls::verilog::CodegenOptions()
+                                   .clock_name("clk")
+                                   .reset("rst", false, false, false)) {
     PassResults results;
     BlockConversionContext context;
 
-    XLS_ASSIGN_OR_RETURN(BlockConversionPassOptions options,
-                         CreateOptions(p, pipeline_stages));
+    XLS_ASSIGN_OR_RETURN(
+        BlockConversionPassOptions options,
+        CreateOptions(p, pipeline_stages, std::move(codegen_options)));
     XLS_RETURN_IF_ERROR(
         SchedulingPass().Run(p, options, &results, context).status());
 
@@ -1084,6 +1089,98 @@ TEST_F(GlobalChannelBlockStitchingPassTest, ExposedSingleValueInput) {
               UnorderedElementsAre(m::InstantiationOutput("push_ready"),
                                    m::InstantiationOutput("pop_data"),
                                    m::InstantiationOutput("pop_valid")));
+}
+
+TEST_F(GlobalChannelBlockStitchingPassTest, CustomClockName) {
+  ChannelConfig channel_config = ChannelConfig()
+                                     .WithFifoConfig(FifoConfig(
+                                         /*depth=*/1,
+                                         /*bypass=*/false,
+                                         /*register_push_outputs=*/true,
+                                         /*register_pop_outputs=*/false))
+                                     .WithInputFlopKind(FlopKind::kNone)
+                                     .WithOutputFlopKind(FlopKind::kNone);
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * in_ch,
+      p_->CreateStreamingChannel("in_ch", ChannelOps::kReceiveOnly,
+                                 p_->GetBitsType(32),
+                                 /*initial_values=*/{}, channel_config));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * out_ch,
+      p_->CreateStreamingChannel("out_ch", ChannelOps::kSendOnly,
+                                 p_->GetBitsType(32),
+                                 /*initial_values=*/{}, channel_config));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * internal_ch,
+      p_->CreateStreamingChannel("internal_ch", ChannelOps::kSendReceive,
+                                 p_->GetBitsType(32),
+                                 /*initial_values=*/{}, channel_config));
+
+  TokenlessProcBuilder pb_leaf(absl::StrCat(TestName(), "_leaf"),
+                               /*token_name=*/"tkn", p_.get());
+  pb_leaf.Send(out_ch, pb_leaf.Receive(internal_ch));
+  XLS_ASSERT_OK(pb_leaf.Build().status());
+
+  TokenlessProcBuilder pb_main(TestName(), /*token_name=*/"tkn", p_.get());
+  pb_main.Send(internal_ch, pb_main.Receive(in_ch));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * main, pb_main.Build());
+
+  XLS_ASSERT_OK(p_->SetTop(main));
+  XLS_ASSERT_OK(VerifyPackage(p_.get()));
+  p_->AcceptInvalid();
+
+  ::xls::verilog::CodegenOptions codegen_options =
+      ::xls::verilog::CodegenOptions().clock_name("my_clk").reset("rst", false,
+                                                                  false, false);
+  XLS_ASSERT_OK_AND_ASSIGN(bool changed, Run(p_.get(), /*pipeline_stages=*/2,
+                                             std::move(codegen_options)));
+  EXPECT_TRUE(changed);
+
+  XLS_ASSERT_OK_AND_ASSIGN(Block * block, p_->GetTopAsBlock());
+  ASSERT_TRUE(block->GetClockPort().has_value());
+  EXPECT_EQ(block->GetClockPort()->name, "my_clk");
+}
+
+TEST_F(GlobalChannelBlockStitchingPassTest, CombinationalOmitsClockAndReset) {
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * in_ch,
+      p_->CreateSingleValueChannel("in_ch", ChannelOps::kReceiveOnly,
+                                   p_->GetBitsType(32)));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * out_ch,
+      p_->CreateSingleValueChannel("out_ch", ChannelOps::kSendOnly,
+                                   p_->GetBitsType(32)));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Channel * internal_ch,
+      p_->CreateSingleValueChannel("internal_ch", ChannelOps::kSendReceive,
+                                   p_->GetBitsType(32)));
+
+  TokenlessProcBuilder pb_leaf(absl::StrCat(TestName(), "_leaf"),
+                               /*token_name=*/"tkn", p_.get());
+  pb_leaf.Send(out_ch, pb_leaf.Receive(internal_ch));
+  XLS_ASSERT_OK(pb_leaf.Build().status());
+
+  TokenlessProcBuilder pb_main(TestName(), /*token_name=*/"tkn", p_.get());
+  pb_main.Send(internal_ch, pb_main.Receive(in_ch));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * main, pb_main.Build());
+
+  XLS_ASSERT_OK(p_->SetTop(main));
+  XLS_ASSERT_OK(VerifyPackage(p_.get()));
+  p_->AcceptInvalid();
+
+  ::xls::verilog::CodegenOptions codegen_options =
+      ::xls::verilog::CodegenOptions()
+          .clock_name("clk")
+          .reset("rst", false, false, false)
+          .generate_combinational(true);
+  XLS_ASSERT_OK_AND_ASSIGN(bool changed, Run(p_.get(), /*pipeline_stages=*/1,
+                                             std::move(codegen_options)));
+  EXPECT_TRUE(changed);
+
+  XLS_ASSERT_OK_AND_ASSIGN(Block * block, p_->GetTopAsBlock());
+  EXPECT_FALSE(block->GetClockPort().has_value());
+  EXPECT_FALSE(block->GetResetPort().has_value());
 }
 
 }  // namespace
