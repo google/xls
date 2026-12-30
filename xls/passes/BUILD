@@ -1548,6 +1548,7 @@ cc_library(
         "@abseil-cpp//absl/algorithm:container",
         "@abseil-cpp//absl/container:fixed_array",
         "@abseil-cpp//absl/container:flat_hash_set",
+        "@abseil-cpp//absl/container:inlined_vector",
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/log:check",
         "@abseil-cpp//absl/log:vlog_is_on",
@@ -3682,6 +3683,7 @@ cc_test(
     name = "select_simplification_pass_test",
     srcs = ["select_simplification_pass_test.cc"],
     deps = [
+        ":dce_pass",
         ":optimization_pass",
         ":pass_base",
         ":select_simplification_pass",
@@ -3702,6 +3704,7 @@ cc_test(
         "//xls/ir:value",
         "//xls/ir:value_utils",
         "//xls/solvers:ir_equivalence_testutils",
+        "@abseil-cpp//absl/container:flat_hash_map",
         "@abseil-cpp//absl/status:status_matchers",
         "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/strings",
