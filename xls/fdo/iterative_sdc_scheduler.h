@@ -38,9 +38,9 @@ class IterativeSDCSchedulingModel : public SDCSchedulingModel {
   // Delay map is no longer needed as the delay calculation is completely
   // handled by the delay manager.
   IterativeSDCSchedulingModel(const ScheduleGraph& graph,
-                              const DelayManager& delay_manager)
-      : SDCSchedulingModel(graph, DelayMap(),
-                           /*initiation_interval=*/std::nullopt,
+                              const DelayManager& delay_manager,
+                              std::optional<int64_t> initiation_interval)
+      : SDCSchedulingModel(graph, DelayMap(), initiation_interval,
                            // Use kDefaultSdcSolutionTolerance as the tolerance
                            // as we unconditionally use glop with iterative
                            // SDC. This value has been our default for a long
@@ -60,6 +60,8 @@ class IterativeSDCSchedulingModel : public SDCSchedulingModel {
 
 struct IterativeSDCSchedulingOptions {
   const synthesis::Synthesizer* synthesizer;
+  // Normalized proc initiation interval. A missing value is unconstrained.
+  std::optional<int64_t> worst_case_throughput;
   int64_t iteration_number = 1;
   int64_t delay_driven_path_number = 0;
   int64_t fanout_driven_path_number = 0;
