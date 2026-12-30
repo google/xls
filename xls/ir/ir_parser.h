@@ -40,6 +40,7 @@
 #include "absl/types/span.h"
 #include "xls/codegen/module_signature.pb.h"
 #include "xls/common/status/status_macros.h"
+#include "xls/ir/bits.h"
 #include "xls/ir/block.h"
 #include "xls/ir/channel.h"
 #include "xls/ir/foreign_function_data.pb.h"
@@ -47,6 +48,7 @@
 #include "xls/ir/function_base.h"
 #include "xls/ir/function_builder.h"
 #include "xls/ir/instantiation.h"
+#include "xls/ir/ir_resource_limits.h"
 #include "xls/ir/ir_scanner.h"
 #include "xls/ir/node.h"
 #include "xls/ir/nodes.h"
@@ -91,18 +93,65 @@ struct IrAttribute {
   IrAttributePayload payload;
 };
 
+// Optional resource limits enforced during IR parsing to bound memory and CPU
+// usage on untrusted inputs. All fields default to unlimited (unset); set
+// fields are inclusive upper bounds.
+struct ParseLimits {
+  // Per-type structural limits (shared with in-memory validators and mutators).
+  IrTypeLimits type_limits;
+  // Package-level structural limits (shared with in-memory validators and
+  // mutators).
+  IrPackageLimits package_limits;
+  // Maximum input length in bytes (checked before tokenization).
+  std::optional<int64_t> max_input_bytes;
+  // Maximum significant decimal digits in any `Bits` value literal token
+  // (`int64_t`/`bool` metadata tokens such as bit widths, node IDs, and op
+  // keyword arguments are parsed directly without arbitrary-precision
+  // conversion).
+  std::optional<int64_t> max_decimal_literal_digits;
+  // Whether `block` and `scheduled_block` top-level declarations are allowed.
+  // Defaults to `true` for backward compatibility; callers parsing untrusted IR
+  // should set this to `false` (or use `UntrustedDefaults()`) because block
+  // verification performs recursive `ElaboratedNode::Accept` traversal on
+  // blocks with instantiations.
+  bool allow_blocks = true;
+  // Whether `scheduled_fn`, `scheduled_proc`, and `scheduled_block` top-level
+  // declarations are allowed. Defaults to `true` for backward compatibility;
+  // callers parsing untrusted IR should set this to `false` (or use
+  // `UntrustedDefaults()`) because scheduled proc/block verification runs
+  // `NodeForwardDependencyAnalysis` with O(N^2) memory/time on deep chains.
+  bool allow_scheduled = true;
+
+  // Returns conservative, hardened limits suitable for parsing untrusted IR
+  // (disabling `block` and scheduled declarations and bounding size, types,
+  // literals, FunctionBase count, call/instantiation depth, node IDs, and
+  // instantiation elaboration).
+  static constexpr ParseLimits UntrustedDefaults() {
+    return ParseLimits{
+        .type_limits = IrTypeLimits::UntrustedDefaults(),
+        .package_limits = IrPackageLimits::UntrustedDefaults(),
+        .max_input_bytes = 1 << 20,
+        .max_decimal_literal_digits = 256,
+        .allow_blocks = false,
+        .allow_scheduled = false,
+    };
+  }
+};
+
 class Parser {
  public:
   // Parses the given input string as a package.
   static absl::StatusOr<std::unique_ptr<Package>> ParsePackage(
       std::string_view input_string,
-      std::optional<std::string_view> filename = std::nullopt);
+      std::optional<std::string_view> filename = std::nullopt,
+      const ParseLimits& limits = {});
 
   // As above, but sets the entry function to be the given name in the returned
   // package.
   static absl::StatusOr<std::unique_ptr<Package>> ParsePackageWithEntry(
       std::string_view input_string, std::string_view entry,
-      std::optional<std::string_view> filename = std::nullopt);
+      std::optional<std::string_view> filename = std::nullopt,
+      const ParseLimits& limits = {});
 
   // Parse the input_string as a function into the given package.
   // If verify_function_only is true, then only this new function is verified,
@@ -130,7 +179,8 @@ class Parser {
 
   // Parse the input_string as a type into the given package.
   static absl::StatusOr<Type*> ParseType(std::string_view input_string,
-                                         Package* package);
+                                         Package* package,
+                                         const ParseLimits& limits = {});
 
   // Parses a top-level scheduled function, including signature and body.
   static absl::StatusOr<ScheduledFunction*> ParseScheduledFunction(
@@ -149,7 +199,8 @@ class Parser {
   static absl::StatusOr<std::unique_ptr<Package>> ParsePackageNoVerify(
       std::string_view input_string,
       std::optional<std::string_view> filename = std::nullopt,
-      std::optional<std::string_view> entry = std::nullopt);
+      std::optional<std::string_view> entry = std::nullopt,
+      const ParseLimits& limits = {});
 
   // As above but creates a package of type PackageT where PackageT must be
   // type derived from Package.
@@ -157,12 +208,14 @@ class Parser {
   static absl::StatusOr<std::unique_ptr<PackageT>> ParseDerivedPackageNoVerify(
       std::string_view input_string,
       std::optional<std::string_view> filename = std::nullopt,
-      std::optional<std::string_view> entry = std::nullopt);
+      std::optional<std::string_view> entry = std::nullopt,
+      const ParseLimits& limits = {});
 
   // Parses a literal value that should be of type "expected_type" and returns
   // it.
   static absl::StatusOr<Value> ParseValue(std::string_view input_string,
-                                          Type* expected_type);
+                                          Type* expected_type,
+                                          const ParseLimits& limits = {});
 
   // Parses a value with embedded type information, specifically 'bits[xx]:'
   // substrings indicating the width of literal values. Value::ToString emits
@@ -170,12 +223,48 @@ class Parser {
   //   bits[32]:0x42
   //   (bits[7]:0, bits[8]:1)
   //   [bits[2]:1, bits[2]:2, bits[2]:3]
-  static absl::StatusOr<Value> ParseTypedValue(std::string_view input_string);
+  static absl::StatusOr<Value> ParseTypedValue(std::string_view input_string,
+                                               const ParseLimits& limits = {});
 
  private:
   friend class ArgParser;
 
-  explicit Parser(Scanner scanner) : scanner_(scanner) {}
+  explicit Parser(Scanner scanner, ParseLimits limits = {})
+      : scanner_(std::move(scanner)), limits_(limits) {}
+
+  struct TypeMetrics {
+    int64_t value_nodes = 1;
+    int64_t tree_nodes = 1;
+    int64_t depth = 0;
+  };
+
+  struct ParsedTokenBits {
+    Bits bits;
+    bool is_negative = false;
+  };
+
+  class TupleTypeLimitChecker;
+  struct TupleTypeFrame;
+
+  static absl::Status ValidateLimits(const ParseLimits& limits,
+                                     std::string_view input_string);
+  static absl::Status CheckElaborationLimits(const Package* package,
+                                             const ParseLimits& limits);
+  std::string CurrentPosString() const;
+  absl::StatusOr<std::optional<std::string>> NormalizeAndCheckLiteralToken(
+      const Token& token, int64_t target_bit_count,
+      std::optional<int64_t> remaining_bit_budget) const;
+  absl::StatusOr<ParsedTokenBits> ParseTokenBits(
+      const Token& token, int64_t target_bit_count,
+      std::optional<int64_t> remaining_bit_budget) const;
+  absl::Status CheckBitWidthLimit(int64_t bit_count, TokenPos pos) const;
+  absl::Status ValidateNodeId(int64_t id, TokenPos pos,
+                              bool allow_zero = false) const;
+  TypeMetrics GetTypeMetrics(const Type* type);
+  absl::Status CheckArrayTypeLimits(int64_t size, const Type* element_type,
+                                    TokenPos pos, int64_t base_depth = 0);
+  absl::Status CheckTupleTypeLimits(absl::Span<Type* const> element_types,
+                                    TokenPos pos, int64_t base_depth = 0);
 
   // Parse a function starting at the current scanner position.
   absl::StatusOr<Function*> ParseFunction(
@@ -303,9 +392,6 @@ class Parser {
   // Parse type specifications.
   absl::StatusOr<Type*> ParseType(Package* package);
 
-  // Parse a tuple type (which can contain nested tuples).
-  absl::StatusOr<Type*> ParseTupleType(Package* package);
-
   // Parse a bits type.
   absl::StatusOr<Type*> ParseBitsType(Package* package);
 
@@ -324,8 +410,9 @@ class Parser {
   // TODO(https://github.com/google/xls/issues/1601): Consider alternate
   // approaches if SetId is removed.
   static constexpr int64_t kUnassignedNodeId = 0;
-  static void SetUnassignedNodeIds(
-      Package* package, std::optional<FunctionBase*> scope = std::nullopt);
+  static absl::Status SetUnassignedNodeIds(
+      Package* package, std::optional<FunctionBase*> scope = std::nullopt,
+      std::optional<int64_t> max_node_id = std::nullopt);
 
   // Parses a node in a function/proc body. Example: "foo: bits[32] = add(x, y)"
   absl::StatusOr<BValue> ParseNode(
@@ -432,21 +519,41 @@ class Parser {
   bool AtEof() const { return scanner_.AtEof(); }
 
   Scanner scanner_;
+  ParseLimits limits_;
+  absl::flat_hash_map<const Type*, TypeMetrics> type_metrics_;
+  int64_t total_literal_bits_ = 0;
+  int64_t total_literal_value_nodes_ = 0;
 };
 
 /* static */ template <typename PackageT>
 absl::StatusOr<std::unique_ptr<PackageT>> Parser::ParseDerivedPackageNoVerify(
     std::string_view input_string, std::optional<std::string_view> filename,
-    std::optional<std::string_view> entry) {
+    std::optional<std::string_view> entry, const ParseLimits& limits) {
+  XLS_RETURN_IF_ERROR(ValidateLimits(limits, input_string));
   std::optional<Token> previous_top_token;
   XLS_ASSIGN_OR_RETURN(auto scanner, Scanner::Create(input_string));
-  Parser parser(std::move(scanner));
+  Parser parser(std::move(scanner), limits);
 
   XLS_ASSIGN_OR_RETURN(std::string package_name, parser.ParsePackageName());
 
   auto package = std::make_unique<PackageT>(package_name);
   std::string filename_str =
       (filename.has_value() ? std::string(filename.value()) : "<unknown file>");
+  auto check_function_base_limit = [&](const Token& tok) -> absl::Status {
+    if (limits.package_limits.max_function_bases.has_value()) {
+      const int64_t current = static_cast<int64_t>(package->functions().size() +
+                                                   package->procs().size() +
+                                                   package->blocks().size());
+      if (current >= *limits.package_limits.max_function_bases) {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "Package function/proc/block count exceeds maximum %d @ %s",
+            *limits.package_limits.max_function_bases,
+            tok.pos().ToHumanString()));
+      }
+    }
+    return absl::OkStatus();
+  };
+
   while (!parser.AtEof()) {
     XLS_ASSIGN_OR_RETURN(std::vector<IrAttribute> outer_attributes,
                          parser.MaybeParseOuterAttributes(package.get()));
@@ -467,6 +574,7 @@ absl::StatusOr<std::unique_ptr<PackageT>> Parser::ParseDerivedPackageNoVerify(
       previous_top_token = peek;
     }
     if (peek.type() == LexicalTokenType::kKeyword && peek.value() == "fn") {
+      XLS_RETURN_IF_ERROR(check_function_base_limit(peek));
       XLS_ASSIGN_OR_RETURN(
           Function * fn, parser.ParseFunction(package.get(), outer_attributes),
           _ << "@ " << filename_str);
@@ -477,6 +585,12 @@ absl::StatusOr<std::unique_ptr<PackageT>> Parser::ParseDerivedPackageNoVerify(
     }
     if (peek.type() == LexicalTokenType::kKeyword &&
         peek.value() == "scheduled_fn") {
+      if (!limits.allow_scheduled) {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "Scheduled declarations are disallowed by ParseLimits @ %s",
+            peek.pos().ToHumanString()));
+      }
+      XLS_RETURN_IF_ERROR(check_function_base_limit(peek));
       XLS_ASSIGN_OR_RETURN(
           ScheduledFunction * fn,
           parser.ParseScheduledFunction(package.get(), outer_attributes),
@@ -487,6 +601,7 @@ absl::StatusOr<std::unique_ptr<PackageT>> Parser::ParseDerivedPackageNoVerify(
       continue;
     }
     if (peek.type() == LexicalTokenType::kKeyword && peek.value() == "proc") {
+      XLS_RETURN_IF_ERROR(check_function_base_limit(peek));
       XLS_ASSIGN_OR_RETURN(Proc * proc,
                            parser.ParseProc(package.get(), outer_attributes),
                            _ << "@ " << filename_str);
@@ -497,6 +612,12 @@ absl::StatusOr<std::unique_ptr<PackageT>> Parser::ParseDerivedPackageNoVerify(
     }
     if (peek.type() == LexicalTokenType::kKeyword &&
         peek.value() == "scheduled_proc") {
+      if (!limits.allow_scheduled) {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "Scheduled declarations are disallowed by ParseLimits @ %s",
+            peek.pos().ToHumanString()));
+      }
+      XLS_RETURN_IF_ERROR(check_function_base_limit(peek));
       XLS_ASSIGN_OR_RETURN(
           ScheduledProc * proc,
           parser.ParseScheduledProc(package.get(), outer_attributes),
@@ -507,6 +628,12 @@ absl::StatusOr<std::unique_ptr<PackageT>> Parser::ParseDerivedPackageNoVerify(
       continue;
     }
     if (peek.type() == LexicalTokenType::kKeyword && peek.value() == "block") {
+      if (!limits.allow_blocks) {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "Block declarations are disallowed by ParseLimits @ %s",
+            peek.pos().ToHumanString()));
+      }
+      XLS_RETURN_IF_ERROR(check_function_base_limit(peek));
       XLS_ASSIGN_OR_RETURN(Block * block,
                            parser.ParseBlock(package.get(), outer_attributes),
                            _ << "@ " << filename_str);
@@ -517,6 +644,12 @@ absl::StatusOr<std::unique_ptr<PackageT>> Parser::ParseDerivedPackageNoVerify(
     }
     if (peek.type() == LexicalTokenType::kKeyword &&
         peek.value() == "scheduled_block") {
+      if (!limits.allow_blocks || !limits.allow_scheduled) {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "Scheduled block declarations are disallowed by ParseLimits @ %s",
+            peek.pos().ToHumanString()));
+      }
+      XLS_RETURN_IF_ERROR(check_function_base_limit(peek));
       XLS_ASSIGN_OR_RETURN(
           ScheduledBlock * block,
           parser.ParseScheduledBlock(package.get(), outer_attributes),
@@ -556,7 +689,9 @@ absl::StatusOr<std::unique_ptr<PackageT>> Parser::ParseDerivedPackageNoVerify(
     XLS_RETURN_IF_ERROR(package->SetTopByName(entry.value()));
     XLS_RETURN_IF_ERROR(package->GetFunction(*entry).status());
   }
-  SetUnassignedNodeIds(package.get());
+  XLS_RETURN_IF_ERROR(SetUnassignedNodeIds(package.get(), std::nullopt,
+                                           limits.package_limits.max_node_id));
+  XLS_RETURN_IF_ERROR(CheckElaborationLimits(package.get(), limits));
   return package;
 }
 

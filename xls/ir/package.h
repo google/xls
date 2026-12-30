@@ -16,6 +16,7 @@
 #define XLS_IR_PACKAGE_H_
 
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <ostream>
@@ -25,6 +26,7 @@
 
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
+#include "absl/log/check.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/types/span.h"
@@ -231,7 +233,11 @@ class Package {
 
   // Retrieves the next node ID to assign to a node in the package and
   // increments the next node counter. For use in node construction.
-  int64_t GetNextNodeIdAndIncrement() { return next_node_id_++; }
+  int64_t GetNextNodeIdAndIncrement() {
+    CHECK_LT(next_node_id_, std::numeric_limits<int64_t>::max())
+        << "Package node ID counter overflowed";
+    return next_node_id_++;
+  }
 
   // Adds a file to the file-number table and returns its corresponding number.
   // If it already exists, returns the existing file-number entry.

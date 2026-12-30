@@ -309,9 +309,9 @@ class Node {
 
   int64_t id() const { return id_; }
 
-  // Sets the id of the node. Mutates the user sets of the operands of the node
-  // because user sets are sorted by id.  Note: this should only be used by the
-  // parser and ideally not even there.
+  // Sets the id of the node. Updates id-ordered structures containing this node
+  // (operand user sets and ID-ordered `FunctionBase` side tables). Note: this
+  // should only be used by the parser and ideally not even there.
   // TODO(meheff): 2021/05/05 Remove this method.
   void SetId(int64_t id);
 

@@ -32,6 +32,7 @@
 #include "absl/container/btree_set.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
+#include "absl/functional/function_ref.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/status/status.h"
@@ -596,6 +597,46 @@ absl::Status FunctionBase::RemoveNode(Node* node) {
   nodes_.erase(node_it->second);
   node_iterators_.erase(node_it);
   return absl::OkStatus();
+}
+
+void FunctionBase::UpdateNodeIdOrderedSets(
+    Node* node, absl::FunctionRef<void()> update_id) {
+  bool reinsert_next_value = false;
+  if (node->Is<Next>() && node_iterators_.contains(node)) {
+    Next* next = node->As<Next>();
+    auto it = next_values_by_state_element_.find(next->state_element());
+    CHECK(it != next_values_by_state_element_.end())
+        << "Invalid side table for next values. Missing "
+        << next->state_element() << " in " << this;
+    CHECK_EQ(it->second.erase(next), 1)
+        << "Invalid side table for next values. Missing node "
+        << next->GetName();
+    reinsert_next_value = true;
+  }
+
+  std::optional<int64_t> stage_index;
+  if (IsScheduled()) {
+    if (auto it = node_to_stage_.find(node); it != node_to_stage_.end()) {
+      stage_index = it->second;
+      CHECK_GE(*stage_index, 0);
+      CHECK_LT(*stage_index, stages_.size());
+      CHECK(stages_[*stage_index].contains(node))
+          << "Invalid stage side table for node " << node->GetName();
+      stages_[*stage_index].erase(node);
+    }
+  }
+
+  update_id();
+
+  if (stage_index.has_value()) {
+    CHECK(stages_[*stage_index].AddNode(node));
+  }
+  if (reinsert_next_value) {
+    Next* next = node->As<Next>();
+    CHECK(next_values_by_state_element_.at(next->state_element())
+              .insert(next)
+              .second);
+  }
 }
 
 absl::Status FunctionBase::Accept(DfsVisitor* visitor) {
