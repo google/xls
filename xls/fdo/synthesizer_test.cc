@@ -24,10 +24,14 @@
 #include "absl/strings/str_format.h"
 #include "xls/common/golden_files.h"
 #include "xls/common/status/matchers.h"
+#include "xls/ir/channel.h"
+#include "xls/ir/channel_ops.h"
 #include "xls/ir/function.h"
+#include "xls/ir/function_builder.h"
 #include "xls/ir/ir_parser.h"
 #include "xls/ir/ir_test_base.h"
 #include "xls/ir/node.h"
+#include "xls/ir/value.h"
 
 namespace xls {
 namespace {
@@ -41,7 +45,7 @@ class FakeSynthesizer : public synthesis::Synthesizer {
   absl::StatusOr<int64_t> SynthesizeVerilogAndGetDelay(
       std::string_view verilog_text,
       std::string_view top_module_name) const override {
-    return 0;
+    return 42;
   }
 };
 
@@ -116,6 +120,28 @@ fn test(i0: bits[3], i1: bits[3]) -> (bits[3], bits[3]) {
       synthesizer_.FunctionBaseToVerilog(function,
                                          /*flop_inputs_outputs=*/false));
   ExpectEqualToGoldenFile(GoldenFilePath("vtxt"), actual_verilog_text);
+}
+
+TEST_F(SynthesizerTest, SkipsSynthesisForTokenOnlyReceiveCut) {
+  auto package = CreatePackage();
+  XLS_ASSERT_OK_AND_ASSIGN(
+      auto in, package->CreateStreamingChannel("in", ChannelOps::kReceiveOnly,
+                                               package->GetBitsType(8)));
+  ProcBuilder pb("squarer", package.get());
+  BValue rcv = pb.Receive(in, pb.Literal(Value::Token()));
+  BValue token = pb.TupleIndex(rcv, 0);
+  BValue data = pb.TupleIndex(rcv, 1);
+  BValue prod = pb.UMul(data, data);
+  XLS_ASSERT_OK(pb.Build());
+
+  XLS_ASSERT_OK_AND_ASSIGN(
+      int64_t empty_delay,
+      synthesizer_.SynthesizeNodesAndGetDelay({rcv.node(), token.node()}));
+  EXPECT_EQ(empty_delay, 0);
+  XLS_ASSERT_OK_AND_ASSIGN(int64_t data_delay,
+                           synthesizer_.SynthesizeNodesAndGetDelay(
+                               {rcv.node(), data.node(), prod.node()}));
+  EXPECT_EQ(data_delay, 42);
 }
 
 }  // namespace

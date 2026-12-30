@@ -40,6 +40,7 @@
 #include "xls/ir/block.h"
 #include "xls/ir/function.h"
 #include "xls/ir/node.h"
+#include "xls/ir/type.h"
 #include "xls/scheduling/pipeline_schedule.h"
 #include "xls/scheduling/scheduling_options.h"
 
@@ -82,6 +83,10 @@ absl::StatusOr<int64_t> Synthesizer::SynthesizeNodesAndGetDelay(
   XLS_ASSIGN_OR_RETURN(std::unique_ptr<Package> tmp_package,
                        ExtractNodes(nodes, top_name));
   XLS_ASSIGN_OR_RETURN(Function * f, tmp_package->GetFunction(top_name));
+  // A token-only cut has no data path and would produce an empty module.
+  if (f->return_value()->GetType()->GetFlatBitCount() == 0) {
+    return 0;
+  }
   XLS_ASSIGN_OR_RETURN(std::string verilog_text,
                        FunctionBaseToVerilog(f, /*flop_inputs_outputs=*/true));
   if (verilog_text.empty()) {
