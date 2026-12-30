@@ -17,8 +17,8 @@
 #include <optional>
 #include <random>
 
-#include "gtest/gtest.h"
 #include "absl/random/random.h"
+#include "gtest/gtest.h"
 #include "xls/common/status/matchers.h"
 #include "xls/ir/bits.h"
 #include "xls/ir/channel.h"
@@ -26,6 +26,7 @@
 #include "xls/ir/function_builder.h"
 #include "xls/ir/ir_test_base.h"
 #include "xls/ir/value.h"
+#include "xls/scheduling/io_constraint.h"
 #include "xls/scheduling/schedule_graph.h"
 #include "xls/scheduling/scheduling_options.h"
 

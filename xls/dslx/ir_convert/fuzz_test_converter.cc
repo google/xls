@@ -40,6 +40,7 @@
 #include "xls/dslx/type_system/type.h"
 #include "xls/ir/value.h"
 #include "xls/ir/xls_ir_interface.pb.h"
+#include "xls/ir/xls_value.pb.h"
 
 namespace xls::dslx {
 

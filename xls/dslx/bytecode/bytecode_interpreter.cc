@@ -67,6 +67,7 @@
 #include "xls/ir/big_int.h"
 #include "xls/ir/bits.h"
 #include "xls/ir/bits_ops.h"
+#include "xls/ir/evaluator_result.pb.h"
 #include "xls/ir/format_preference.h"
 #include "xls/ir/format_strings.h"
 

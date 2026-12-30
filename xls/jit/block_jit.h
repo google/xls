@@ -43,6 +43,7 @@
 #include "xls/jit/jit_callbacks.h"
 #include "xls/jit/jit_evaluator_options.h"
 #include "xls/jit/jit_runtime.h"
+#include "xls/jit/llvm_compiler.h"
 #include "xls/jit/observer.h"
 #include "xls/jit/orc_jit.h"
 #include "xls/jit/type_buffer_metadata.h"

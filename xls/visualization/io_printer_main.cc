@@ -35,9 +35,12 @@
 #include "xls/ir/nodes.h"
 #include "xls/ir/package.h"
 #include "xls/passes/pass_base.h"
+#include "xls/scheduling/pipeline_schedule.pb.h"
 #include "xls/tools/codegen.h"
 #include "xls/tools/codegen_flags.h"
+#include "xls/tools/codegen_flags.pb.h"
 #include "xls/tools/scheduling_options_flags.h"
+#include "xls/tools/scheduling_options_flags.pb.h"
 
 static constexpr std::string_view kUsage = R"(
 Dump io-related scheduling result to stdout.

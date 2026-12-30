@@ -46,6 +46,7 @@
 #include "xls/ir/nodes.h"
 #include "xls/ir/state_element.h"
 #include "xls/ir/type.h"
+#include "xls/scheduling/io_constraint.h"
 #include "xls/scheduling/schedule_graph.h"
 #include "xls/scheduling/schedule_util.h"
 #include "xls/scheduling/scheduler.h"

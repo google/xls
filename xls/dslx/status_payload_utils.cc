@@ -20,6 +20,7 @@
 #include "absl/status/status.h"
 #include "absl/strings/cord.h"
 #include "xls/dslx/frontend/pos.h"
+#include "xls/dslx/frontend/pos.pb.h"
 #include "xls/dslx/status_payload.pb.h"
 
 namespace xls::dslx {

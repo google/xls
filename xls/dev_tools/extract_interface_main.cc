@@ -30,6 +30,7 @@
 #include "xls/dev_tools/extract_interface.h"
 #include "xls/ir/xls_ir_interface.pb.h"
 #include "xls/public/ir_parser.h"
+#include "xls/scheduling/pipeline_schedule.pb.h"
 
 const char kUsage[] = R"(
   Parse an IR file and write a PackageInterfaceProto to stdout (or the specified

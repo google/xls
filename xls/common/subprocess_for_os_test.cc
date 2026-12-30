@@ -16,6 +16,7 @@
 
 #include <fcntl.h>
 #include <spawn.h>
+#include <stdlib.h> // NOLINT: WEXITSTATUS and WIFEXITED not in cstdlib
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>

@@ -19,13 +19,14 @@
 #include <optional>
 #include <string>
 
-#include "gmock/gmock.h"
-#include "gtest/gtest.h"
 #include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/match.h"
 #include "absl/strings/substitute.h"
+#include "gmock/gmock.h"
+#include "gtest/gtest.h"
+#include "xls/dslx/frontend/pos.pb.h"
 #include "xls/dslx/parse_and_typecheck.h"
 #include "xls/dslx/status_payload.pb.h"
 #include "xls/dslx/status_payload_utils.h"

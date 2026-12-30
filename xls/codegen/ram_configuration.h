@@ -23,6 +23,7 @@
 
 #include "absl/status/statusor.h"
 #include "absl/types/span.h"
+#include "xls/scheduling/io_constraint.h"
 #include "xls/scheduling/scheduling_options.h"
 
 namespace xls::verilog {

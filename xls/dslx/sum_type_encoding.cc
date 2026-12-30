@@ -22,6 +22,7 @@
 #include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
 #include "xls/common/status/status_macros.h"
+#include "xls/dslx/type_system/type.h"
 
 namespace xls::dslx {
 

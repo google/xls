@@ -25,6 +25,7 @@
 #include "absl/strings/match.h"
 #include "absl/strings/str_format.h"
 #include "re2/re2.h"
+#include "xls/dslx/frontend/pos.pb.h"
 #include "xls/dslx/type_system/type_info.pb.h"
 
 namespace xls::dslx {

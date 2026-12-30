@@ -43,6 +43,7 @@
 #include "xls/ir/register.h"
 #include "xls/ir/source_location.h"
 #include "xls/ir/value_utils.h"
+#include "xls/ir/xls_ir_interface.pb.h"
 #include "xls/passes/pass_base.h"
 
 namespace xls::codegen {

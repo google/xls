@@ -38,6 +38,7 @@
 #include "xls/codegen/trace_verbosity_pass.h"
 #include "xls/codegen/verilog_conversion.h"
 #include "xls/codegen/verilog_line_map.pb.h"
+#include "xls/codegen/xls_metrics.pb.h"
 #include "xls/codegen_v_1_5/block_conversion_pass.h"
 #include "xls/codegen_v_1_5/convert_to_block.h"
 #include "xls/common/status/ret_check.h"
@@ -51,6 +52,7 @@
 #include "xls/passes/identity_removal_pass.h"
 #include "xls/passes/optimization_pass.h"
 #include "xls/passes/pass_base.h"
+#include "xls/passes/pass_metrics.pb.h"
 #include "xls/scheduling/pipeline_schedule.pb.h"
 #include "xls/scheduling/scheduling_options.h"
 

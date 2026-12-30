@@ -2614,6 +2614,7 @@ cc_test(
         ":bits",
         ":bits_ops",
         ":bits_test_utils",
+        ":interval_set",
         ":interval_set_test_utils",
         ":partial_info",
         ":partial_information_test_utils",
