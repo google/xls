@@ -20,12 +20,19 @@
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "absl/container/flat_hash_set.h"
+#include "absl/status/status.h"
+#include "absl/status/status_matchers.h"
 #include "xls/common/status/matchers.h"
+#include "xls/ir/bits.h"
+#include "xls/ir/channel.h"
+#include "xls/ir/channel_ops.h"
 #include "xls/ir/function.h"
+#include "xls/ir/function_builder.h"
 #include "xls/ir/ir_matcher.h"
 #include "xls/ir/ir_parser.h"
 #include "xls/ir/ir_test_base.h"
 #include "xls/ir/node.h"
+#include "xls/ir/value.h"
 
 namespace m = xls::op_matchers;
 
@@ -113,6 +120,51 @@ fn main(i0: bits[3], i1: bits[3]) -> bits[3] {
                            tmp_package_with_liveouts->GetFunction("test"));
   EXPECT_THAT(tmp_f_with_liveouts->AsFunctionOrDie()->return_value(),
               m::Tuple(m::Add(), m::Sub()));
+}
+
+TEST_F(ExtractNodesTest, ProcStateReadExtraction) {
+  auto package = CreatePackage();
+  ProcBuilder pb("counter", package.get());
+  BValue cnt = pb.ReadStateElement("cnt", UBits(0, 8));
+  BValue one = pb.Literal(UBits(1, 8));
+  BValue sum = pb.Add(cnt, one);
+  BValue next = pb.Next(cnt, sum);
+  XLS_ASSERT_OK(pb.Build());
+
+  absl::flat_hash_set<Node*> nodes(
+      {cnt.node(), one.node(), sum.node(), next.node()});
+  XLS_ASSERT_OK_AND_ASSIGN(std::unique_ptr<Package> tmp_package,
+                           ExtractNodes(nodes, "test"));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * tmp_f, tmp_package->GetFunction("test"));
+  EXPECT_EQ(tmp_f->params().size(), 1);
+  EXPECT_THAT(tmp_f->return_value(), m::Add(m::Param("cnt"), m::Literal(1)));
+}
+
+TEST_F(ExtractNodesTest, ProcUnsupportedPredicatedAndNonBlockingNodes) {
+  auto package = CreatePackage();
+  XLS_ASSERT_OK_AND_ASSIGN(
+      StreamingChannel * in_if,
+      package->CreateStreamingChannel("in_if", ChannelOps::kReceiveOnly,
+                                      package->GetBitsType(8)));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      StreamingChannel * in_nb,
+      package->CreateStreamingChannel("in_nb", ChannelOps::kReceiveOnly,
+                                      package->GetBitsType(8)));
+  ProcBuilder pb("unsupported", package.get());
+  BValue pred = pb.ReadStateElement("pred", UBits(1, 1));
+  BValue gated = pb.ReadStateElement("gated", UBits(0, 8), pred,
+                                     /*non_synthesizable=*/false);
+  BValue tkn = pb.Literal(Value::Token());
+  BValue rcv_if = pb.ReceiveIf(in_if, tkn, pred);
+  BValue rcv_nb = pb.ReceiveNonBlocking(in_nb, pb.TupleIndex(rcv_if, 0));
+  pb.Next(pred, pred);
+  pb.Next(gated, pb.TupleIndex(rcv_nb, 1));
+  XLS_ASSERT_OK(pb.Build());
+
+  for (Node* node : {gated.node(), rcv_if.node(), rcv_nb.node()}) {
+    EXPECT_THAT(ExtractNodes({node}, "test"),
+                absl_testing::StatusIs(absl::StatusCode::kUnimplemented));
+  }
 }
 
 }  // namespace

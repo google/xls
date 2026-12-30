@@ -22,7 +22,9 @@
 
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
+#include "absl/status/status.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/str_format.h"
 #include "xls/common/status/ret_check.h"
 #include "xls/common/status/status_macros.h"
 #include "xls/ir/function.h"
@@ -51,6 +53,26 @@ absl::StatusOr<std::unique_ptr<Package>> ExtractNodes(
   XLS_ASSIGN_OR_RETURN(std::vector<Node*> topo_sort_nodes, TopoSort(f));
   for (Node* node : topo_sort_nodes) {
     if (nodes.contains(node)) {
+      // Register and port values enter the cut as parameters. Gated inputs
+      // need separate handling to account for their control logic delay.
+      if (node->Is<StateRead>()) {
+        if (node->As<StateRead>()->predicate().has_value()) {
+          return absl::UnimplementedError(absl::StrFormat(
+              "FDO node extraction does not support predicated state_read: %s",
+              node->ToString()));
+        }
+        continue;
+      }
+      if (node->Is<Receive>()) {
+        const Receive* receive = node->As<Receive>();
+        if (!receive->is_blocking() || receive->predicate().has_value()) {
+          return absl::UnimplementedError(absl::StrFormat(
+              "FDO node extraction does not support predicated or "
+              "non-blocking receive: %s",
+              node->ToString()));
+        }
+        continue;
+      }
       Type* ntype = node->GetType();
       if (ntype->GetFlatBitCount() > 0) {
         // Unexpected case (it seems tuples w/ tokens have been dissolved).
@@ -100,18 +122,8 @@ absl::StatusOr<std::unique_ptr<Package>> ExtractNodes(
         new_operands.push_back(new_param);
       }
     }
-    // Hack to support viewing procs as functions.
-    Node* new_node;
-    if (node->Is<Send>() || node->Is<Receive>()) {
-      XLS_ASSIGN_OR_RETURN(
-          Type * node_type,
-          tmp_package->MapTypeFromOtherPackage(node->GetType()));
-      new_node = tmp_f->AddNode(std::make_unique<xls::Param>(
-          node->loc(), node_type, node->GetName(), tmp_f.get()));
-    } else {
-      XLS_ASSIGN_OR_RETURN(new_node,
-                           node->CloneInNewFunction(new_operands, tmp_f.get()));
-    }
+    XLS_ASSIGN_OR_RETURN(Node * new_node,
+                         node->CloneInNewFunction(new_operands, tmp_f.get()));
     // Collect the live-out of the set of nodes.
     node_map[node] = new_node;
     if (tmp_f->HasImplicitUse(node)) {
@@ -136,18 +148,16 @@ absl::StatusOr<std::unique_ptr<Package>> ExtractNodes(
   // If the set of nodes don't include the function output, create a final tuple
   // which gathers all live-outs. The tuple will be the return value of the new
   // function. Otherwise, just use the mapped function output.
-  auto src_function = static_cast<Function*>(f);
-  if (node_map.contains(src_function->return_value())) {
-    XLS_RETURN_IF_ERROR(
-        tmp_f->set_return_value(node_map[src_function->return_value()]));
+  if (f->IsFunction() &&
+      node_map.contains(f->AsFunctionOrDie()->return_value())) {
+    XLS_RETURN_IF_ERROR(tmp_f->set_return_value(
+        node_map[f->AsFunctionOrDie()->return_value()]));
+  } else if (live_out.size() == 1) {
+    XLS_RETURN_IF_ERROR(tmp_f->set_return_value(live_out.front()));
   } else {
-    if (live_out.size() == 1) {
-      XLS_RETURN_IF_ERROR(tmp_f->set_return_value(live_out.front()));
-    } else {
-      XLS_ASSIGN_OR_RETURN(Node * return_tuple,
-                           tmp_f->MakeNode<Tuple>(SourceInfo(), live_out));
-      XLS_RETURN_IF_ERROR(tmp_f->set_return_value(return_tuple));
-    }
+    XLS_ASSIGN_OR_RETURN(Node * return_tuple,
+                         tmp_f->MakeNode<Tuple>(SourceInfo(), live_out));
+    XLS_RETURN_IF_ERROR(tmp_f->set_return_value(return_tuple));
   }
   tmp_package->AddFunction(std::move(tmp_f));
   return std::move(tmp_package);
