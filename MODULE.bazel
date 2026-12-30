@@ -114,6 +114,7 @@ llvm_configure(
     name = "llvm-project",
     targets = [
         "AArch64",
+        "RISCV",
         "X86",
     ],
 )

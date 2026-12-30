@@ -58,8 +58,8 @@
 #include "xls/jit/observer.h"
 
 ABSL_FLAG(std::string, aot_target, "native",
-          "CodeGen target. Supported values are \"native\", \"aarch64\", and "
-          "\"x86_64\"");
+          "CodeGen target. Supported values are \"native\", \"aarch64\", "
+          "\"riscv64\", and \"x86_64\"");
 
 namespace xls {
 
@@ -76,7 +76,7 @@ absl::StatusOr<std::unique_ptr<llvm::TargetMachine>>
 AotCompiler::CreateTargetMachine() {
   const std::string aot_target = absl::GetFlag(FLAGS_aot_target);
   if (aot_target != "native" && aot_target != "aarch64" &&
-      aot_target != "x86_64") {
+      aot_target != "riscv64" && aot_target != "x86_64") {
     return absl::InternalError(
         absl::StrCat("Unsupported value for aot_target: ", aot_target));
   }
@@ -126,6 +126,20 @@ AotCompiler::CreateTargetMachine() {
     }
     case llvm::Triple::aarch64: {
       error_or_target_builder->getFeatures() = llvm::SubtargetFeatures();
+      break;
+    }
+    case llvm::Triple::riscv64: {
+      // LLVM aborts if it cannot select a MemorySanitizer shadow memory map.
+      if (include_msan()) {
+        return absl::UnimplementedError(
+            "LLVM does not support MemorySanitizer for riscv64 AOT targets");
+      }
+      // Keep AOT objects portable across RV64GC hosts, even when the build
+      // machine supports the vector extension.
+      // TODO(rburanyi): Allow callers to select optional features such as V.
+      error_or_target_builder->setCPU("generic-rv64");
+      error_or_target_builder->setFeatures("+m,+a,+f,+d,+c");
+      error_or_target_builder->getOptions().MCOptions.ABIName = "lp64d";
       break;
     }
     default:

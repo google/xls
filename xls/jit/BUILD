@@ -483,6 +483,8 @@ cc_library(
         "@llvm-project//llvm:Analysis",
         "@llvm-project//llvm:Instrumentation",
         "@llvm-project//llvm:Passes",
+        "@llvm-project//llvm:RISCVAsmParser",  # build_cleaner: keep
+        "@llvm-project//llvm:RISCVCodeGen",  # build_cleaner: keep
         "@llvm-project//llvm:Support",
         "@llvm-project//llvm:Target",
         "@llvm-project//llvm:X86AsmParser",  # build_cleaner: keep
@@ -915,6 +917,8 @@ cc_library(
         "@llvm-project//llvm:BitWriter",
         "@llvm-project//llvm:OrcJIT",  # build_cleaner: keep
         "@llvm-project//llvm:Passes",
+        "@llvm-project//llvm:RISCVAsmParser",  # build_cleaner: keep
+        "@llvm-project//llvm:RISCVCodeGen",  # build_cleaner: keep
         "@llvm-project//llvm:Support",
         "@llvm-project//llvm:Target",
         "@llvm-project//llvm:TargetParser",
@@ -922,6 +926,27 @@ cc_library(
         "@llvm-project//llvm:X86AsmParser",  # build_cleaner: keep
         "@llvm-project//llvm:X86CodeGen",  # build_cleaner: keep
         "@llvm-project//llvm:ir_headers",
+    ],
+)
+
+cc_test(
+    name = "aot_compiler_test",
+    srcs = ["aot_compiler_test.cc"],
+    deps = [
+        ":aot_compiler",
+        ":jit_evaluator_options",
+        "//xls/common:xls_gunit_main",
+        "//xls/common/status:matchers",
+        "@abseil-cpp//absl/flags:flag",
+        "@abseil-cpp//absl/flags:reflection",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@googletest//:gtest",
+        "@llvm-project//llvm:Core",
+        "@llvm-project//llvm:Object",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//llvm:Target",
+        "@llvm-project//llvm:TargetParser",
     ],
 )
 
@@ -969,6 +994,8 @@ cc_library(
         "@llvm-project//llvm:OrcJIT",
         "@llvm-project//llvm:OrcShared",
         "@llvm-project//llvm:Passes",
+        "@llvm-project//llvm:RISCVAsmParser",  # build_cleaner: keep
+        "@llvm-project//llvm:RISCVCodeGen",  # build_cleaner: keep
         "@llvm-project//llvm:Support",
         "@llvm-project//llvm:Target",
         "@llvm-project//llvm:X86AsmParser",  # build_cleaner: keep

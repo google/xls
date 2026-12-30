@@ -456,6 +456,7 @@ def cc_xls_ir_wrapper(
         enable_llvm_coverage = enable_llvm_coverage,
         aot_target = select({
             Label("@platforms//cpu:aarch64"): "aarch64",
+            Label("@platforms//cpu:riscv64"): "riscv64",
             Label("@platforms//cpu:x86_64"): "x86_64",
             "//conditions:default": "native",
         }),
