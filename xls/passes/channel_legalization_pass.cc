@@ -482,7 +482,7 @@ absl::Status CheckMutualExclusion(Proc* proc,
                       absl::StrCat(node->GetName(), "__no_conflicting_ops_A")),
                   /*original_label=*/std::nullopt)
               .status());
-      return absl::OkStatus();
+      continue;
     }
 
     if (unrelated_predicates.empty()) {
