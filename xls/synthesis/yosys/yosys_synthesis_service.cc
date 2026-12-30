@@ -435,10 +435,12 @@ absl::Status YosysSynthesisServiceImpl::RunSTA(
         SetFileContents(temp_dir_path / "sta.stderr", sta_stderr));
   }
 
-  XLS_ASSIGN_OR_RETURN(STAStatistics sta_stats, ParseOpenSTAOutput(sta_stdout));
-
-  result->set_max_frequency_hz(sta_stats.max_frequency_hz);
-  result->set_slack_ps(sta_stats.slack_ps);
+  XLS_ASSIGN_OR_RETURN(std::optional<STAStatistics> sta_stats,
+                       ParseOpenSTAOutput(sta_stdout));
+  if (sta_stats.has_value()) {
+    result->set_max_frequency_hz(sta_stats->max_frequency_hz);
+    result->set_slack_ps(sta_stats->slack_ps);
+  }
 
   return absl::OkStatus();
 }

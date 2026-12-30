@@ -18,6 +18,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -108,6 +109,34 @@ TEST(YosysUtilTest, ParseYosysOutputWithoutAreaStats) {
   EXPECT_THAT(stats.sequential_area, -1);
 }
 
+TEST(YosysUtilTest, ParseSTAOutputWithNoTimingPaths) {
+  std::string input = R"(
+op_clk period_min = 0.00 fmax = inf
+worst slack max INF
+tns max 0.00
+[WARNING STA-0168] unknown field nets.
+No paths found.
+)";
+  XLS_ASSERT_OK_AND_ASSIGN(std::optional<STAStatistics> stats,
+                           ParseOpenSTAOutput(input));
+  EXPECT_EQ(stats, std::nullopt);
+}
+
+TEST(YosysUtilTest, RejectIncompleteOrContradictorySTAOutput) {
+  for (const char* report : {
+           "op_clk period_min = 0.00 fmax = inf\nworst slack max INF\n",
+           "op_clk period_min = 0.00 fmax = inf\nNo paths found.\n",
+           "worst slack max INF\nNo paths found.\n",
+           "op_clk period_min = 0.00 fmax = 0.00\nworst slack max 22.95\n",
+           "op_clk period_min = 47.22 fmax = 21179.00\n"
+           "worst slack max 22.95\nNo paths found.\n",
+       }) {
+    EXPECT_THAT(ParseOpenSTAOutput(report),
+                StatusIs(absl::StatusCode::kInternal))
+        << report;
+  }
+}
+
 TEST(YosysUtilTest, ParseSTAOutput) {
   std::string input = R"(
 op_clk period_min = 47.22 fmax = 21179.00
@@ -170,10 +199,12 @@ Fanout     Cap    Slew   Delay    Time   Description
 -----------------------------------------------------------------------------
                                  22.95   slack (MET)
   )";
-  XLS_ASSERT_OK_AND_ASSIGN(STAStatistics sta_stats, ParseOpenSTAOutput(input));
-  EXPECT_EQ((sta_stats.period_ps * 100), 4722);  // compare ints, not floats
-  EXPECT_EQ(sta_stats.slack_ps, 22);
-  EXPECT_EQ(sta_stats.max_frequency_hz, 21177466627);
+  XLS_ASSERT_OK_AND_ASSIGN(std::optional<STAStatistics> sta_stats,
+                           ParseOpenSTAOutput(input));
+  ASSERT_TRUE(sta_stats.has_value());
+  EXPECT_EQ((sta_stats->period_ps * 100), 4722);  // compare ints, not floats
+  EXPECT_EQ(sta_stats->slack_ps, 22);
+  EXPECT_EQ(sta_stats->max_frequency_hz, 21177466627);
 }
 
 }  // namespace
