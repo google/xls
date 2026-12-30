@@ -2053,21 +2053,49 @@ DocRef Formatter::FormatSumVariantPayloadPattern(
 }
 
 DocRef Formatter::FormatStructPattern(const StructPattern& n) {
-  std::vector<DocRef> pieces = {arena_.ocurl()};
-  if (!n.fields().empty()) {
-    pieces.push_back(arena_.break1());
-    pieces.push_back(FormatJoin<StructPattern::Field>(
-        n.fields(), Joiner::kCommaBreak1AsGroupTrailingCommaOnBreak,
-        [this](const StructPattern::Field& field) {
-          const auto& [name, pattern] = field;
-          return ConcatNGroup(
-              arena_, {arena_.MakeText(name), arena_.colon(), arena_.space(),
-                       FormatPatternTree(pattern)});
-        }));
-    pieces.push_back(arena_.break1());
+  DocRef leader = n.struct_ref().has_value()
+                      ? FormatStructLeader(*n.struct_ref())
+                      : arena_.ocurl();
+  std::vector<DocRef> members;
+  Pos previous = n.span().start();
+  auto add_member = [&](DocRef member, const Span& span) {
+    if (std::optional<DocRef> comments =
+            FormatCommentsBetween(previous, span.start(), nullptr)) {
+      member = ConcatN(arena_, {*comments, arena_.hard_line(), member});
+    }
+    members.push_back(member);
+    previous = span.limit();
+  };
+  for (const auto& [name, pattern, label_span] : n.fields()) {
+    DocRef member = FormatPatternTree(pattern);
+    if (label_span.has_value()) {
+      member = ConcatNGroup(arena_, {arena_.MakeText(name), arena_.colon(),
+                                     arena_.space(), member});
+    }
+    add_member(member, GetPatternSpan(pattern));
   }
-  pieces.push_back(arena_.ccurl());
-  return ConcatNGroup(arena_, pieces);
+  if (n.rest_span().has_value()) {
+    add_member(arena_.dot_dot(), *n.rest_span());
+  }
+  std::optional<DocRef> trailing =
+      FormatCommentsBetween(previous, n.span().limit(), nullptr);
+  if (members.empty() && !trailing.has_value()) {
+    return arena_.MakeConcat(leader, arena_.ccurl());
+  }
+  DocRef body = FormatJoin(members, Joiner::kCommaBreak1, /*group=*/false);
+  if (!n.rest_span().has_value() && !members.empty()) {
+    body = arena_.MakeConcat(
+        body, arena_.MakeFlatChoice(arena_.empty(), arena_.comma()));
+  }
+  if (trailing.has_value()) {
+    body = members.empty()
+               ? *trailing
+               : ConcatN(arena_, {body, arena_.hard_line(), *trailing});
+  }
+  DocRef before_close =
+      trailing.has_value() ? arena_.hard_line() : arena_.break1();
+  return ConcatNGroup(arena_, {leader, arena_.break1(), arena_.MakeNest(body),
+                               before_close, arena_.ccurl()});
 }
 
 DocRef Formatter::FormatTuplePattern(const TuplePattern& n) {

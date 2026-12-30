@@ -522,8 +522,9 @@ class InferenceTableConverterImpl : public InferenceTableConverter,
       // Dig up the actual declaration, e.g. the `let x = ...;` node for a node
       // like the `x` under that.
       const AstNode* decl = name_def->parent();
-      while (decl != nullptr && decl->kind() == AstNodeKind::kTuplePattern &&
-             decl->parent() != nullptr) {
+      while (decl != nullptr && decl->parent() != nullptr &&
+             (decl->kind() == AstNodeKind::kTuplePattern ||
+              decl->kind() == AstNodeKind::kStructPattern)) {
         decl = decl->parent();
       }
 

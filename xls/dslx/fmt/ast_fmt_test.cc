@@ -1701,6 +1701,43 @@ class ModuleFmtTest : public testing::Test {
   FileTable file_table_;
 };
 
+TEST_F(ModuleFmtTest, LetStructPattern) {
+  DoFmt(
+      "struct S{x:u8,y:u8,z:u8,w:u8} fn f(s:S)->u8{let S{z:_,y:r,x,..}=s;x+r}",
+      R"(struct S { x: u8, y: u8, z: u8, w: u8 }
+
+fn f(s: S) -> u8 {
+    let S { z: _, y: r, x, .. } = s;
+    x + r
+}
+)");
+}
+
+TEST_F(ModuleFmtTest, LetStructPatternWithComment) {
+  DoFmt(R"(struct S { x: u8, y: bool }
+
+fn f(s: S) -> u8 {
+    let S {
+        x: x,
+        // Ignore any future fields.
+        ..
+    } = s;
+    x
+}
+)");
+}
+
+TEST_F(ModuleFmtTest, EmptyLetStructPatternWithComment) {
+  DoFmt(R"(struct S {}
+
+fn f(s: S) {
+    let S {
+        // No fields.
+    } = s;
+}
+)");
+}
+
 // See https://github.com/google/xls/issues/1617
 TEST_F(ModuleFmtTest, OverlongTernary) {
   DoFmt(R"(type TypeTTTTTTTTTTTTTTTTT = u32;

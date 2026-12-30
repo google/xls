@@ -43,3 +43,20 @@ fn destructure_rest_of_tuple_matches_many_test() {
     assert_eq(u32:2, a);
     assert_eq(u8:3, b)
 }
+
+struct Point<N: u32> { x: uN[N], y: uN[N], z: uN[N] }
+
+fn make_point(x: u8) -> Point<8> { Point { x: x + 1, y: x + 2, z: x + 3 } }
+
+fn project(x: u8) -> (u8, u8) {
+    let Point { y: row, z: _, x } = make_point(x);
+    (x, row)
+}
+
+#[test]
+fn destructure_struct_test() {
+    let p = make_point(40);
+    assert_eq(project(40), (p.x, p.y));
+    let Point { z, .. } = p;
+    assert_eq(z, p.z)
+}

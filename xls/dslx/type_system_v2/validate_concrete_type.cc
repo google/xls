@@ -71,8 +71,8 @@ bool ContainsConstructorPattern(const PatternTree& pattern) {
       }
     }
   } else if (const auto* fields = std::get_if<StructPattern*>(&pattern)) {
-    for (const auto& [name, member] : (*fields)->fields()) {
-      if (ContainsConstructorPattern(member)) {
+    for (const StructPattern::Field& field : (*fields)->fields()) {
+      if (ContainsConstructorPattern(field.pattern)) {
         return true;
       }
     }

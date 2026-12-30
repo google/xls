@@ -200,6 +200,7 @@ cc_library(
         "//xls/common/status:ret_check",
         "//xls/common/status:status_macros",
         "//xls/dslx:channel_direction",
+        "//xls/dslx:status_payload_utils",
         "//xls/ir:channel",
         "//xls/ir:code_template",
         "//xls/ir:foreign_function",

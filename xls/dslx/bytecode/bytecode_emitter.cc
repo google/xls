@@ -1518,6 +1518,25 @@ absl::StatusOr<Bytecode::MatchArmItem> BytecodeEmitter::HandlePatternExpr(
 
 absl::Status BytecodeEmitter::DestructureLet(const PatternTree& pattern,
                                              Type* type) {
+  if (const auto* fields = std::get_if<StructPattern*>(&pattern)) {
+    // Structs are tuples at runtime. Expand the RHS once, then consume fields
+    // in declaration order, not pattern order, popping those ignored by `_`
+    // or `..` instead of storing them.
+    const StructType& struct_type = type->AsStruct();
+    XLS_ASSIGN_OR_RETURN(
+        std::vector<NameDef*> bindings,
+        (*fields)->GetBindingsInOrder(struct_type.nominal_type()));
+    Add(Bytecode((*fields)->span(), Bytecode::Op::kExpandTuple));
+    for (int64_t i = 0; i < bindings.size(); ++i) {
+      if (bindings[i] == nullptr) {
+        Add(Bytecode::MakePop((*fields)->span()));
+      } else {
+        XLS_RETURN_IF_ERROR(
+            DestructureLet(bindings[i], struct_type.members()[i].get()));
+      }
+    }
+    return absl::OkStatus();
+  }
   if (!std::holds_alternative<TuplePattern*>(pattern)) {
     if (IsWildcardLeaf(pattern) || IsRestOfTupleLeaf(pattern)) {
       // We can just drop this one.

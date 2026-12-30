@@ -373,6 +373,20 @@ class Visitor : public AstNodeVisitorWithDefault {
     trace_.SetResult(*value);
     ti_->NoteConstExpr(let, *value);
     ti_->NoteConstExpr(let->rhs(), *value);
+    if (const auto* fields = std::get_if<StructPattern*>(&let->pattern())) {
+      XLS_ASSIGN_OR_RETURN(
+          std::vector<NameDef*> bindings,
+          (*fields)->GetBindingsInOrder(type_.AsStruct().nominal_type()));
+      XLS_ASSIGN_OR_RETURN(const std::vector<InterpValue>* members,
+                           value->GetValues());
+      XLS_RET_CHECK_EQ(bindings.size(), members->size());
+      for (int64_t i = 0; i < bindings.size(); ++i) {
+        if (bindings[i] != nullptr) {
+          ti_->NoteConstExpr(bindings[i], (*members)[i]);
+        }
+      }
+      return absl::OkStatus();
+    }
     const auto note_members =
         [&](AstNode* name_def, TypeOrAnnotation _,
             std::optional<InterpValue> const_expr) -> absl::Status {

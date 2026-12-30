@@ -1086,6 +1086,9 @@ absl::Status FunctionConverter::HandleLet(const Let* node) {
     return HandleLetChannelDecl(node);
   }
 
+  const bool destructuring =
+      std::holds_alternative<TuplePattern*>(node->pattern()) ||
+      std::holds_alternative<StructPattern*>(node->pattern());
   // The let node itself gets a dummy BValue for a channel assignment, which
   // will not be used in practice, but this function always maps a meaningful
   // IrValue to each NameDef on the LHS.
@@ -1095,7 +1098,7 @@ absl::Status FunctionConverter::HandleLet(const Let* node) {
           node->span(), "Can only assign from channels when in a Proc",
           file_table());
     }
-    if (std::holds_alternative<TuplePattern*>(node->pattern())) {
+    if (destructuring) {
       return absl::UnimplementedError(
           "Destructuring let bindings are not yet supported in Proc "
           "config methods.");
@@ -1130,22 +1133,33 @@ absl::Status FunctionConverter::HandleLet(const Let* node) {
               }},
       value));
 
-  if (!std::holds_alternative<TuplePattern*>(node->pattern())) {
+  if (!destructuring) {
     // Alias so that the RHS expression is now known as the name definition it
     // is bound to.
-    XLS_RETURN_IF_ERROR(
-        DefAlias(node->rhs(), /*to=*/ToAstNode(node->pattern())));
-  } else {
-    if (current_fn_tag_ == FunctionTag::kProcConfig) {
-      return absl::UnimplementedError(
-          "Destructuring let bindings are not yet supported in Proc "
-          "config methods.");
-    }
-
-    XLS_RETURN_IF_ERROR(
-        DestructureTuplePattern(std::get<TuplePattern*>(node->pattern()), rhs));
+    return DefAlias(node->rhs(), /*to=*/ToAstNode(node->pattern()));
+  }
+  if (current_fn_tag_ == FunctionTag::kProcConfig) {
+    return absl::UnimplementedError(
+        "Destructuring let bindings are not yet supported in Proc "
+        "config methods.");
+  }
+  if (const auto* tuple = std::get_if<TuplePattern*>(&node->pattern())) {
+    return DestructureTuplePattern(*tuple, rhs);
   }
 
+  const StructPattern* pattern = std::get<StructPattern*>(node->pattern());
+  XLS_ASSIGN_OR_RETURN(const StructType* type,
+                       current_type_info_->GetItemAs<StructType>(node->rhs()));
+  XLS_ASSIGN_OR_RETURN(std::vector<NameDef*> bindings,
+                       pattern->GetBindingsInOrder(type->nominal_type()));
+  for (int64_t i = 0; i < bindings.size(); ++i) {
+    if (bindings[i] != nullptr) {
+      BValue member = Def(bindings[i], [&](const SourceInfo& loc) {
+        return function_builder_->TupleIndex(rhs, i, loc);
+      });
+      member.SetName(bindings[i]->identifier());
+    }
+  }
   return absl::OkStatus();
 }
 
