@@ -563,5 +563,246 @@ fn constrained_tabulate_unconstrained_fuzz(x: u32) -> u32 {
             "| 7   | 14     |\n");
 }
 
+TEST(TabulateTest, CustomHeadersWithoutRowMdFn) {
+  constexpr std::string_view kProgram = R"(
+#[tabulate(headers="In | Out")]
+fn inc(x: u2) -> u2 {
+    x + u2:1
+}
+)";
+  XLS_ASSERT_OK_AND_ASSIGN(std::string md, ParseAndTabulate(kProgram, "inc"));
+  EXPECT_EQ(md,
+            "| In  | Out |\n"
+            "| --- | --- |\n"
+            "| 0   | 1   |\n"
+            "| 1   | 2   |\n"
+            "| 2   | 3   |\n"
+            "| 3   | 0   |\n");
+}
+
+TEST(TabulateTest, CustomHeadersCountMismatchError) {
+  constexpr std::string_view kProgram = R"(
+#[tabulate(headers="In | Mid | Out")]
+fn inc(x: u2) -> u2 {
+    x + u2:1
+}
+)";
+  EXPECT_THAT(
+      ParseAndTabulate(kProgram, "inc"),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("tabulate attribute header count (3) does not match "
+                         "column count (2) for function `inc`")));
+}
+
+TEST(TabulateTest, RowMdFnWithEmitCellsAndAutoHeaders) {
+  constexpr std::string_view kProgram = R"(
+#[tabulate(row_md_fn=row_md_for_add)]
+fn add(a: u1, b: u2) -> u2 {
+    (a as u2) + b
+}
+
+fn row_md_for_add(args: AddArgs, result: u2) {
+    emit_cells!(args.a, args.b, result);
+}
+)";
+  ImportData import_data = CreateImportDataForTest();
+  XLS_ASSERT_OK_AND_ASSIGN(
+      TypecheckedModule tm,
+      ParseAndTypecheck(kProgram, "test.x", "test", &import_data));
+  EXPECT_TRUE(tm.warnings.empty());
+  XLS_ASSERT_OK_AND_ASSIGN(std::string md,
+                           TabulateFunction(&import_data, tm, "add"));
+  EXPECT_EQ(md,
+            "| a   | b   | result |\n"
+            "| --- | --- | ------ |\n"
+            "| 0   | 0   | 0      |\n"
+            "| 0   | 1   | 1      |\n"
+            "| 0   | 2   | 2      |\n"
+            "| 0   | 3   | 3      |\n"
+            "| 1   | 0   | 1      |\n"
+            "| 1   | 1   | 2      |\n"
+            "| 1   | 2   | 3      |\n"
+            "| 1   | 3   | 0      |\n");
+}
+
+TEST(TabulateTest, RowMdFnWithEmitFmtConditionalAndCustomHeaders) {
+  constexpr std::string_view kProgram = R"(
+#[tabulate(row_md_fn=fmt_routing, headers="Source | Dest | Route")]
+fn gen_routing(src: u1, dest: u2) -> u2 {
+    (src as u2) + dest
+}
+
+fn fmt_routing(args: GenRoutingArgs, result: u2) {
+    if result == u2:0 {
+        emit_fmt!("{} | 0x{:x} | local", args.src, args.dest);
+    } else {
+        emit_fmt!("{} | 0x{:x} | hop {}", args.src, args.dest, result);
+    }
+}
+)";
+  XLS_ASSERT_OK_AND_ASSIGN(std::string md,
+                           ParseAndTabulate(kProgram, "gen_routing"));
+  EXPECT_EQ(md,
+            "| Source | Dest | Route |\n"
+            "| ------ | ---- | ----- |\n"
+            "| 0      | 0x0  | local |\n"
+            "| 0      | 0x1  | hop 1 |\n"
+            "| 0      | 0x2  | hop 2 |\n"
+            "| 0      | 0x3  | hop 3 |\n"
+            "| 1      | 0x0  | hop 1 |\n"
+            "| 1      | 0x1  | hop 2 |\n"
+            "| 1      | 0x2  | hop 3 |\n"
+            "| 1      | 0x3  | local |\n");
+}
+
+TEST(TabulateTest, RowMdFnMultipleEmitCallsAndHelperFunction) {
+  constexpr std::string_view kProgram = R"(
+#[tabulate(domains=`u4:10..12, [false, true]`, row_md_fn=fmt_row, headers="Hex | Flag | Out")]
+fn apply_flag(val: u4, double_it: bool) -> u5 {
+    if double_it { (val as u5) << u5:1 } else { val as u5 }
+}
+
+fn emit_hex_cell(val: u4) {
+    emit_fmt!("0x{:x}", val);
+}
+
+fn fmt_row(args: ApplyFlagArgs, result: u5) {
+    emit_hex_cell(args.val);
+    emit_fmt!("|");
+    if args.double_it {
+        emit_fmt!("yes|{}", result);
+    } else {
+        emit_fmt!("no|{}", result);
+    }
+}
+)";
+  XLS_ASSERT_OK_AND_ASSIGN(std::string md,
+                           ParseAndTabulate(kProgram, "apply_flag"));
+  EXPECT_EQ(md,
+            "| Hex | Flag | Out |\n"
+            "| --- | ---- | --- |\n"
+            "| 0xa | no   | 10  |\n"
+            "| 0xa | yes  | 20  |\n"
+            "| 0xb | no   | 11  |\n"
+            "| 0xb | yes  | 22  |\n");
+}
+
+TEST(TabulateTest, RowMdFnWithStructReturnAndEnumArgs) {
+  constexpr std::string_view kProgram = R"(
+enum Mode : u1 {
+    ADD = 0,
+    SUB = 1,
+}
+
+struct Out {
+    val: u2,
+    zero: bool,
+}
+
+#[tabulate(row_md_fn=fmt_alu)]
+fn eval_alu(mode: Mode, x: u1) -> Out {
+    let val = match mode {
+        Mode::ADD => (x as u2) + u2:1,
+        Mode::SUB => u2:1 - (x as u2),
+    };
+    Out { val, zero: val == u2:0 }
+}
+
+fn fmt_alu(args: EvalAluArgs, result: Out) {
+    emit_cells!(args.mode, args.x, result.val, result.zero);
+}
+)";
+  XLS_ASSERT_OK_AND_ASSIGN(std::string md,
+                           ParseAndTabulate(kProgram, "eval_alu"));
+  EXPECT_EQ(md,
+            "| mode               | x   | val | zero |\n"
+            "| ------------------ | --- | --- | ---- |\n"
+            "| Mode::ADD  // u1:0 | 0   | 1   | 0    |\n"
+            "| Mode::ADD  // u1:0 | 1   | 2   | 0    |\n"
+            "| Mode::SUB  // u1:1 | 0   | 1   | 0    |\n"
+            "| Mode::SUB  // u1:1 | 1   | 0   | 1    |\n");
+}
+
+TEST(TabulateTest, RowMdFnWithUnitReturnAndCustomHeaders) {
+  constexpr std::string_view kProgram = R"(
+#[tabulate(row_md_fn=fmt_unit, headers="Input | Desc")]
+fn noop(x: u2) {
+    let _ = x;
+}
+
+fn fmt_unit(args: NoopArgs, _result: ()) {
+    emit_fmt!("{} | item {}", args.x, args.x);
+}
+)";
+  XLS_ASSERT_OK_AND_ASSIGN(std::string md, ParseAndTabulate(kProgram, "noop"));
+  EXPECT_EQ(md,
+            "| Input | Desc   |\n"
+            "| ----- | ------ |\n"
+            "| 0     | item 0 |\n"
+            "| 1     | item 1 |\n"
+            "| 2     | item 2 |\n"
+            "| 3     | item 3 |\n");
+}
+
+TEST(TabulateTest, RowMdFnDoesNotValidateColumnCount) {
+  constexpr std::string_view kProgram = R"(
+#[tabulate(row_md_fn=fmt_flex, headers="A | B")]
+fn f(x: u1) -> u1 {
+    x
+}
+
+fn fmt_flex(args: FArgs, result: u1) {
+    if args.x == u1:0 {
+        emit_fmt!("only_one");
+    } else {
+        emit_cells!(args.x, result, u2:3);
+    }
+}
+)";
+  XLS_ASSERT_OK_AND_ASSIGN(std::string md, ParseAndTabulate(kProgram, "f"));
+  EXPECT_EQ(md,
+            "| A        | B   |\n"
+            "| -------- | --- |\n"
+            "| only_one |\n"
+            "| 1        | 1   | 3   |\n");
+}
+
+TEST(TabulateTest, RowMdFnEmitsNothingFails) {
+  constexpr std::string_view kProgram = R"(
+#[tabulate(row_md_fn=silent_fmt)]
+fn f(x: u1) -> u1 {
+    x
+}
+
+fn silent_fmt(args: FArgs, result: u1) {
+    if args.x == u1:0 {
+        emit_cells!(args.x, result);
+    } else {
+        ()
+    }
+}
+)";
+  EXPECT_THAT(
+      ParseAndTabulate(kProgram, "f"),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("did not emit any markdown output for row 1")));
+}
+
+TEST(TabulateTest, RowMdFnEmptyBodyFails) {
+  constexpr std::string_view kProgram = R"(
+#[tabulate(row_md_fn=empty_fmt)]
+fn f(x: u1) -> u1 {
+    x
+}
+
+fn empty_fmt(_args: FArgs, _result: u1) {
+}
+)";
+  EXPECT_THAT(
+      ParseAndTabulate(kProgram, "f"),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("did not emit any markdown output for row 0")));
+}
+
 }  // namespace
 }  // namespace xls::dslx
