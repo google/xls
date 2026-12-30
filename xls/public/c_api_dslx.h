@@ -218,12 +218,19 @@ bool xls_dslx_interp_value_from_string(
     const char* text, const char* dslx_stdlib_path, char** error_out,
     struct xls_dslx_interp_value** result_out);
 
+// Creates an import context that owns the modules and their type information.
+// Successive calls to `xls_dslx_parse_and_typecheck` can share this context
+// to reuse loaded modules.
 struct xls_dslx_import_data* xls_dslx_import_data_create(
     const char* dslx_stdlib_path, const char* additional_search_paths[],
     size_t additional_search_paths_count);
 
+// Frees the context and invalidates its borrowed module and type info pointers.
 void xls_dslx_import_data_free(struct xls_dslx_import_data*);
 
+// On success, keep `import_data` alive while using the returned handle and
+// release `*result_out` with `xls_dslx_typechecked_module_free` when done.
+// On failure, free `*error_out` with `xls_c_str_free`.
 bool xls_dslx_parse_and_typecheck(
     const char* text, const char* path, const char* module_name,
     struct xls_dslx_import_data* import_data, char** error_out,
@@ -249,8 +256,11 @@ bool xls_dslx_typechecked_module_clone_removing_members(
     const char* install_subject, struct xls_dslx_import_data* import_data,
     char** error_out, struct xls_dslx_typechecked_module** result_out);
 
+// Releases the handle. Subsequent imports can still use the module.
 void xls_dslx_typechecked_module_free(struct xls_dslx_typechecked_module* tm);
 
+// Both getters return borrowed pointers that remain valid until the import
+// context is freed, even if the typechecked module handle has been released.
 struct xls_dslx_module* xls_dslx_typechecked_module_get_module(
     struct xls_dslx_typechecked_module*);
 struct xls_dslx_type_info* xls_dslx_typechecked_module_get_type_info(

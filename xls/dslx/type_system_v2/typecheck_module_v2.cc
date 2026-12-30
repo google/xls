@@ -52,6 +52,7 @@ absl::StatusOr<std::unique_ptr<ModuleInfo>> TypecheckModuleV2(
     std::unique_ptr<SemanticsAnalysis> semantics_analysis,
     TypeInferenceErrorHandler error_handler,
     absl::optional_ref<TraitDeriver> trait_deriver) {
+  ImportData::ScopedTypecheckWarnings warning_scope(*import_data, *warnings);
   std::string_view module_name = module->name();
   const bool top_module = !import_data->HasInferenceTable();
   if (top_module) {
@@ -88,7 +89,7 @@ absl::StatusOr<std::unique_ptr<ModuleInfo>> TypecheckModuleV2(
   XLS_ASSIGN_OR_RETURN(
       std::unique_ptr<InferenceTableConverter> converter,
       CreateInferenceTableConverter(
-          *table, *module, *import_data, *warnings, import_data->file_table(),
+          *table, *module, *import_data, import_data->file_table(),
           std::move(tracer), std::move(semantics_analysis), error_handler,
           trait_deriver));
   import_data->SetInferenceTableConverter(module.get(), converter.get());

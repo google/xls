@@ -136,8 +136,7 @@ class StatefulResolver : public TypeAnnotationResolver {
       Module& module, InferenceTable& table, const FileTable& file_table,
       UnificationErrorGenerator& error_generator, Evaluator& evaluator,
       ParametricStructInstantiator& parametric_struct_instantiator,
-      TypeSystemTracer& tracer, WarningCollector& warning_collector,
-      ImportData& import_data,
+      TypeSystemTracer& tracer, ImportData& import_data,
       SimplifiedTypeAnnotationCache& simplified_type_annotation_cache,
       ResolverErrorHandler error_handler,
       std::function<absl::Status(std::optional<const ParametricContext*>,
@@ -150,7 +149,6 @@ class StatefulResolver : public TypeAnnotationResolver {
         evaluator_(evaluator),
         parametric_struct_instantiator_(parametric_struct_instantiator),
         tracer_(tracer),
-        warning_collector_(warning_collector),
         import_data_(import_data),
         simplified_type_annotation_cache_(simplified_type_annotation_cache),
         error_handler_(error_handler),
@@ -160,8 +158,8 @@ class StatefulResolver : public TypeAnnotationResolver {
       const AstNode* node) {
     return TypeAnnotationResolver::Create(
         *node->owner(), table_, file_table_, error_generator_, evaluator_,
-        parametric_struct_instantiator_, tracer_, warning_collector_,
-        import_data_, simplified_type_annotation_cache_, error_handler_,
+        parametric_struct_instantiator_, tracer_, import_data_,
+        simplified_type_annotation_cache_, error_handler_,
         invocation_converter_);
   }
 
@@ -1009,7 +1007,7 @@ class StatefulResolver : public TypeAnnotationResolver {
           width > source_size - *constexpr_start) {
         // In v2, if the start happens to be constexpr and makes the width too
         // far, there is an added warning that is not in v1.
-        warning_collector_.Add(
+        import_data_.typecheck_warnings().Add(
             slice_type->span(), WarningKind::kWidthSliceOutOfRange,
             absl::StrCat("Slice range out of bounds for array of size ",
                          source_size));
@@ -1336,7 +1334,6 @@ class StatefulResolver : public TypeAnnotationResolver {
   Evaluator& evaluator_;
   ParametricStructInstantiator& parametric_struct_instantiator_;
   TypeSystemTracer& tracer_;
-  WarningCollector& warning_collector_;
   ImportData& import_data_;
   SimplifiedTypeAnnotationCache& simplified_type_annotation_cache_;
   ResolverErrorHandler error_handler_;
@@ -1356,8 +1353,7 @@ class StatelessResolver : public TypeAnnotationResolver {
       Module& module, InferenceTable& table, const FileTable& file_table,
       UnificationErrorGenerator& error_generator, Evaluator& evaluator,
       ParametricStructInstantiator& parametric_struct_instantiator,
-      TypeSystemTracer& tracer, WarningCollector& warning_collector,
-      ImportData& import_data,
+      TypeSystemTracer& tracer, ImportData& import_data,
       SimplifiedTypeAnnotationCache& simplified_type_annotation_cache,
       ResolverErrorHandler error_handler,
       std::function<absl::Status(std::optional<const ParametricContext*>,
@@ -1370,7 +1366,6 @@ class StatelessResolver : public TypeAnnotationResolver {
         evaluator_(evaluator),
         parametric_struct_instantiator_(parametric_struct_instantiator),
         tracer_(tracer),
-        warning_collector_(warning_collector),
         import_data_(import_data),
         simplified_type_annotation_cache_(simplified_type_annotation_cache),
         error_handler_(error_handler),
@@ -1434,8 +1429,8 @@ class StatelessResolver : public TypeAnnotationResolver {
   std::unique_ptr<TypeAnnotationResolver> CreateStatefulResolver() {
     return std::make_unique<StatefulResolver>(
         module_, table_, file_table_, error_generator_, evaluator_,
-        parametric_struct_instantiator_, tracer_, warning_collector_,
-        import_data_, simplified_type_annotation_cache_, error_handler_,
+        parametric_struct_instantiator_, tracer_, import_data_,
+        simplified_type_annotation_cache_, error_handler_,
         invocation_converter_);
   }
 
@@ -1446,7 +1441,6 @@ class StatelessResolver : public TypeAnnotationResolver {
   Evaluator& evaluator_;
   ParametricStructInstantiator& parametric_struct_instantiator_;
   TypeSystemTracer& tracer_;
-  WarningCollector& warning_collector_;
   ImportData& import_data_;
   SimplifiedTypeAnnotationCache& simplified_type_annotation_cache_;
   ResolverErrorHandler error_handler_;
@@ -1461,8 +1455,7 @@ std::unique_ptr<TypeAnnotationResolver> TypeAnnotationResolver::Create(
     Module& module, InferenceTable& table, const FileTable& file_table,
     UnificationErrorGenerator& error_generator, Evaluator& evaluator,
     ParametricStructInstantiator& parametric_struct_instantiator,
-    TypeSystemTracer& tracer, WarningCollector& warning_collector,
-    ImportData& import_data,
+    TypeSystemTracer& tracer, ImportData& import_data,
     SimplifiedTypeAnnotationCache& simplified_type_annotation_cache,
     ResolverErrorHandler error_handler,
     std::function<absl::Status(std::optional<const ParametricContext*>,
@@ -1470,7 +1463,7 @@ std::unique_ptr<TypeAnnotationResolver> TypeAnnotationResolver::Create(
         invocation_converter) {
   return std::make_unique<StatelessResolver>(
       module, table, file_table, error_generator, evaluator,
-      parametric_struct_instantiator, tracer, warning_collector, import_data,
+      parametric_struct_instantiator, tracer, import_data,
       simplified_type_annotation_cache, error_handler,
       std::move(invocation_converter));
 }

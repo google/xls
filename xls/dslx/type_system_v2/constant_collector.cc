@@ -1262,14 +1262,13 @@ class ConstantCollectorImpl : public ConstantCollector {
  public:
   ConstantCollectorImpl(
       InferenceTable& table, Module& module, ImportData& import_data,
-      WarningCollector& warning_collector, const FileTable& file_table,
-      InferenceTableConverter& converter, Evaluator& evaluator,
+      const FileTable& file_table, InferenceTableConverter& converter,
+      Evaluator& evaluator,
       ParametricStructInstantiator& parametric_struct_instantiator,
       TypeSystemTracer& tracer)
       : table_(table),
         module_(module),
         import_data_(import_data),
-        warning_collector_(warning_collector),
         file_table_(file_table),
         converter_(converter),
         evaluator_(evaluator),
@@ -1281,10 +1280,11 @@ class ConstantCollectorImpl : public ConstantCollector {
       const AstNode* node, const Type& type, TypeInfo* ti) override {
     TypeSystemTrace trace =
         tracer_.TraceCollectConstants(parametric_context, node);
-    Visitor visitor(
-        table_, module_, import_data_, warning_collector_, file_table_,
-        converter_, evaluator_, parametric_struct_instantiator_, tracer_,
-        parametric_context, type, ti, std::move(trace), &next_channel_id_);
+    Visitor visitor(table_, module_, import_data_,
+                    import_data_.typecheck_warnings(), file_table_, converter_,
+                    evaluator_, parametric_struct_instantiator_, tracer_,
+                    parametric_context, type, ti, std::move(trace),
+                    &next_channel_id_);
     XLS_RETURN_IF_ERROR(node->Accept(&visitor));
 
     if (const AstNode* parent_node = node->parent();
@@ -1292,7 +1292,7 @@ class ConstantCollectorImpl : public ConstantCollector {
       const Match* parent_as_match = absl::down_cast<const Match*>(parent_node);
       if (parent_as_match->IsConst() && node == parent_as_match->matched()) {
         return EvaluateAndNoteMatchSelection(
-            &import_data_, ti, &warning_collector_,
+            &import_data_, ti, &import_data_.typecheck_warnings(),
             table_.GetParametricEnv(parametric_context), parent_as_match);
       }
     }
@@ -1370,7 +1370,6 @@ class ConstantCollectorImpl : public ConstantCollector {
   InferenceTable& table_;
   Module& module_;
   ImportData& import_data_;
-  WarningCollector& warning_collector_;
   const FileTable& file_table_;
   InferenceTableConverter& converter_;
   Evaluator& evaluator_;
@@ -1383,13 +1382,13 @@ class ConstantCollectorImpl : public ConstantCollector {
 
 std::unique_ptr<ConstantCollector> CreateConstantCollector(
     InferenceTable& table, Module& module, ImportData& import_data,
-    WarningCollector& warning_collector, const FileTable& file_table,
-    InferenceTableConverter& converter, Evaluator& evaluator,
+    const FileTable& file_table, InferenceTableConverter& converter,
+    Evaluator& evaluator,
     ParametricStructInstantiator& parametric_struct_instantiator,
     TypeSystemTracer& tracer) {
   return std::make_unique<ConstantCollectorImpl>(
-      table, module, import_data, warning_collector, file_table, converter,
-      evaluator, parametric_struct_instantiator, tracer);
+      table, module, import_data, file_table, converter, evaluator,
+      parametric_struct_instantiator, tracer);
 }
 
 }  // namespace xls::dslx

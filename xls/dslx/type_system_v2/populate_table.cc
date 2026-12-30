@@ -51,6 +51,7 @@ absl::Status PopulateBuiltinStubs(ImportData* import_data,
     return absl::OkStatus();
   }
 
+  ImportData::ScopedTypecheckWarnings warning_scope(*import_data, *warnings);
   XLS_ASSIGN_OR_RETURN(std::unique_ptr<Module> builtins_module,
                        LoadBuiltinStubs(import_data->file_table()));
   std::unique_ptr<PopulateTableVisitor> builtins_visitor =
@@ -63,7 +64,7 @@ absl::Status PopulateBuiltinStubs(ImportData* import_data,
   XLS_ASSIGN_OR_RETURN(
       std::unique_ptr<InferenceTableConverter> builtins_converter,
       CreateInferenceTableConverter(*table, *builtins_module, *import_data,
-                                    *warnings, import_data->file_table(),
+                                    import_data->file_table(),
                                     TypeSystemTracer::Create(/*active=*/false),
                                     /*semantics_analysis=*/nullptr,
                                     /*error_handler=*/nullptr,

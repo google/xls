@@ -89,7 +89,12 @@ TEST(XlsCApiTest, TypecheckedModuleToIrWithInMemoryImport) {
       "pub fn bump(x: u8) -> u8 { x + u8:1 }", "mem_helper.x", "mem_helper",
       imports, &error, &helper))
       << error;
-  absl::Cleanup free_helper([&] { xls_dslx_typechecked_module_free(helper); });
+  // The import context keeps mem_helper available after we release its handle.
+  xls_dslx_module* helper_module =
+      xls_dslx_typechecked_module_get_module(helper);
+  xls_dslx_type_info* helper_info =
+      xls_dslx_typechecked_module_get_type_info(helper);
+  xls_dslx_typechecked_module_free(helper);
 
   constexpr char kEntry[] = R"(
 import mem_helper;
@@ -100,6 +105,11 @@ fn entry(x: u8) -> u8 { mem_helper::bump(x) }
                                            imports, &error, &entry))
       << error;
   absl::Cleanup free_entry([&] { xls_dslx_typechecked_module_free(entry); });
+  xls_dslx_type_info* entry_info =
+      xls_dslx_typechecked_module_get_type_info(entry);
+  EXPECT_EQ(
+      xls_dslx_type_info_get_imported_type_info(entry_info, helper_module),
+      helper_info);
 
   char* ir = nullptr;
   ASSERT_TRUE(xls_dslx_typechecked_module_to_ir(
