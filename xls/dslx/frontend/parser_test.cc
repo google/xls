@@ -2956,16 +2956,18 @@ fn f(p: m::Point) -> (u8, u8) {
 })");
 }
 
-TEST_F(ParserTest, LetStructPatternRebindsSelf) {
-  RoundTrip(R"(struct S {
-    x: u8,
-}
+TEST_F(ParserTest, LetStructPatternCannotRebindSelf) {
+  constexpr std::string_view kProgram = R"(struct S { x: u8 }
 impl S {
     fn get(self) -> u8 {
         let S { x: self } = self;
         self
     }
-})");
+})";
+  EXPECT_THAT(
+      Parse(kProgram).status(),
+      IsPosError("ParseError",
+                 HasSubstr("Expected 'identifier', got 'keyword:self'")));
 }
 
 TEST_F(ParserTest, LetStructPatternDuplicateField) {

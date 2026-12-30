@@ -2229,8 +2229,9 @@ absl::StatusOr<StructPattern*> Parser::ParseStructLetPattern(
     XLS_ASSIGN_OR_RETURN(bool renamed, TryDropToken(TokenKind::kColon));
     Token binding = field;
     if (renamed) {
-      XLS_ASSIGN_OR_RETURN(binding,
-                           PopSelfOrIdentifier("Expected binding name"));
+      XLS_ASSIGN_OR_RETURN(
+          binding, PopTokenOrError(TokenKind::kIdentifier, /*start=*/nullptr,
+                                   "Expected binding name"));
     }
     PatternTree pattern;
     if (binding.IsIdentifier("_")) {
