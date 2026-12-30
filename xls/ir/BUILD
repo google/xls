@@ -883,6 +883,22 @@ cc_library(
 )
 
 cc_library(
+    name = "ir_resource_limits",
+    hdrs = ["ir_resource_limits.h"],
+)
+
+cc_test(
+    name = "ir_resource_limits_test",
+    size = "small",
+    srcs = ["ir_resource_limits_test.cc"],
+    deps = [
+        ":ir_resource_limits",
+        "//xls/common:xls_gunit_main",
+        "@googletest//:gtest",
+    ],
+)
+
+cc_library(
     name = "ir_scanner",
     srcs = ["ir_scanner.cc"],
     hdrs = ["ir_scanner.h"],
