@@ -36,12 +36,15 @@
 #include "xls/common/status/matchers.h"
 #include "xls/dslx/default_dslx_stdlib_path.h"
 #include "xls/dslx/frontend/ast.h"
+#include "xls/dslx/frontend/pos.h"
+#include "xls/dslx/interp_value.h"
 #include "xls/dslx/run_routines/ir_test_runner.h"
 #include "xls/dslx/run_routines/run_comparator.h"
 #include "xls/dslx/type_system/type.h"
 #include "xls/dslx/virtualizable_file_system.h"
 #include "xls/dslx/warning_kind.h"
 #include "xls/ir/bits.h"
+#include "xls/ir/function_builder.h"
 #include "xls/ir/ir_parser.h"
 #include "xls/ir/package.h"
 #include "xls/ir/value.h"
@@ -79,7 +82,12 @@ MATCHER_P4(IsTestResult, result, ran_count, skipped_count, failed_count, "") {
 }
 
 using ::absl_testing::StatusIs;
+using ::testing::AnyOf;
+using ::testing::Contains;
+using ::testing::Each;
+using ::testing::ElementsAre;
 using ::testing::HasSubstr;
+using ::testing::SizeIs;
 
 enum class RunnerType : int8_t {
   kDslxInterpreter,
@@ -268,6 +276,43 @@ fn qc(x: MyEnum) -> bool {
   EXPECT_EQ(jit_comparator.jit_cache_.begin()->first, "__test__qc");
 }
 
+TEST_P(RunRoutinesTest, QuickcheckNestedSparseEnums) {
+  constexpr std::string_view kProgram = R"(
+enum Sparse : u4 { A = 1, B = 14 }
+
+struct Input { values: (bool, Sparse[2]) }
+
+fn is_member(x: Sparse) -> bool { x == Sparse::A || x == Sparse::B }
+
+fn valid(x: Input) -> bool {
+    let (_, values) = x.values;
+    is_member(values[0]) && is_member(values[1])
+}
+
+#[quickcheck(test_count=64)]
+fn counted(x: Input) -> bool { valid(x) }
+
+#[quickcheck(exhaustive)]
+fn exhaustive(x: Input) -> bool {
+    // Fail on the last valid input so we can check how many were tested.
+    valid(x) && x.values != (true, [Sparse::B, Sparse::B])
+}
+)";
+  RunComparator jit_comparator(CompareMode::kJit);
+  ParseAndTestOptions options;
+  options.quickcheck_runner = &jit_comparator;
+  options.seed = 42;
+  options.vfs_factory = [kProgram] {
+    return std::make_unique<UniformContentFilesystem>(kProgram, "test.x");
+  };
+  XLS_ASSERT_OK_AND_ASSIGN(TestResultData result,
+                           ParseAndTest(kProgram, "test", "test.x", options));
+  // Two choices for the bool and for each of the two enum elements.
+  EXPECT_THAT(result, IsTestResult(TestResult::kSomeFailed, 2, 0, 1));
+  EXPECT_THAT(result.GetFailureMessages(),
+              ElementsAre(HasSubstr("Found falsifying example after 8 tests")));
+}
+
 TEST_P(RunRoutinesTest, EmptyEnum) {
   constexpr const char* kProgram = R"(
 enum EmptyEnum: u2 {
@@ -320,26 +365,71 @@ fn qc(x: xN[S][4]) -> MyBool2 {
   EXPECT_THAT(result, IsTestResult(TestResult::kAllPassed, 1, 0, 0));
 }
 
-TEST_P(RunRoutinesTest, QuickcheckImplicitTokenRoutineThatFails) {
+TEST_P(RunRoutinesTest, QuickcheckImplicitTokenPreservesSeededCounterexample) {
   constexpr const char* kProgram = R"(
-#[quickcheck]
-fn qc_with_implicit_token(x: u2) -> bool {
-    trace_fmt!("{}", x);  // make an implicit token calling convention
-    false  // fail immediately
+#[quickcheck(test_count=1)]
+fn with_implicit_token(x: u32) -> bool {
+    trace_fmt!("{}", x);
+    false
 }
+
+#[quickcheck(test_count=1)]
+fn ordinary(x: u32) -> bool { false }
 )";
   constexpr const char* kModuleName = "test";
   constexpr const char* kFilename = "test.x";
   RunComparator jit_comparator(CompareMode::kJit);
   ParseAndTestOptions options;
   options.quickcheck_runner = &jit_comparator;
+  options.seed = 42;
   options.vfs_factory = [kProgram] {
     return std::make_unique<UniformContentFilesystem>(kProgram, "test.x");
   };
   XLS_ASSERT_OK_AND_ASSIGN(
       TestResultData result,
       ParseAndTest(kProgram, kModuleName, kFilename, options));
-  EXPECT_THAT(result, IsTestResult(TestResult::kSomeFailed, 1, 0, 1));
+  EXPECT_THAT(result, IsTestResult(TestResult::kSomeFailed, 2, 0, 2));
+  // The activation bit must neither consume a random draw nor be reported as
+  // part of the counterexample.
+  std::vector<std::string> failures = result.GetFailureMessages();
+  ASSERT_THAT(failures, ElementsAre(HasSubstr("tests: [u32:"),
+                                    HasSubstr("tests: [u32:")));
+  EXPECT_EQ(failures[0], failures[1]);
+}
+
+TEST_P(RunRoutinesTest, QuickcheckAssertionIndependentOfOtherFunctions) {
+  for (bool with_control : {false, true}) {
+    SCOPED_TRACE(with_control ? "implicit-token call with control"
+                              : "entry wrapper without control");
+    std::string program = R"(
+#[quickcheck(test_count=1)]
+fn activated(x: bool) -> bool {
+    assert!(!x && x, "never");
+    true
+}
+)";
+    // A sole function gets an entry wrapper; with another function we call
+    // the implicit-token implementation directly.
+    if (with_control) {
+      program += R"(
+#[quickcheck(test_count=1)]
+fn control(x: bool) -> bool { !x || x }
+)";
+    }
+    RunComparator jit_comparator(CompareMode::kJit);
+    ParseAndTestOptions options;
+    options.quickcheck_runner = &jit_comparator;
+    options.seed = 42;
+    options.vfs_factory = [&] {
+      return std::make_unique<UniformContentFilesystem>(program, "test.x");
+    };
+    XLS_ASSERT_OK_AND_ASSIGN(TestResultData result,
+                             ParseAndTest(program, "test", "test.x", options));
+    EXPECT_THAT(result, IsTestResult(TestResult::kSomeFailed,
+                                     with_control ? 2 : 1, 0, 1));
+    EXPECT_THAT(result.GetFailureMessages(),
+                ElementsAre(HasSubstr("Assertion failure via assert!")));
+  }
 }
 
 TEST_P(RunRoutinesTest, GithubIssue1586) {
@@ -847,6 +937,65 @@ TEST(QuickcheckTest, QuickCheckTuple) {
                    kFakeIrName, &jit_comparator, seed, test_cases));
   std::vector<Value> results = quickcheck_info.results;
   EXPECT_EQ(results.back(), Value(UBits(0, 1)));
+}
+
+TEST(QuickcheckTest, CountedSparseEnumSamplesBothMembers) {
+  Package package("sparse_enum");
+  FunctionBuilder fb("property", &package);
+  fb.Param("x", package.GetBitsType(32));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      xls::Function * function,
+      fb.BuildWithReturnValue(fb.Literal(Value::Bool(true))));
+
+  const Value a(UBits(1, 32));
+  const Value b(UBits(14, 32));
+  EnumDef enum_def(/*owner=*/nullptr, Span::Fake(), /*name_def=*/nullptr,
+                   /*type=*/nullptr, /*values=*/{}, /*is_public=*/false);
+  EnumType enum_type(
+      enum_def, TypeDim::CreateU32(32), /*is_signed=*/false,
+      {InterpValue::MakeEnum(a.bits(), /*is_signed=*/false, &enum_def),
+       InterpValue::MakeEnum(b.bits(), /*is_signed=*/false, &enum_def)});
+  std::vector<std::unique_ptr<Type>> params;
+  params.push_back(enum_type.CloneToUnique());
+  FunctionType fn_type(std::move(params), BitsType::MakeU1());
+
+  constexpr int64_t kTestCount = 64;
+  RunComparator comparator(CompareMode::kInterpreter);
+  XLS_ASSERT_OK_AND_ASSIGN(
+      QuickCheckResults results,
+      DoQuickCheck(/*requires_implicit_token=*/false, &fn_type, function,
+                   kFakeIrName, &comparator, /*seed=*/42,
+                   QuickCheckTestCases::Counted(kTestCount)));
+  EXPECT_THAT(results.arg_sets, SizeIs(kTestCount));
+  EXPECT_THAT(results.arg_sets, Each(ElementsAre(AnyOf(a, b))));
+  EXPECT_THAT(results.arg_sets, Contains(ElementsAre(a)));
+  EXPECT_THAT(results.arg_sets, Contains(ElementsAre(b)));
+}
+
+TEST(QuickcheckTest, ExhaustiveImplicitTokenOnlyEnumeratesSourceParameters) {
+  Package package("implicit_token");
+  FunctionBuilder fb("property", &package);
+  BValue token = fb.Param("token", package.GetTokenType());
+  BValue activated = fb.Param("activated", package.GetBitsType(1));
+  fb.Param("x", package.GetBitsType(1));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      xls::Function * function,
+      fb.BuildWithReturnValue(fb.Tuple({token, activated})));
+
+  std::vector<std::unique_ptr<Type>> params;
+  params.push_back(BitsType::MakeU1());
+  FunctionType fn_type(std::move(params), BitsType::MakeU1());
+  RunComparator comparator(CompareMode::kInterpreter);
+  XLS_ASSERT_OK_AND_ASSIGN(
+      QuickCheckResults results,
+      DoQuickCheck(/*requires_implicit_token=*/true, &fn_type, function,
+                   kFakeIrName, &comparator, /*seed=*/42,
+                   QuickCheckTestCases::Exhaustive()));
+  EXPECT_THAT(
+      results.arg_sets,
+      ElementsAre(
+          ElementsAre(Value::Token(), Value::Bool(true), Value::Bool(false)),
+          ElementsAre(Value::Token(), Value::Bool(true), Value::Bool(true))));
 }
 
 // If the QuickCheck mechanism can't find a falsifying example, we expect
