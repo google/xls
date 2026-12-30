@@ -3682,6 +3682,7 @@ cc_test(
     name = "select_simplification_pass_test",
     srcs = ["select_simplification_pass_test.cc"],
     deps = [
+        ":dce_pass",
         ":optimization_pass",
         ":pass_base",
         ":select_simplification_pass",
