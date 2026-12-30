@@ -611,6 +611,50 @@ fn my_test() { assert_eq(f<u32:8>(u8:1), u32:8) }
   EXPECT_TRUE(records.empty());
 }
 
+TEST_F(GetConversionRecordsTest, TopProcSpawnedOnlyByTestUtility) {
+  constexpr std::string_view kProgram = R"(
+proc Unused {
+  config(_x: u32) {}
+  init {}
+  next(_: ()) {}
+}
+
+proc NeedsConfigValue {
+  x: u32;
+  config(x: u32) { (x,) }
+  init { u32:0 }
+  next(state: u32) { state + x }
+}
+
+pub proc Producer {
+  out_ch: chan<bool> out;
+  config(out_ch: chan<bool> out) { (out_ch,) }
+  init {}
+  next(_: ()) { send(join(), out_ch, true); }
+}
+
+#[cfg(test)]
+proc TestUtility {
+  config(terminator: chan<bool> out) {
+    spawn NeedsConfigValue(42);
+    spawn Producer(terminator);
+  }
+  init {}
+  next(_: ()) {}
+}
+)";
+  auto import_data = CreateImportDataForTest();
+  XLS_ASSERT_OK_AND_ASSIGN(
+      TypecheckedModule tm,
+      ParseAndTypecheck(kProgram, "test.x", "test", &import_data));
+  XLS_ASSERT_OK_AND_ASSIGN(
+      std::vector<ConversionRecord> order,
+      GetConversionRecords(tm.module, tm.type_info, /*include_tests=*/false));
+  ASSERT_EQ(order.size(), 1);
+  EXPECT_EQ(order[0].f()->identifier(), "Producer.next");
+  EXPECT_TRUE(order[0].IsTop());
+}
+
 constexpr std::string_view kTestProc = R"(
 proc P<N: u32> {
   x: uN[N];

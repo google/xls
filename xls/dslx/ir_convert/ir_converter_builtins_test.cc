@@ -486,12 +486,7 @@ fn main(x: u32[4]) -> u32[4] {
   ExpectIr(converted);
 }
 
-// This is a known issue for proc-scoped channels whereby it refuses to convert
-// a module when convert_tests is false and there are ANY test-only
-// functions/procs, even if there are non-test-only functions/procs in the
-// module. This will be fixed before rolling out proc-scoped channels
-// everywhere.
-TEST_F(IrConverterTest, DISABLED_ConvertWithoutTests) {
+TEST_F(IrConverterTest, ConvertWithoutTests) {
   XLS_ASSERT_OK_AND_ASSIGN(
       std::string converted,
       ConvertModuleForTest(kProgramToVerifyTestConversion,

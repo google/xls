@@ -225,6 +225,10 @@ proc producer {
   }
 }
 )";
+  XLS_ASSERT_OK_AND_ASSIGN(xls::TempDirectory tempdir,
+                           xls::TempDirectory::Create());
+  const std::filesystem::path path = tempdir.path() / "parity.x";
+  XLS_ASSERT_OK(xls::SetFileContents(path, kProgram));
   const std::string stdlib_path(xls::kDefaultDslxStdlibPath);
   xls_dslx_import_data* imports =
       xls_dslx_import_data_create(stdlib_path.c_str(), nullptr, 0);
@@ -232,7 +236,7 @@ proc producer {
   char* error = nullptr;
   absl::Cleanup free_error([&] { xls_c_str_free(error); });
   xls_dslx_typechecked_module* tm = nullptr;
-  ASSERT_TRUE(xls_dslx_parse_and_typecheck(kProgram, "parity.x", "parity",
+  ASSERT_TRUE(xls_dslx_parse_and_typecheck(kProgram, path.c_str(), "parity",
                                            imports, &error, &tm))
       << error;
   absl::Cleanup free_tm([&] { xls_dslx_typechecked_module_free(tm); });
@@ -241,19 +245,30 @@ proc producer {
     SCOPED_TRACE(force_implicit_token);
     char* source_ir = nullptr;
     ASSERT_TRUE(xls_convert_dslx_to_ir_with_warnings(
-        kProgram, "parity.x", "parity", stdlib_path.c_str(),
+        kProgram, path.c_str(), "parity", stdlib_path.c_str(),
         /*additional_search_paths=*/nullptr, 0, /*enable_warnings=*/nullptr, 0,
         /*disable_warnings=*/nullptr, 0, /*warnings_as_errors=*/false,
         force_implicit_token, /*warnings_out=*/nullptr,
         /*warnings_out_count=*/nullptr, &error, &source_ir))
         << error;
     absl::Cleanup free_source_ir([&] { xls_c_str_free(source_ir); });
+    char* path_ir = nullptr;
+    ASSERT_TRUE(xls_convert_dslx_path_to_ir_with_warnings(
+        path.c_str(), stdlib_path.c_str(), /*additional_search_paths=*/nullptr,
+        0, /*enable_warnings=*/nullptr, 0, /*disable_warnings=*/nullptr, 0,
+        /*warnings_as_errors=*/false, force_implicit_token,
+        /*warnings_out=*/nullptr, /*warnings_out_count=*/nullptr, &error,
+        &path_ir))
+        << error;
+    absl::Cleanup free_path_ir([&] { xls_c_str_free(path_ir); });
+    EXPECT_STREQ(path_ir, source_ir);
     char* checked_ir = nullptr;
     ASSERT_TRUE(xls_dslx_typechecked_module_to_ir(
         tm, imports, force_implicit_token, &error, &checked_ir))
         << error;
     absl::Cleanup free_checked_ir([&] { xls_c_str_free(checked_ir); });
     EXPECT_STREQ(checked_ir, source_ir);
+    EXPECT_THAT(checked_ir, HasSubstr("chan_interface "));
     if (force_implicit_token) {
       EXPECT_THAT(checked_ir, HasSubstr("fn __itok__parity__id("));
     } else {
