@@ -5,6 +5,7 @@ module ArrayUpdate2DVariableIndex(
   input wire [31:0] idx1,
   output wire [47:0] out
 );
+  genvar __i0;
   wire [7:0] a_unflattened[0:1][0:2];
   assign a_unflattened[0][0] = a[7:0];
   assign a_unflattened[0][1] = a[15:8];
@@ -14,8 +15,9 @@ module ArrayUpdate2DVariableIndex(
   assign a_unflattened[1][2] = a[47:40];
   wire [7:0] array_update_22[0:1][0:2];
   assign out = {{array_update_22[1][2], array_update_22[1][1], array_update_22[1][0]}, {array_update_22[0][2], array_update_22[0][1], array_update_22[0][0]}};
-  for (genvar __i0 = 0; __i0 < 2; __i0 = __i0 + 1) begin : gen__array_update_22_0
-    for (genvar __i1 = 0; __i1 < 3; __i1 = __i1 + 1) begin : gen__array_update_22_1
+  for (__i0 = 0; __i0 < 2; __i0 = __i0 + 1) begin : gen__array_update_22_0
+    genvar __i1;
+    for (__i1 = 0; __i1 < 3; __i1 = __i1 + 1) begin : gen__array_update_22_1
       assign array_update_22[__i0][__i1] = idx0 == __i0 && idx1 == __i1 ? value : a_unflattened[__i0][__i1];
     end
   end

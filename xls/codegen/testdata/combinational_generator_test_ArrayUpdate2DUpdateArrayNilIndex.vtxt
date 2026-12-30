@@ -3,6 +3,7 @@ module ArrayUpdate2DUpdateArrayNilIndex(
   input wire [47:0] value,
   output wire [47:0] out
 );
+  genvar __j0;
   wire [7:0] a_unflattened[0:1][0:2];
   assign a_unflattened[0][0] = a[7:0];
   assign a_unflattened[0][1] = a[15:8];
@@ -19,8 +20,9 @@ module ArrayUpdate2DUpdateArrayNilIndex(
   assign value_unflattened[1][2] = value[47:40];
   wire [7:0] array_update_6[0:1][0:2];
   assign out = {{array_update_6[1][2], array_update_6[1][1], array_update_6[1][0]}, {array_update_6[0][2], array_update_6[0][1], array_update_6[0][0]}};
-  for (genvar __j0 = 0; __j0 < 2; __j0 = __j0 + 1) begin : gen__array_update_6_0
-    for (genvar __j1 = 0; __j1 < 3; __j1 = __j1 + 1) begin : gen__array_update_6_1
+  for (__j0 = 0; __j0 < 2; __j0 = __j0 + 1) begin : gen__array_update_6_0
+    genvar __j1;
+    for (__j1 = 0; __j1 < 3; __j1 = __j1 + 1) begin : gen__array_update_6_1
       assign array_update_6[__j0][__j1] = value_unflattened[__j0][__j1];
     end
   end

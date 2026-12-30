@@ -2315,7 +2315,8 @@ using ModuleMember =
                  // at elaboration time
                  GenerateLoop*, MacroStatement*>;
 
-// Represents a generate loop construct. Example:
+// Verilog declares the genvar in the enclosing scope. SystemVerilog declares
+// it in the loop header:
 // ```verilog
 // for (genvar i = 0; i < 32; i = i + 1) begin : gen_loop
 //   assign output[i] = input[i];
@@ -2401,6 +2402,10 @@ class ModuleConditionalDirective final : public VastNode {
   // consequent. The alternate is final (an "`else") if identifier is empty.
   // Dies if a final alternate ("`else") clause has been previously added.
   ModuleSection* AddAlternate(std::string identifier = "");
+
+  absl::Span<const std::pair<std::string, ModuleSection*>> alternates() const {
+    return alternates_;
+  }
 
   std::string Emit(LineInfo* line_info) const final;
 

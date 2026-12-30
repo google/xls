@@ -655,6 +655,48 @@ std::string StatementBlock::Emit(LineInfo* line_info) const {
   return result;
 }
 
+namespace {
+
+// Sections and preprocessor branches share the enclosing Verilog scope.
+// Stop at generate loops because each loop body introduces a new scope.
+void CollectGenvars(absl::Span<const ModuleMember> members,
+                    absl::flat_hash_set<std::string_view>& declared,
+                    std::vector<Def*>& genvars) {
+  for (const ModuleMember& member : members) {
+    if (auto* loop = std::get_if<GenerateLoop*>(&member)) {
+      genvars.push_back((*loop)->genvar()->def());
+    } else if (auto* def = std::get_if<Def*>(&member)) {
+      if ((*def)->data_kind() == DataKind::kGenvar) {
+        declared.insert((*def)->GetName());
+      }
+    } else if (auto* section = std::get_if<ModuleSection*>(&member)) {
+      CollectGenvars((*section)->members(), declared, genvars);
+    } else if (auto* directive =
+                   std::get_if<ModuleConditionalDirective*>(&member)) {
+      CollectGenvars((*directive)->consequent()->members(), declared, genvars);
+      for (const auto& [identifier, branch] : (*directive)->alternates()) {
+        CollectGenvars(branch->members(), declared, genvars);
+      }
+    }
+  }
+}
+
+void EmitGenvarDeclarations(absl::Span<const ModuleMember> members,
+                            LineInfo* line_info,
+                            std::vector<std::string>& lines) {
+  absl::flat_hash_set<std::string_view> declared;
+  std::vector<Def*> genvars;
+  CollectGenvars(members, declared, genvars);
+  for (Def* genvar : genvars) {
+    if (declared.insert(genvar->GetName()).second) {
+      lines.push_back(Indent(genvar->Emit(line_info)));
+      LineInfoIncrease(line_info, 1);
+    }
+  }
+}
+
+}  // namespace
+
 GenerateLoop::GenerateLoop(std::string_view genvar_name, Expression* init,
                            Expression* limit, std::optional<std::string> label,
                            VerilogFile* file, const SourceInfo& loc)
@@ -674,9 +716,13 @@ std::string GenerateLoop::Emit(LineInfo* line_info) const {
   std::string init_str = init_->Emit(line_info);
   std::string limit_str = limit_->Emit(line_info);
   lines.push_back(absl::StrFormat(
-      "for (genvar %s = %s; %s < %s; %s = %s + 1) begin%s", genvar_str,
-      init_str, genvar_str, limit_str, genvar_str, genvar_str, label_suffix));
+      "for (%s%s = %s; %s < %s; %s = %s + 1) begin%s",
+      file()->use_system_verilog() ? "genvar " : "", genvar_str, init_str,
+      genvar_str, limit_str, genvar_str, genvar_str, label_suffix));
   LineInfoIncrease(line_info, 1);
+  if (!file()->use_system_verilog()) {
+    EmitGenvarDeclarations(members_, line_info, lines);
+  }
   for (const ModuleMember& member : members_) {
     std::string pre_emit =
         absl::visit([=](auto* m) { return m->PreEmit(line_info); }, member);
@@ -689,7 +735,6 @@ std::string GenerateLoop::Emit(LineInfo* line_info) const {
     LineInfoIncrease(line_info, 1);
   }
   lines.push_back("end");
-  LineInfoIncrease(line_info, 1);
   LineInfoEnd(line_info, this);
   return absl::StrJoin(lines, "\n");
 }
@@ -1611,6 +1656,13 @@ std::string Module::Emit(LineInfo* line_info) const {
             }));
     absl::StrAppend(&result, "\n);\n");
     LineInfoIncrease(line_info, 1);
+  }
+  if (!file()->use_system_verilog()) {
+    std::vector<std::string> declarations;
+    EmitGenvarDeclarations(top_.members(), line_info, declarations);
+    for (const std::string& declaration : declarations) {
+      absl::StrAppend(&result, declaration, "\n");
+    }
   }
   absl::StrAppend(&result, Indent(top_.Emit(line_info)), "\n");
   LineInfoIncrease(line_info, 1);

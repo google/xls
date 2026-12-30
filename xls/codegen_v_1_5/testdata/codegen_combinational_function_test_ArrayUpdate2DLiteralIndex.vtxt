@@ -3,6 +3,7 @@ module ArrayUpdate2DLiteralIndex(
   input wire [7:0] value,
   output wire [47:0] out
 );
+  genvar __i0;
   wire [7:0] a_unflattened[0:1][0:2];
   assign a_unflattened[0][0] = a[7:0];
   assign a_unflattened[0][1] = a[15:8];
@@ -12,8 +13,9 @@ module ArrayUpdate2DLiteralIndex(
   assign a_unflattened[1][2] = a[47:40];
   wire [7:0] array_update_20[0:1][0:2];
   assign out = {{array_update_20[1][2], array_update_20[1][1], array_update_20[1][0]}, {array_update_20[0][2], array_update_20[0][1], array_update_20[0][0]}};
-  for (genvar __i0 = 0; __i0 < 2; __i0 = __i0 + 1) begin : gen__array_update_20_0
-    for (genvar __i1 = 0; __i1 < 3; __i1 = __i1 + 1) begin : gen__array_update_20_1
+  for (__i0 = 0; __i0 < 2; __i0 = __i0 + 1) begin : gen__array_update_20_0
+    genvar __i1;
+    for (__i1 = 0; __i1 < 3; __i1 = __i1 + 1) begin : gen__array_update_20_1
       assign array_update_20[__i0][__i1] = 32'h0000_0000 == __i0 && 14'h0002 == __i1 ? value : a_unflattened[__i0][__i1];
     end
   end

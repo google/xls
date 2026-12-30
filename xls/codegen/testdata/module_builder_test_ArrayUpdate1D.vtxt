@@ -3,13 +3,14 @@ module ArrayUpdate1D(
   input wire [1:0] index,
   input wire [31:0] value
 );
+  genvar __i0;
   wire [31:0] array_unflattened[0:3];
   assign array_unflattened[0] = array[31:0];
   assign array_unflattened[1] = array[63:32];
   assign array_unflattened[2] = array[95:64];
   assign array_unflattened[3] = array[127:96];
   wire [31:0] updated_array[0:3];
-  for (genvar __i0 = 0; __i0 < 4; __i0 = __i0 + 1) begin : gen__array_update_4_0
+  for (__i0 = 0; __i0 < 4; __i0 = __i0 + 1) begin : gen__array_update_4_0
     assign updated_array[__i0] = value == __i0 ? index : array_unflattened[__i0];
   end
 endmodule
