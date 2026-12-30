@@ -1536,9 +1536,9 @@ fn f(t: (u8, u32)) -> u32 {
 A bare pattern name that refers to an outer parameter or ordinary `let` binding
 currently compares the matched value with that binding for equality. We intend
 to change this rule so that the pattern introduces a fresh binding that shadows
-the outer name. To find affected patterns, opt in with
-`--enable_warnings=non_const_match_pattern`. The warning is off by default
-while existing callers migrate. We plan to enable it by default afterward.
+the outer name. By default, DSLX emits the `non_const_match_pattern` warning
+for affected patterns. To suppress it, use
+`--disable_warnings=non_const_match_pattern`.
 See [issue #1909](https://github.com/google/xls/issues/1909).
 
 Use an explicit equality test such as `if x == y { ... } else { ... }` to
