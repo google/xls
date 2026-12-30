@@ -129,6 +129,23 @@ class OptimizationPipelineTest : public IrTestBase {
   }
 };
 
+TEST_F(OptimizationPipelineTest, NoSelectedStallsEqualsAllSelectedReady) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue selected = fb.Param("selected", p->GetBitsType(32));
+  BValue ready = fb.Param("ready", p->GetBitsType(32));
+  BValue no_stalls =
+      fb.Eq(fb.And(selected, fb.Not(ready)), fb.Literal(UBits(0, 32)));
+  BValue all_ready = fb.Eq(fb.And(ready, selected), selected);
+  fb.Eq(no_stalls, all_ready);
+  XLS_ASSERT_OK(fb.SetAsTop());
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+
+  ScopedVerifyEquivalence sve(f, kProverTimeout);
+  ASSERT_THAT(Run(p.get()), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(), m::Literal(UBits(1, 1)));
+}
+
 TEST_F(OptimizationPipelineTest, ZeroWidthSliceOfSum) {
   auto p = CreatePackage();
   FunctionBuilder fb(TestName(), p.get());
