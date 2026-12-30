@@ -19,20 +19,24 @@
 #include <deque>
 #include <iterator>
 #include <optional>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
 
 #include "absl/algorithm/container.h"
+#include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
 #include "absl/log/log.h"
 #include "absl/log/vlog_is_on.h"
+#include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/str_format.h"
 #include "absl/types/span.h"
 #include "xls/common/status/ret_check.h"
 #include "xls/common/status/status_macros.h"
+#include "xls/data_structures/union_find_map.h"
 #include "xls/ir/bits.h"
 #include "xls/ir/bits_ops.h"
 #include "xls/ir/function_base.h"
@@ -41,6 +45,7 @@
 #include "xls/ir/node_util.h"
 #include "xls/ir/nodes.h"
 #include "xls/ir/op.h"
+#include "xls/ir/source_location.h"
 #include "xls/ir/ternary.h"
 #include "xls/ir/type.h"
 #include "xls/ir/value.h"
@@ -79,7 +84,20 @@ bool IndexIsDefinitelyInBounds(Node* index, ArrayType* array_type,
 
 // Returns true if the given (multidimensional) indices are definitely in bounds
 // for the given (multidimensional) array type. A multidimensional index is in
-// bounds iff *every one* of the indices are in bounds.
+// bounds iff *every one* of the indices is in bounds (vacuously true if empty).
+bool IndicesAreDefinitelyInBounds(Type* type, absl::Span<Node* const> indices,
+                                  const QueryEngine& query_engine) {
+  Type* subtype = type;
+  for (Node* index : indices) {
+    ArrayType* array_type = subtype->AsArrayOrDie();
+    if (!IndexIsDefinitelyInBounds(index, array_type, query_engine)) {
+      return false;
+    }
+    subtype = array_type->element_type();
+  }
+  return true;
+}
+
 template <typename ArrayOp>
   requires(std::is_same_v<ArrayOp, ArrayIndex> ||
            std::is_same_v<ArrayOp, ArrayUpdate>)
@@ -98,15 +116,7 @@ bool IndicesAreDefinitelyInBounds(ArrayOp* op,
     static_assert(std::is_same_v<ArrayOp, ArrayUpdate>);
     type = op->array_to_update()->GetType();
   }
-  Type* subtype = type;
-  for (Node* index : op->indices()) {
-    if (!IndexIsDefinitelyInBounds(index, subtype->AsArrayOrDie(),
-                                   query_engine)) {
-      return false;
-    }
-    subtype = subtype->AsArrayOrDie()->element_type();
-  }
-  return true;
+  return IndicesAreDefinitelyInBounds(type, op->indices(), query_engine);
 }
 
 // Returns true if the given sequences of nodes necessarily have the same
@@ -223,23 +233,255 @@ struct SimplifyResult {
   bool changed;
   // Nodes which should be added back to the worklist.
   std::vector<Node*> new_worklist_nodes;
+  // Replacement node if the visited node had all uses replaced.
+  Node* replacement = nullptr;
+  // Whether an in-place operand update changed the value of an existing node
+  // that may be referenced by ArrayIndexCache.
+  bool invalidate_index_cache = false;
 
   static SimplifyResult Unchanged() {
     return SimplifyResult{.changed = false, .new_worklist_nodes = {}};
   }
 
-  static SimplifyResult Changed(absl::Span<Node* const> new_worklist_nodes) {
+  static SimplifyResult Changed(absl::Span<Node* const> new_worklist_nodes,
+                                bool invalidate_index_cache = false) {
     return SimplifyResult{
         .changed = true,
         .new_worklist_nodes = std::vector<Node*>(new_worklist_nodes.begin(),
-                                                 new_worklist_nodes.end())};
+                                                 new_worklist_nodes.end()),
+        .invalidate_index_cache = invalidate_index_cache};
   }
-  static SimplifyResult ChangedFromVector(
-      std::vector<Node*>&& new_worklist_nodes) {
+
+  static SimplifyResult Replaced(Node* replacement,
+                                 absl::Span<Node* const> new_worklist_nodes,
+                                 bool invalidate_index_cache = false) {
+    return SimplifyResult{
+        .changed = true,
+        .new_worklist_nodes = std::vector<Node*>(new_worklist_nodes.begin(),
+                                                 new_worklist_nodes.end()),
+        .replacement = replacement,
+        .invalidate_index_cache = invalidate_index_cache};
+  }
+
+  static SimplifyResult ReplacedFromVector(
+      Node* replacement, std::vector<Node*>&& new_worklist_nodes,
+      bool invalidate_index_cache = false) {
     return SimplifyResult{.changed = true,
-                          .new_worklist_nodes = std::move(new_worklist_nodes)};
+                          .new_worklist_nodes = std::move(new_worklist_nodes),
+                          .replacement = replacement,
+                          .invalidate_index_cache = invalidate_index_cache};
   }
 };
+
+// Pass-local memoization cache mapping canonicalized (array, indices,
+// in_bounds) keys to their canonical node or simplified replacement. Maps are
+// lookup-only and never iterated so IR changes remain deterministic.
+class ArrayIndexCache {
+ public:
+  Node* Resolve(Node* node) const {
+    auto found = replacements_.Find(node);
+    return found.has_value() ? found->second : node;
+  }
+
+  absl::Status RecordReplacement(Node* old_node, Node* new_node) {
+    Node* target = Resolve(new_node);
+    if (target == Resolve(old_node)) {
+      return absl::OkStatus();
+    }
+    // Capture `target` explicitly because UnionFindMap::Union swaps operands by
+    // equivalence-class size before invoking the merge callback.
+    replacements_.Insert(old_node, target);
+    replacements_.Insert(target, target);
+    XLS_RET_CHECK(replacements_.Union(
+        old_node, target, [target](Node*, Node*) { return target; }));
+    return absl::OkStatus();
+  }
+
+  void Clear() {
+    entries_.clear();
+    replacements_ = {};
+  }
+
+  // Returns the cached canonical node for (array, indices, assumed_in_bounds),
+  // or nullptr if absent or equal to `exclude`. Propagates `assumed_in_bounds`
+  // onto an existing ArrayIndex hit (sound because matching `in_bounds = true`
+  // entries are already in bounds).
+  Node* Lookup(Node* array, absl::Span<Node* const> indices,
+               bool assumed_in_bounds, const QueryEngine& query_engine,
+               Node* exclude = nullptr) {
+    Node* resolved_array = Resolve(array);
+    std::vector<Node*> resolved_indices = ResolveIndices(indices);
+    Key key = MakeKeyFromResolved(resolved_array, resolved_indices,
+                                  assumed_in_bounds, query_engine);
+    auto it = entries_.find(key);
+    if (it == entries_.end()) {
+      return nullptr;
+    }
+    Node* existing = Resolve(it->second);
+    it->second = existing;
+    if (existing == exclude) {
+      return nullptr;
+    }
+    PropagateAssumedInBounds(existing, assumed_in_bounds);
+    return existing;
+  }
+
+  // Returns an existing canonical node for `array_index` if cached, otherwise
+  // inserts and returns `array_index`.
+  Node* LookupOrInsert(ArrayIndex* array_index,
+                       const QueryEngine& query_engine) {
+    Node* resolved_array = Resolve(array_index->array());
+    std::vector<Node*> resolved_indices =
+        ResolveIndices(array_index->indices());
+    Key key =
+        MakeKeyFromResolved(resolved_array, resolved_indices,
+                            array_index->assumed_in_bounds(), query_engine);
+    auto [it, inserted] = entries_.try_emplace(std::move(key), array_index);
+    if (inserted) {
+      return array_index;
+    }
+    Node* existing = Resolve(it->second);
+    it->second = existing;
+    if (existing != array_index) {
+      PropagateAssumedInBounds(existing, array_index->assumed_in_bounds());
+    }
+    return existing;
+  }
+
+  // Returns an existing canonical node if cached, or creates and caches a new
+  // ArrayIndex (preserving `assumed_in_bounds` on miss). Appends the returned
+  // node to `new_worklist_nodes` iff it was newly created or currently dead
+  // prior to being attached by the caller.
+  absl::StatusOr<Node*> GetOrCreate(FunctionBase* fb, const SourceInfo& loc,
+                                    Node* array,
+                                    absl::Span<Node* const> indices,
+                                    bool assumed_in_bounds,
+                                    const QueryEngine& query_engine,
+                                    std::vector<Node*>& new_worklist_nodes,
+                                    std::string_view name = "") {
+    Node* resolved_array = Resolve(array);
+    std::vector<Node*> resolved_indices = ResolveIndices(indices);
+    Key key = MakeKeyFromResolved(resolved_array, resolved_indices,
+                                  assumed_in_bounds, query_engine);
+    if (auto it = entries_.find(key); it != entries_.end()) {
+      Node* existing = Resolve(it->second);
+      it->second = existing;
+      PropagateAssumedInBounds(existing, assumed_in_bounds);
+      if (existing->IsDead()) {
+        new_worklist_nodes.push_back(existing);
+      }
+      return existing;
+    }
+    ArrayIndex* created;
+    if (name.empty()) {
+      XLS_ASSIGN_OR_RETURN(created, fb->MakeNode<ArrayIndex>(
+                                        loc, resolved_array, resolved_indices,
+                                        assumed_in_bounds));
+    } else {
+      XLS_ASSIGN_OR_RETURN(created, fb->MakeNodeWithName<ArrayIndex>(
+                                        loc, resolved_array, resolved_indices,
+                                        assumed_in_bounds, name));
+    }
+    entries_.emplace(std::move(key), created);
+    new_worklist_nodes.push_back(created);
+    return created;
+  }
+
+ private:
+  using IndexKey = std::variant<Node*, Bits>;
+  struct Key {
+    Node* array;
+    std::vector<IndexKey> indices;
+    bool in_bounds;
+
+    friend bool operator==(const Key& a, const Key& b) = default;
+    template <typename H>
+    friend H AbslHashValue(H h, const Key& k) {
+      return H::combine(std::move(h), k.array, k.indices, k.in_bounds);
+    }
+  };
+
+  static void PropagateAssumedInBounds(Node* existing, bool assumed_in_bounds) {
+    if (assumed_in_bounds && existing->Is<ArrayIndex>()) {
+      existing->As<ArrayIndex>()->SetAssumedInBounds();
+    }
+  }
+
+  std::vector<Node*> ResolveIndices(absl::Span<Node* const> indices) const {
+    std::vector<Node*> resolved;
+    resolved.reserve(indices.size());
+    for (Node* index : indices) {
+      resolved.push_back(Resolve(index));
+    }
+    return resolved;
+  }
+
+  static Key MakeKeyFromResolved(Node* resolved_array,
+                                 absl::Span<Node* const> resolved_indices,
+                                 bool assumed_in_bounds,
+                                 const QueryEngine& query_engine) {
+    std::vector<IndexKey> index_keys;
+    index_keys.reserve(resolved_indices.size());
+    for (Node* index : resolved_indices) {
+      if (index->Is<Literal>()) {
+        index_keys.emplace_back(index->As<Literal>()->value().bits());
+      } else {
+        index_keys.emplace_back(index);
+      }
+    }
+    const bool in_bounds =
+        assumed_in_bounds ||
+        IndicesAreDefinitelyInBounds(resolved_array->GetType(),
+                                     resolved_indices, query_engine);
+    return Key{.array = resolved_array,
+               .indices = std::move(index_keys),
+               .in_bounds = in_bounds};
+  }
+
+  absl::flat_hash_map<Key, Node*> entries_;
+  UnionFindMap<Node*, Node*> replacements_;
+};
+
+// Replaces `array_index` with `existing`, re-enqueuing `existing` if it was
+// dead before attachment.
+absl::StatusOr<SimplifyResult> ReplaceWithExistingNode(ArrayIndex* array_index,
+                                                       Node* existing) {
+  XLS_RET_CHECK_NE(existing, array_index);
+  const bool was_dead = existing->IsDead();
+  XLS_RETURN_IF_ERROR(array_index->ReplaceUsesWith(existing));
+  if (was_dead) {
+    return SimplifyResult::Replaced(existing, {existing});
+  }
+  return SimplifyResult::Replaced(existing, {});
+}
+
+// Replaces `array_index` with a cached or newly created ArrayIndex, marking it
+// `assumed_in_bounds` when already requested or provably in bounds.
+absl::StatusOr<SimplifyResult> ReplaceUsesWithArrayIndex(
+    ArrayIndex* array_index, Node* array, absl::Span<Node* const> indices,
+    bool assumed_in_bounds, const QueryEngine& query_engine,
+    ArrayIndexCache& index_cache) {
+  Node* resolved_array = index_cache.Resolve(array);
+  std::vector<Node*> resolved_indices;
+  resolved_indices.reserve(indices.size());
+  for (Node* index : indices) {
+    resolved_indices.push_back(index_cache.Resolve(index));
+  }
+  const bool effective_aib =
+      assumed_in_bounds ||
+      IndicesAreDefinitelyInBounds(resolved_array->GetType(), resolved_indices,
+                                   query_engine);
+  std::vector<Node*> new_worklist_nodes;
+  XLS_ASSIGN_OR_RETURN(
+      Node * replacement,
+      index_cache.GetOrCreate(array_index->function_base(), array_index->loc(),
+                              resolved_array, resolved_indices, effective_aib,
+                              query_engine, new_worklist_nodes));
+  XLS_RET_CHECK_NE(replacement, array_index);
+  XLS_RETURN_IF_ERROR(array_index->ReplaceUsesWith(replacement));
+  return SimplifyResult::ReplacedFromVector(replacement,
+                                            std::move(new_worklist_nodes));
+}
 
 bool IsSmallArray(Node* node) {
   return node->GetType()->IsArray() &&
@@ -248,8 +490,8 @@ bool IsSmallArray(Node* node) {
 
 // Try to simplify the given array index operation.
 absl::StatusOr<SimplifyResult> SimplifyArrayIndex(
-    ArrayIndex* array_index, const QueryEngine& query_engine,
-    int64_t opt_level) {
+    ArrayIndex* array_index, const QueryEngine& query_engine, int64_t opt_level,
+    ArrayIndexCache& index_cache) {
   // An array index with a nil index (no index operands) can be replaced by the
   // array operand:
   //
@@ -259,7 +501,13 @@ absl::StatusOr<SimplifyResult> SimplifyArrayIndex(
     VLOG(2) << absl::StrFormat("Array-index with degenerate index: %s",
                                array_index->ToString());
     XLS_RETURN_IF_ERROR(array_index->ReplaceUsesWith(array_index->array()));
-    return SimplifyResult::Changed({array_index->array()});
+    return SimplifyResult::Replaced(array_index->array(),
+                                    {array_index->array()});
+  }
+
+  if (Node* existing = index_cache.LookupOrInsert(array_index, query_engine);
+      existing != array_index) {
+    return ReplaceWithExistingNode(array_index, existing);
   }
 
   // An array-index of an array-update of the same index can be better
@@ -280,7 +528,7 @@ absl::StatusOr<SimplifyResult> SimplifyArrayIndex(
         (IndicesAreDefinitelyInBounds(array_index, query_engine) ||
          IndicesAreDefinitelyInBounds(update, query_engine))) {
       XLS_RETURN_IF_ERROR(array_index->ReplaceUsesWith(update->update_value()));
-      return SimplifyResult::Changed({});
+      return SimplifyResult::Replaced(update->update_value(), {});
     }
   }
 
@@ -344,17 +592,14 @@ absl::StatusOr<SimplifyResult> SimplifyArrayIndex(
     if (array_index->indices().size() == 1) {
       XLS_RETURN_IF_ERROR(
           array_index->ReplaceUsesWith(array->operand(operand_no)));
-      return SimplifyResult::Changed({array->operand(operand_no)});
+      return SimplifyResult::Replaced(array->operand(operand_no),
+                                      {array->operand(operand_no)});
     }
-    XLS_ASSIGN_OR_RETURN(
-        ArrayIndex * new_array_index,
-        array_index->ReplaceUsesWithNew<ArrayIndex>(
-            array->operand(operand_no), array_index->indices().subspan(1),
-            IndicesAreDefinitelyInBounds(array_index, query_engine)));
-    if (IndicesAreDefinitelyInBounds(new_array_index, query_engine)) {
-      new_array_index->SetAssumedInBounds();
-    }
-    return SimplifyResult::Changed({new_array_index});
+    return ReplaceUsesWithArrayIndex(
+        array_index, array->operand(operand_no),
+        array_index->indices().subspan(1),
+        IndicesAreDefinitelyInBounds(array_index, query_engine), query_engine,
+        index_cache);
   }
 
   // An array index which indexes into a kArray operation can be replaced with a
@@ -378,7 +623,8 @@ absl::StatusOr<SimplifyResult> SimplifyArrayIndex(
     indices.remove_prefix(1);
 
     absl::Span<Node* const> cases;
-    std::vector<Node*> new_array_indexes;
+    std::vector<Node*> index_cases;
+    std::vector<Node*> new_worklist_nodes;
     uint64_t reachable_size =
         uint64_t{1} << std::min(int64_t{63}, selector->BitCountOrDie());
     absl::Span<Node* const> reachable_operands =
@@ -386,17 +632,20 @@ absl::StatusOr<SimplifyResult> SimplifyArrayIndex(
     if (indices.empty()) {
       cases = reachable_operands;
     } else {
-      new_array_indexes.reserve(reachable_operands.size());
+      index_cases.reserve(reachable_operands.size());
       for (Node* entry : reachable_operands) {
-        XLS_ASSIGN_OR_RETURN(ArrayIndex * subindex,
-                             array_index->function_base()->MakeNode<ArrayIndex>(
-                                 array_index->loc(), entry, indices,
-                                 // NB If the original was known in bounds than
-                                 // the last n-1 indices must also be in bounds.
-                                 array_index->assumed_in_bounds()));
-        new_array_indexes.push_back(subindex);
+        XLS_ASSIGN_OR_RETURN(
+            Node * subindex,
+            index_cache.GetOrCreate(array_index->function_base(),
+                                    array_index->loc(), entry, indices,
+                                    // NB If the original was known in bounds
+                                    // then the last n-1 indices must also be in
+                                    // bounds.
+                                    array_index->assumed_in_bounds(),
+                                    query_engine, new_worklist_nodes));
+        index_cases.push_back(subindex);
       }
-      cases = absl::MakeConstSpan(new_array_indexes);
+      cases = absl::MakeConstSpan(index_cases);
     }
 
     std::optional<Node*> default_value;
@@ -409,17 +658,19 @@ absl::StatusOr<SimplifyResult> SimplifyArrayIndex(
 
     // Depending on the exact order of operations we can end up hitting a
     // one-len array here. This is really simple.
+    Node* replacement;
     if (cases.empty()) {
       XLS_RET_CHECK(default_value)
           << array_index << " of array " << array->GetType();
-      XLS_RETURN_IF_ERROR(array_index->ReplaceUsesWith(*default_value));
+      replacement = *default_value;
+      XLS_RET_CHECK_NE(replacement, array_index);
+      XLS_RETURN_IF_ERROR(array_index->ReplaceUsesWith(replacement));
     } else {
-      XLS_RETURN_IF_ERROR(
-          array_index
-              ->ReplaceUsesWithNew<Select>(selector, cases, default_value)
-              .status());
+      XLS_ASSIGN_OR_RETURN(replacement, array_index->ReplaceUsesWithNew<Select>(
+                                            selector, cases, default_value));
     }
-    return SimplifyResult::ChangedFromVector(std::move(new_array_indexes));
+    return SimplifyResult::ReplacedFromVector(replacement,
+                                              std::move(new_worklist_nodes));
   }
 
   // An array index which indexes into a kArrayConcat operation and whose first
@@ -465,14 +716,9 @@ absl::StatusOr<SimplifyResult> SimplifyArrayIndex(
               Value(UBits(index,
                           array_index->indices().front()->BitCountOrDie()))));
 
-      XLS_ASSIGN_OR_RETURN(
-          ArrayIndex * new_array_index,
-          array_index->ReplaceUsesWithNew<ArrayIndex>(
-              indexed_operand, new_indices, array_index->assumed_in_bounds()));
-      if (IndicesAreDefinitelyInBounds(new_array_index, query_engine)) {
-        new_array_index->SetAssumedInBounds();
-      }
-      return SimplifyResult::Changed({new_array_index});
+      return ReplaceUsesWithArrayIndex(
+          array_index, indexed_operand, new_indices,
+          array_index->assumed_in_bounds(), query_engine, index_cache);
     }
   }
 
@@ -490,16 +736,11 @@ absl::StatusOr<SimplifyResult> SimplifyArrayIndex(
                             array_index->indices().end());
     VLOG(2) << absl::StrFormat("Consecutive array-index operations: %s",
                                array_index->ToString());
-    XLS_ASSIGN_OR_RETURN(
-        ArrayIndex * new_array_index,
-        array_index->ReplaceUsesWithNew<ArrayIndex>(
-            operand->array(), combined_indices,
-            IndicesAreDefinitelyInBounds(operand, query_engine) &&
-                IndicesAreDefinitelyInBounds(array_index, query_engine)));
-    if (IndicesAreDefinitelyInBounds(new_array_index, query_engine)) {
-      new_array_index->SetAssumedInBounds();
-    }
-    return SimplifyResult::Changed({new_array_index});
+    return ReplaceUsesWithArrayIndex(
+        array_index, operand->array(), combined_indices,
+        IndicesAreDefinitelyInBounds(operand, query_engine) &&
+            IndicesAreDefinitelyInBounds(array_index, query_engine),
+        query_engine, index_cache);
   }
 
   // Convert an array_index of a select into a select of array_indexes:
@@ -533,22 +774,25 @@ absl::StatusOr<SimplifyResult> SimplifyArrayIndex(
                          GenericSelect::From(array_index->array()));
     std::vector<Node*> cases;
     cases.reserve(sel.cases().size());
+    std::vector<Node*> new_worklist_nodes;
     for (Node* case_value : sel.cases()) {
       XLS_ASSIGN_OR_RETURN(
-          ArrayIndex * case_array_index,
-          array_index->function_base()->MakeNode<ArrayIndex>(
-              array_index->loc(), case_value, array_index->indices(),
-              array_index->assumed_in_bounds()));
+          Node * case_array_index,
+          index_cache.GetOrCreate(
+              array_index->function_base(), array_index->loc(), case_value,
+              array_index->indices(), array_index->assumed_in_bounds(),
+              query_engine, new_worklist_nodes));
       cases.push_back(case_array_index);
     }
 
     std::optional<Node*> default_value;
     if (sel.default_value().has_value()) {
-      XLS_ASSIGN_OR_RETURN(
-          default_value,
-          array_index->function_base()->MakeNode<ArrayIndex>(
-              array_index->loc(), *sel.default_value(), array_index->indices(),
-              array_index->assumed_in_bounds()));
+      XLS_ASSIGN_OR_RETURN(default_value,
+                           index_cache.GetOrCreate(
+                               array_index->function_base(), array_index->loc(),
+                               *sel.default_value(), array_index->indices(),
+                               array_index->assumed_in_bounds(), query_engine,
+                               new_worklist_nodes));
     }
 
     XLS_ASSIGN_OR_RETURN(
@@ -556,12 +800,9 @@ absl::StatusOr<SimplifyResult> SimplifyArrayIndex(
         sel.CloneSelectLike(sel.selector(), cases, default_value));
     XLS_RETURN_IF_ERROR(array_index->ReplaceUsesWith(new_select));
 
-    std::vector<Node*> changed = std::move(cases);
-    if (default_value.has_value()) {
-      changed.push_back(*default_value);
-    }
-    changed.push_back(new_select);
-    return SimplifyResult::Changed(changed);
+    new_worklist_nodes.push_back(new_select);
+    return SimplifyResult::ReplacedFromVector(new_select,
+                                              std::move(new_worklist_nodes));
   }
 
   // If this array index operation indexes into the output of an array update
@@ -615,16 +856,11 @@ absl::StatusOr<SimplifyResult> SimplifyArrayIndex(
     // the lower dimensional update value. so
     VLOG(2) << absl::StrFormat("Array-index of array-update (case 1): %s",
                                array_index->ToString());
-    XLS_ASSIGN_OR_RETURN(
-        ArrayIndex * new_array_index,
-        array_index->ReplaceUsesWithNew<ArrayIndex>(
-            array_update->update_value(),
-            array_index->indices().subspan(array_update->indices().size()),
-            IndicesAreDefinitelyInBounds(array_index, query_engine)));
-    if (IndicesAreDefinitelyInBounds(new_array_index, query_engine)) {
-      new_array_index->SetAssumedInBounds();
-    }
-    return SimplifyResult::Changed({new_array_index});
+    return ReplaceUsesWithArrayIndex(
+        array_index, array_update->update_value(),
+        array_index->indices().subspan(array_update->indices().size()),
+        IndicesAreDefinitelyInBounds(array_index, query_engine), query_engine,
+        index_cache);
   }
 
   // Consider case (2) above, where the array_index indices are definitely not
@@ -637,6 +873,13 @@ absl::StatusOr<SimplifyResult> SimplifyArrayIndex(
       IndicesAreDefinitelyInBounds(array_index, query_engine)) {
     VLOG(2) << absl::StrFormat("Array-index of array-update (case 2): %s",
                                array_index->ToString());
+    if (Node* existing = index_cache.Lookup(
+            array_update->array_to_update(), array_index->indices(),
+            array_index->assumed_in_bounds(), query_engine,
+            /*exclude=*/array_index);
+        existing != nullptr) {
+      return ReplaceWithExistingNode(array_index, existing);
+    }
     XLS_RETURN_IF_ERROR(
         array_index->ReplaceOperandNumber(0, array_update->array_to_update()));
     return SimplifyResult::Changed({array_index});
@@ -678,20 +921,22 @@ absl::StatusOr<SimplifyResult> SimplifyArrayIndex(
         CompareNumeric(array_update->indices().front(), bounded_arr_idx,
                        Op::kEq,
                        NodeNameConcat(array_index, "_is_updated_value")));
+    std::vector<Node*> new_worklist_nodes;
     XLS_ASSIGN_OR_RETURN(
         Node * old_value_get,
-        fb->MakeNodeWithName<ArrayIndex>(
-            array_index->loc(), array_update->array_to_update(),
+        index_cache.GetOrCreate(
+            fb, array_index->loc(), array_update->array_to_update(),
             array_index->indices(), array_index->assumed_in_bounds(),
+            query_engine, new_worklist_nodes,
             NodeNameConcat(array_index, "_former_value")));
-    XLS_RETURN_IF_ERROR(
-        array_index
-            ->ReplaceUsesWithNew<PrioritySelect>(
-                index_is_updated_value,
-                absl::MakeConstSpan({array_update->update_value()}),
-                old_value_get)
-            .status());
-    return SimplifyResult::Changed({old_value_get});
+    XLS_ASSIGN_OR_RETURN(
+        Node * new_select,
+        array_index->ReplaceUsesWithNew<PrioritySelect>(
+            index_is_updated_value,
+            absl::MakeConstSpan({array_update->update_value()}),
+            old_value_get));
+    return SimplifyResult::ReplacedFromVector(new_select,
+                                              std::move(new_worklist_nodes));
   }
 
   return SimplifyResult::Unchanged();
@@ -713,7 +958,8 @@ absl::StatusOr<SimplifyResult> SimplifyArrayUpdate(
                                array_update->ToString());
     XLS_RETURN_IF_ERROR(
         array_update->ReplaceUsesWith(array_update->update_value()));
-    return SimplifyResult::Changed({array_update});
+    return SimplifyResult::Replaced(array_update->update_value(),
+                                    {array_update});
   }
 
   // An array update with the update value being an 'array index' on the to
@@ -736,7 +982,7 @@ absl::StatusOr<SimplifyResult> SimplifyArrayUpdate(
     if (indices_are_equal) {
       XLS_RETURN_IF_ERROR(
           array_update->ReplaceUsesWith(array_update->array_to_update()));
-      return SimplifyResult::Changed({});
+      return SimplifyResult::Replaced(array_update->array_to_update(), {});
     }
   }
 
@@ -804,7 +1050,8 @@ absl::StatusOr<SimplifyResult> SimplifyArrayUpdate(
 
     if (array_update->assumed_in_bounds()) {
       XLS_RETURN_IF_ERROR(array_update->ReplaceUsesWith(wrapped_value));
-      return SimplifyResult::ChangedFromVector(std::move(new_array_ops));
+      return SimplifyResult::ReplacedFromVector(wrapped_value,
+                                                std::move(new_array_ops));
     }
 
     XLS_ASSIGN_OR_RETURN(
@@ -816,7 +1063,7 @@ absl::StatusOr<SimplifyResult> SimplifyArrayUpdate(
             indices_in_bounds, absl::MakeConstSpan({wrapped_value}),
             array_update->array_to_update()));
     new_array_ops.push_back(select);
-    return SimplifyResult::ChangedFromVector(std::move(new_array_ops));
+    return SimplifyResult::ReplacedFromVector(select, std::move(new_array_ops));
   }
 
   // Try to simplify a kArray operation followed by an ArrayUpdate operation
@@ -907,7 +1154,9 @@ absl::StatusOr<SimplifyResult> SimplifyArrayUpdate(
     }
     XLS_RETURN_IF_ERROR(array_update->ReplaceUsesWith(array_to_update));
     changed_nodes.push_back(array_to_update);
-    return SimplifyResult::ChangedFromVector(std::move(changed_nodes));
+    return SimplifyResult::ReplacedFromVector(array_to_update,
+                                              std::move(changed_nodes),
+                                              /*invalidate_index_cache=*/true);
   }
 
   // Replace sequential updates which effectively update one element with a
@@ -938,7 +1187,7 @@ absl::StatusOr<SimplifyResult> SimplifyArrayUpdate(
                 new_update_indices,
                 IndicesAreDefinitelyInBounds(array_update, query_engine) &&
                     IndicesAreDefinitelyInBounds(subupdate, query_engine)));
-        return SimplifyResult::Changed({new_array_update});
+        return SimplifyResult::Replaced(new_array_update, {new_array_update});
       }
     }
   }
@@ -966,7 +1215,8 @@ absl::StatusOr<SimplifyResult> SimplifyArrayUpdate(
         XLS_RETURN_IF_ERROR(
             current->ReplaceOperandNumber(0, prev->array_to_update()));
 
-        return SimplifyResult::Changed({array_update, current});
+        return SimplifyResult::Changed({array_update, current},
+                                       /*invalidate_index_cache=*/true);
       }
       current = prev;
     }
@@ -1038,7 +1288,7 @@ absl::StatusOr<SimplifyResult> SimplifyArrayUpdate(
           array_update->ReplaceUsesWithNew<Array>(
               array_operands,
               /*element_type=*/array_operands.front()->GetType()));
-      return SimplifyResult::Changed({new_array, new_array_update});
+      return SimplifyResult::Replaced(new_array, {new_array, new_array_update});
     }
   }
   return SimplifyResult::Unchanged();
@@ -1395,7 +1645,7 @@ absl::StatusOr<SimplifyResult> SimplifyArray(Array* array,
       VLOG(3) << absl::StrFormat("  Replacing with original array %s",
                                  origin_array->ToString());
       XLS_RETURN_IF_ERROR(array->ReplaceUsesWith(origin_array));
-      return SimplifyResult::Changed({origin_array});
+      return SimplifyResult::Replaced(origin_array, {origin_array});
     }
     VLOG(3) << absl::StrFormat("  Replacing with index on origin array %s",
                                origin_array->ToString());
@@ -1406,7 +1656,7 @@ absl::StatusOr<SimplifyResult> SimplifyArray(Array* array,
     if (IndicesAreDefinitelyInBounds(array_index, query_engine)) {
       array_index->SetAssumedInBounds();
     }
-    return SimplifyResult::Changed({array_index});
+    return SimplifyResult::Replaced(array_index, {array_index});
   }
   return SimplifyResult::Unchanged();
 }
@@ -1566,10 +1816,12 @@ absl::StatusOr<SimplifyResult> SimplifyConditionalAssign(
       select->ReplaceUsesWithNew<ArrayUpdate>(array_to_update, selected_value,
                                               *idx, assumed_in_bounds));
   if (shared_original_value.has_value()) {
-    return SimplifyResult::Changed(
+    return SimplifyResult::Replaced(
+        overall_update,
         {*shared_original_value, selected_value, overall_update});
   }
-  return SimplifyResult::Changed({selected_value, overall_update});
+  return SimplifyResult::Replaced(overall_update,
+                                  {selected_value, overall_update});
 }
 
 // Simplify a select of arrays to an array of select.
@@ -1627,7 +1879,8 @@ absl::StatusOr<SimplifyResult> SimplifySelectOfArrays(Node* select) {
   // The nodes to add to the worklist are all the selected elements and the
   // newly created array node. Reuse selected_elements for this purpose.
   selected_elements.push_back(new_array);
-  return SimplifyResult::ChangedFromVector(std::move(selected_elements));
+  return SimplifyResult::ReplacedFromVector(new_array,
+                                            std::move(selected_elements));
 }
 
 // Simplify various forms of array-slice operations.
@@ -1673,7 +1926,7 @@ absl::StatusOr<SimplifyResult> SimplifyArraySlice(
       }
     }
     elements.push_back(new_array);
-    return SimplifyResult::ChangedFromVector(std::move(elements));
+    return SimplifyResult::ReplacedFromVector(new_array, std::move(elements));
   }
   return SimplifyResult::Unchanged();
 }
@@ -1771,6 +2024,7 @@ absl::StatusOr<bool> ArraySimplificationPass::RunOnFunctionBaseInternal(
     }
   }
 
+  ArrayIndexCache index_cache;
   while (!worklist.empty()) {
     VLOG(2) << "Worklist is " << worklist.size() << "/" << func->node_count()
             << " nodes for " << func->name();
@@ -1783,8 +2037,9 @@ absl::StatusOr<bool> ArraySimplificationPass::RunOnFunctionBaseInternal(
     SimplifyResult result = {.changed = false, .new_worklist_nodes = {}};
     if (node->Is<ArrayIndex>()) {
       ArrayIndex* array_index = node->As<ArrayIndex>();
-      XLS_ASSIGN_OR_RETURN(result, SimplifyArrayIndex(array_index, query_engine,
-                                                      options.opt_level));
+      XLS_ASSIGN_OR_RETURN(result,
+                           SimplifyArrayIndex(array_index, query_engine,
+                                              options.opt_level, index_cache));
     } else if (node->Is<ArrayUpdate>()) {
       XLS_ASSIGN_OR_RETURN(
           result, SimplifyArrayUpdate(node->As<ArrayUpdate>(), query_engine,
@@ -1797,6 +2052,17 @@ absl::StatusOr<bool> ArraySimplificationPass::RunOnFunctionBaseInternal(
     } else if (node->Is<ArraySlice>()) {
       XLS_ASSIGN_OR_RETURN(
           result, SimplifyArraySlice(node->As<ArraySlice>(), query_engine));
+    }
+
+    XLS_RET_CHECK(result.replacement == nullptr || result.changed);
+    XLS_RET_CHECK_NE(result.replacement, node);
+    XLS_RET_CHECK_EQ(node->IsDead(), result.replacement != nullptr);
+    if (result.invalidate_index_cache) {
+      index_cache.Clear();
+    }
+    if (result.replacement != nullptr) {
+      XLS_RETURN_IF_ERROR(
+          index_cache.RecordReplacement(node, result.replacement));
     }
 
     // Add newly changed nodes to the worklist.

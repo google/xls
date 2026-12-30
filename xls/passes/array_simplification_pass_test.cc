@@ -14,7 +14,10 @@
 
 #include "xls/passes/array_simplification_pass.h"
 
+#include <cstdint>
 #include <memory>
+#include <string>
+#include <string_view>
 #include <utility>
 
 #include "gmock/gmock.h"
@@ -49,6 +52,7 @@ namespace {
 
 using ::absl_testing::IsOkAndHolds;
 using ::testing::Each;
+using ::testing::Lt;
 using ::testing::Not;
 using ::xls::solvers::ScopedVerifyEquivalence;
 
@@ -76,6 +80,12 @@ class ArraySimplificationPassTest : public IrTestBase {
     }
 
     return changed;
+  }
+
+  absl::StatusOr<bool> RunOnce(Function* f) {
+    PassResults results;
+    return ArraySimplificationPass().RunOnFunctionBase(
+        f, OptimizationPassOptions(), &results, context_);
   }
 
   Package* GetPackage() {
@@ -2039,6 +2049,270 @@ TEST_F(ArraySimplificationPassTest, EmptyArrayDoesNotCrash) {
   EXPECT_THAT(ArraySimplificationPass().RunOnFunctionBase(
                   f, OptimizationPassOptions(), &results, context),
               IsOkAndHolds(false));
+}
+
+absl::StatusOr<Function*> BuildTwoWayDiamond(Package* p, std::string_view name,
+                                             int64_t depth) {
+  FunctionBuilder fb(name, p);
+  Type* u1 = p->GetBitsType(1);
+  Type* u2 = p->GetBitsType(2);
+  Type* arr_type = p->GetArrayType(2, p->GetArrayType(4, u2));
+  BValue cur = fb.Param("base", arr_type);
+  BValue buf = fb.Param("buf", u1);
+  BValue idx0 = fb.Literal(UBits(0, 2));
+  BValue idx1 = fb.Literal(UBits(1, 2));
+  BValue idx3 = fb.Literal(UBits(3, 2));
+  for (int64_t i = 0; i < depth; ++i) {
+    BValue pred = fb.Param("p" + std::to_string(i), u1);
+    BValue v0 = fb.Param("v0_" + std::to_string(i), u2);
+    BValue v1 = fb.Param("v1_" + std::to_string(i), u2);
+    cur = fb.Select(pred, {fb.ArrayUpdate(cur, v0, {buf, idx0}),
+                           fb.ArrayUpdate(cur, v1, {buf, idx1})});
+  }
+  return fb.BuildWithReturnValue(fb.ArrayIndex(cur, {buf, idx3}));
+}
+
+absl::StatusOr<Function*> BuildThreeWayDiamond(Package* p,
+                                               std::string_view name,
+                                               int64_t depth) {
+  FunctionBuilder fb(name, p);
+  Type* u1 = p->GetBitsType(1);
+  Type* u2 = p->GetBitsType(2);
+  Type* row_type = p->GetArrayType(4, u2);
+  Type* mat_type = p->GetArrayType(4, row_type);
+  Type* arr_type = p->GetArrayType(2, mat_type);
+  BValue cur = fb.Param("base", arr_type);
+  BValue buf = fb.Param("buf", u1);
+  BValue idx0 = fb.Literal(UBits(0, 2));
+  BValue idx1 = fb.Literal(UBits(1, 2));
+  BValue idx2 = fb.Literal(UBits(2, 2));
+  BValue idx3 = fb.Literal(UBits(3, 2));
+  for (int64_t i = 0; i < depth; ++i) {
+    BValue p_outer = fb.Param("po" + std::to_string(i), u1);
+    BValue p_inner = fb.Param("pi" + std::to_string(i), u1);
+    BValue cell = fb.Param("c" + std::to_string(i), u2);
+    BValue row0 = fb.Param("r0_" + std::to_string(i), row_type);
+    BValue row1 = fb.Param("r1_" + std::to_string(i), row_type);
+    BValue arm0 = fb.ArrayUpdate(cur, cell, {buf, idx0, idx0});
+    BValue base_mat = fb.ArrayIndex(cur, {buf});
+    BValue rebuilt_inner = fb.Array(
+        {row0, fb.ArrayIndex(cur, {buf, idx1}), fb.ArrayIndex(cur, {buf, idx2}),
+         fb.ArrayIndex(cur, {buf, idx3})},
+        row_type);
+    // Size 4 exceeds kSmallArrayLimit so splitting relies on
+    // ArrayOnlyConstIndexed.
+    BValue sel_mat = fb.Select(p_inner, {base_mat, rebuilt_inner});
+    BValue rebuilt_outer = fb.Array(
+        {row1, fb.ArrayIndex(sel_mat, {idx1}), fb.ArrayIndex(sel_mat, {idx2}),
+         fb.ArrayIndex(sel_mat, {idx3})},
+        row_type);
+    BValue arm1 = fb.ArrayUpdate(cur, rebuilt_outer, {buf});
+    cur = fb.Select(p_outer, {arm0, arm1});
+  }
+  return fb.BuildWithReturnValue(fb.ArrayIndex(cur, {buf, idx3, idx2}));
+}
+
+TEST_F(ArraySimplificationPassTest, ReconvergentSelectOfArrayUpdatesBounded) {
+  constexpr int64_t kDepth = 12;
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Function * f, BuildTwoWayDiamond(GetPackage(), TestName(), kDepth));
+  const int64_t initial_nodes = f->node_count();
+  EXPECT_THAT(RunOnce(f), IsOkAndHolds(true));
+  EXPECT_THAT(f->node_count(), Lt(initial_nodes + 12 * kDepth));
+  EXPECT_THAT(RunOnce(f), IsOkAndHolds(false));
+}
+
+TEST_F(ArraySimplificationPassTest, DeepReconvergentSelectOfArrayUpdates) {
+  constexpr int64_t kDepth = 40;
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Function * f, BuildTwoWayDiamond(GetPackage(), TestName(), kDepth));
+  const int64_t initial_nodes = f->node_count();
+  EXPECT_THAT(RunOnce(f), IsOkAndHolds(true));
+  EXPECT_THAT(f->node_count(), Lt(initial_nodes + 12 * kDepth));
+  EXPECT_THAT(RunOnce(f), IsOkAndHolds(false));
+}
+
+TEST_F(ArraySimplificationPassTest, ThreeWayReconvergentDiamondBounded) {
+  constexpr int64_t kDepth = 8;
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Function * f, BuildThreeWayDiamond(GetPackage(), TestName(), kDepth));
+  const int64_t initial_nodes = f->node_count();
+  EXPECT_THAT(RunOnce(f), IsOkAndHolds(true));
+  EXPECT_THAT(f->node_count(), Lt(initial_nodes + 40 * kDepth));
+  EXPECT_THAT(RunOnce(f), IsOkAndHolds(false));
+}
+
+TEST_F(ArraySimplificationPassTest, DeepThreeWayReconvergentDiamond) {
+  constexpr int64_t kDepth = 32;
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Function * f, BuildThreeWayDiamond(GetPackage(), TestName(), kDepth));
+  const int64_t initial_nodes = f->node_count();
+  EXPECT_THAT(RunOnce(f), IsOkAndHolds(true));
+  EXPECT_THAT(f->node_count(), Lt(initial_nodes + 40 * kDepth));
+  EXPECT_THAT(RunOnce(f), IsOkAndHolds(false));
+}
+
+TEST_F(ArraySimplificationPassTest, ReconvergentDiamondPreservesEquivalence) {
+  Package* p = GetPackage();
+  FunctionBuilder fb(TestName(), p);
+  Type* u1 = p->GetBitsType(1);
+  Type* u2 = p->GetBitsType(2);
+  Type* arr_type = p->GetArrayType(2, p->GetArrayType(4, u2));
+  BValue cur = fb.Param("base", arr_type);
+  BValue buf = fb.Param("buf", u1);
+  BValue idx0 = fb.Literal(UBits(0, 2));
+  BValue idx1 = fb.Literal(UBits(1, 2));
+  BValue idx3 = fb.Literal(UBits(3, 2));
+  for (int64_t i = 0; i < 4; ++i) {
+    BValue pred = fb.Param("p" + std::to_string(i), u1);
+    BValue v0 = fb.Param("v0_" + std::to_string(i), u2);
+    BValue v1 = fb.Param("v1_" + std::to_string(i), u2);
+    cur = fb.Select(pred, {fb.ArrayUpdate(cur, v0, {buf, idx0}),
+                           fb.ArrayUpdate(cur, v1, {buf, idx1})});
+  }
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Function * f,
+      fb.BuildWithReturnValue(fb.Tuple(
+          {fb.ArrayIndex(cur, {buf, idx0}), fb.ArrayIndex(cur, {buf, idx3})})));
+  ScopedVerifyEquivalence sve(f);
+  EXPECT_THAT(Run(f), IsOkAndHolds(true));
+}
+
+TEST_F(ArraySimplificationPassTest, DeduplicatesExistingAndLiteralArrayIndex) {
+  Package* p = GetPackage();
+  FunctionBuilder fb(TestName(), p);
+  Type* u4 = p->GetBitsType(4);
+  Type* u2 = p->GetBitsType(2);
+  BValue a = fb.Param("a", p->GetArrayType(3, u4));
+  BValue i = fb.Param("i", u2);
+  BValue d0 = fb.ArrayIndex(a, {i}, /*assumed_in_bounds=*/false);
+  BValue d1 = fb.ArrayIndex(a, {i}, /*assumed_in_bounds=*/false);
+  BValue lit_a = fb.Literal(UBits(1, 2));
+  BValue lit_b = fb.Literal(UBits(1, 2));
+  BValue c0 = fb.ArrayIndex(a, {lit_a}, /*assumed_in_bounds=*/false);
+  BValue c1 = fb.ArrayIndex(a, {lit_b}, /*assumed_in_bounds=*/false);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f,
+                           fb.BuildWithReturnValue(fb.Tuple({d0, d1, c0, c1})));
+  ScopedVerifyEquivalence sve(f);
+  EXPECT_THAT(RunOnce(f), IsOkAndHolds(true));
+  EXPECT_EQ(f->return_value()->operand(0), f->return_value()->operand(1));
+  EXPECT_EQ(f->return_value()->operand(2), f->return_value()->operand(3));
+  EXPECT_THAT(RunOnce(f), IsOkAndHolds(false));
+}
+
+TEST_F(ArraySimplificationPassTest,
+       DoesNotAliasUnprovedAssumedInBoundsArrayIndex) {
+  Package* p = GetPackage();
+  FunctionBuilder fb(TestName(), p);
+  Type* u4 = p->GetBitsType(4);
+  BValue a = fb.Param("a", p->GetArrayType(3, u4));
+  // bits[2] can be 3, which is out of bounds for size 3.
+  BValue i = fb.Param("i", p->GetBitsType(2));
+  BValue unchecked = fb.ArrayIndex(a, {i}, /*assumed_in_bounds=*/true);
+  BValue checked = fb.ArrayIndex(a, {i}, /*assumed_in_bounds=*/false);
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Function * f, fb.BuildWithReturnValue(fb.Tuple({unchecked, checked})));
+  EXPECT_THAT(RunOnce(f), IsOkAndHolds(false));
+  EXPECT_NE(f->return_value()->operand(0), f->return_value()->operand(1));
+  EXPECT_TRUE(
+      f->return_value()->operand(0)->As<ArrayIndex>()->assumed_in_bounds());
+  EXPECT_FALSE(
+      f->return_value()->operand(1)->As<ArrayIndex>()->assumed_in_bounds());
+}
+
+TEST_F(ArraySimplificationPassTest,
+       MergesProvablyInBoundsAndPreservesAssumedInBounds) {
+  for (bool assumed_first : {false, true}) {
+    std::unique_ptr<VerifiedPackage> owned = CreatePackage();
+    Package* p = owned.get();
+    FunctionBuilder fb(std::string(TestName()) + (assumed_first ? "_t" : "_f"),
+                       p);
+    Type* u4 = p->GetBitsType(4);
+    BValue a = fb.Param("a", p->GetArrayType(4, u4));
+    // bits[2] is always strictly less than 4.
+    BValue i = fb.Param("i", p->GetBitsType(2));
+    BValue first = fb.ArrayIndex(a, {i}, assumed_first);
+    BValue second = fb.ArrayIndex(a, {i}, !assumed_first);
+    XLS_ASSERT_OK_AND_ASSIGN(
+        Function * f, fb.BuildWithReturnValue(fb.Tuple({first, second})));
+    ScopedVerifyEquivalence sve(f);
+    PassResults results;
+    OptimizationContext context;
+    EXPECT_THAT(ArraySimplificationPass().RunOnFunctionBase(
+                    f, OptimizationPassOptions(), &results, context),
+                IsOkAndHolds(true));
+    EXPECT_EQ(f->return_value()->operand(0), f->return_value()->operand(1));
+    EXPECT_TRUE(
+        f->return_value()->operand(0)->As<ArrayIndex>()->assumed_in_bounds());
+  }
+}
+
+TEST_F(ArraySimplificationPassTest,
+       InvalidatesCacheAcrossInPlaceArrayUpdateHoist) {
+  Package* p = GetPackage();
+  FunctionBuilder fb(TestName(), p);
+  Type* u4 = p->GetBitsType(4);
+  BValue v0 = fb.Param("v0", u4);
+  BValue v1 = fb.Param("v1", u4);
+  BValue v2 = fb.Param("v2", u4);
+  BValue v3 = fb.Param("v3", u4);
+  BValue v4 = fb.Param("v4", u4);
+  BValue arr = fb.Array({v0, v1, v2, v3}, u4);
+  BValue upd = fb.ArrayUpdate(arr, v4, {fb.Literal(UBits(1, 2))});
+  BValue r0 = fb.ArrayIndex(upd, {fb.Literal(UBits(1, 2))});
+  BValue r1 = fb.ArrayIndex(upd, {fb.Literal(UBits(2, 2))});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f,
+                           fb.BuildWithReturnValue(fb.Tuple({upd, r0, r1})));
+  ScopedVerifyEquivalence sve(f);
+  EXPECT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value()->operand(1), m::Param("v4"));
+  EXPECT_THAT(f->return_value()->operand(2), m::Param("v2"));
+}
+
+TEST_F(ArraySimplificationPassTest,
+       InvalidatesCacheAcrossOverwrittenUpdateChainBypass) {
+  Package* p = GetPackage();
+  FunctionBuilder fb(TestName(), p);
+  Type* u4 = p->GetBitsType(4);
+  BValue base = fb.Param("base", p->GetArrayType(3, u4));
+  BValue v1 = fb.Param("v1", u4);
+  BValue v2 = fb.Param("v2", u4);
+  BValue v3 = fb.Param("v3", u4);
+  BValue x = fb.Param("x", p->GetBitsType(2));
+  BValue idx0 = fb.Literal(UBits(0, 2));
+  BValue idx1 = fb.Literal(UBits(1, 2));
+  BValue prev = fb.ArrayUpdate(base, v1, {idx0});
+  BValue current = fb.ArrayUpdate(prev, v2, {idx1});
+  BValue outer = fb.ArrayUpdate(current, v3, {idx0});
+  // Read of current[0] simplifies past current to v1 via in-place operand
+  // update, leaving current with a single user (outer) so outer can bypass
+  // prev in place.
+  BValue read_current_0 = fb.ArrayIndex(current, {idx0});
+  BValue read_outer_x = fb.ArrayIndex(outer, {x});
+  XLS_ASSERT_OK_AND_ASSIGN(
+      Function * f,
+      fb.BuildWithReturnValue(fb.Tuple({read_current_0, outer, read_outer_x})));
+  ScopedVerifyEquivalence sve(f);
+  EXPECT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value()->operand(0), m::Param("v1"));
+}
+
+TEST_F(ArraySimplificationPassTest, SharedIdenticalSelectCasesReuseArrayIndex) {
+  Package* p = GetPackage();
+  FunctionBuilder fb(TestName(), p);
+  Type* u4 = p->GetBitsType(4);
+  BValue a = fb.Param("a", p->GetArrayType(3, u4));
+  BValue pred = fb.Param("pred", p->GetBitsType(1));
+  BValue i = fb.Param("i", p->GetBitsType(2));
+  BValue sel = fb.Select(pred, {a, a});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f,
+                           fb.BuildWithReturnValue(fb.ArrayIndex(sel, {i})));
+  const int64_t initial_nodes = f->node_count();
+  ScopedVerifyEquivalence sve(f);
+  EXPECT_THAT(RunOnce(f), IsOkAndHolds(true));
+  // Only one ArrayIndex and one replacement Select should be created.
+  EXPECT_EQ(f->node_count(), initial_nodes + 2);
+  EXPECT_EQ(f->return_value()->operand(1), f->return_value()->operand(2));
 }
 
 void IrFuzzArraySimplification(FuzzPackageWithArgs fuzz_package_with_args) {
