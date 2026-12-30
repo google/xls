@@ -821,6 +821,21 @@ TEST_F(ArraySimplificationPassTest, ChainedArrayUpdate) {
                   /*indices=*/{m::Param("x"), m::Param("y"), m::Param("z")}));
 }
 
+TEST_F(ArraySimplificationPassTest, ArrayUpdateOfArrayUpdateWithNoIndices) {
+  Package* p = GetPackage();
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, ParseFunction(R"(
+ fn func(a: bits[32][2], b: bits[32][2], i: bits[1], v: bits[32]) -> bits[32][2] {
+  replaced: bits[32][2] = array_update(a, b, indices=[])
+  ret update: bits[32][2] = array_update(replaced, v, indices=[i])
+ }
+  )",
+                                                       p));
+  ScopedVerifyEquivalence sve(f);
+  ASSERT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(), m::ArrayUpdate(m::Param("b"), m::Param("v"),
+                                                /*indices=*/{m::Param("i")}));
+}
+
 TEST_F(ArraySimplificationPassTest, ChainedArrayUpdateOutOfBoundsSubupdate) {
   Package* p = GetPackage();
   XLS_ASSERT_OK_AND_ASSIGN(Function * f, ParseFunction(R"(

@@ -1081,6 +1081,11 @@ FlattenArrayUpdateChain(ArrayUpdate* array_update,
   bool has_unknown_indices = false;
   bool has_intermediates_with_multiple_uses = false;
   while (true) {
+    if (current->indices().empty()) {
+      // An update with no indices replaces the whole array, so it ends the
+      // chain; it is simplified to its update value separately.
+      break;
+    }
     Node* index = current->indices().back();
     absl::Span<Node* const> index_prefix =
         current->indices().subspan(0, current->indices().size() - 1);
