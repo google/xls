@@ -34,6 +34,13 @@ class StripCommentsMainTest(absltest.TestCase):
     self.assertNotIn('//', output)
     self.assertNotEqual(original_text, output)
 
+  def test_block_comment_separates_tokens(self):
+    f = self.create_tempfile(content='fn/**/f() { /* outer /* nested */ */ }')
+    output = subp.check_output(
+        [_STRIP_COMMENTS_MAIN_PATH, f.full_path], encoding='utf-8'
+    )
+    self.assertEqual(output, 'fn f() {   }')
+
   def test_unterminated_string(self):
     original = '"'
     f = self.create_tempfile(content=original)

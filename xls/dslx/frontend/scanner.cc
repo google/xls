@@ -320,15 +320,36 @@ absl::StatusOr<Token> Scanner::ScanIdentifierOrKeyword(char startc,
   return Token(TokenKind::kIdentifier, span, std::move(s));
 }
 
-std::optional<CommentData> Scanner::TryPopComment(bool allow_multiline) {
-  const Pos start_pos = GetPos();
-  if (!AtEof() && PeekChar() == '/' && PeekChar2OrNull() == '/') {
-    DropChar(2);
-    Token token = PopComment(start_pos, allow_multiline);
-    CHECK(token.GetValue().has_value());
-    return CommentData{.span = token.span(), .text = token.GetValue().value()};
+absl::StatusOr<std::optional<Token>> Scanner::TryPopComment(
+    bool allow_multiline) {
+  if (AtEof() || PeekChar() != '/') {
+    return std::nullopt;
   }
-  return std::nullopt;
+  const Pos start_pos = GetPos();
+  if (PeekChar2OrNull() == '/') {
+    DropChar(2);
+    return PopComment(start_pos, allow_multiline);
+  }
+  if (PeekChar2OrNull() != '*') {
+    return std::nullopt;
+  }
+
+  const int64_t start = index_;
+  DropChar(2);
+  int64_t depth = 1;
+  while (!AtEof()) {
+    char c = PopChar();
+    if (c == '/' && TryDropChar('*')) {
+      ++depth;
+    } else if (c == '*' && TryDropChar('/')) {
+      if (--depth == 0) {
+        return Token(TokenKind::kBlockComment, Span(start_pos, GetPos()),
+                     text_.substr(start, index_ - start));
+      }
+    }
+  }
+  return ScanErrorStatus(Span(start_pos, GetPos()),
+                         "Unterminated block comment");
 }
 
 absl::StatusOr<std::optional<Token>> Scanner::TryPopWhitespaceOrComment() {
@@ -340,12 +361,7 @@ absl::StatusOr<std::optional<Token>> Scanner::TryPopWhitespaceOrComment() {
     XLS_ASSIGN_OR_RETURN(Token token, PopWhitespace(start_pos));
     return token;
   }
-  if (PeekChar() == '/' && PeekChar2OrNull() == '/') {
-    DropChar(2);
-    Token token = PopComment(start_pos, /* allow_multiline= */ false);
-    return token;
-  }
-  return std::nullopt;
+  return TryPopComment(/*allow_multiline=*/false);
 }
 
 absl::StatusOr<Token> Scanner::ScanString(const Pos& start_pos) {
@@ -488,8 +504,13 @@ absl::StatusOr<Token> Scanner::Pop() {
           !AtCharEof() && !(GetPos().colno() == 0 || PeekChar() == '\n');
       DropLeadingWhitespace();
 
-      if (std::optional<CommentData> comment = TryPopComment(allow_multiline)) {
-        comments_.push_back(std::move(comment).value());
+      XLS_ASSIGN_OR_RETURN(std::optional<Token> comment,
+                           TryPopComment(allow_multiline));
+      if (comment.has_value()) {
+        comments_.push_back(
+            {.span = comment->span(),
+             .text = comment->GetValue().value(),
+             .is_block = comment->kind() == TokenKind::kBlockComment});
       } else {
         // Dropped whitespace and not seeing a comment, good to go scan a token.
         break;

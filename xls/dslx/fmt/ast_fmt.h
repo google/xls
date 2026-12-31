@@ -206,16 +206,15 @@ class Formatter {
   // keep-sorted end
 
   Pos AdvanceAfterItem(const Pos& item_limit, bool is_verbatim,
-                       std::vector<DocRef>& pieces,
-                       std::optional<Span> last_comment_span);
+                       std::optional<Pos> next_start,
+                       std::vector<DocRef>& pieces);
   DocRef Format(const Expr* n);
   DocRef Format(const TypeAnnotation* n);
   DocRef FormatBreakBody(const Array& n);
   DocRef FormatBreakRest(const StructInstance& n);
   Pos FormatCollectInlineComments(const Pos& prev_limit,
-                                  const Pos& last_entity_pos,
-                                  std::vector<DocRef>& pieces,
-                                  std::optional<Span> last_comment_span);
+                                  std::optional<Pos> next_start,
+                                  std::vector<DocRef>& pieces);
   std::optional<DocRef> FormatCommentsNested(const Pos start, const Pos limit);
   DocRef FormatConditionalMultiline(const Conditional& n);
   DocRef FormatExprOrType(const ExprOrType& n);

@@ -284,7 +284,7 @@ class Scanner {
   absl::StatusOr<Token> PopWhitespace(const Pos& start_pos);
 
   // Attempts to pop a comment and, if successful, returns the comment data.
-  std::optional<CommentData> TryPopComment(bool allow_multiline);
+  absl::StatusOr<std::optional<Token>> TryPopComment(bool allow_multiline);
 
   // Attempts to pop either whitespace (as a token) or a comment (as a token) at
   // the current character stream position. If the character stream is

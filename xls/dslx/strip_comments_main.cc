@@ -60,7 +60,10 @@ absl::StatusOr<std::string> RealMain(const std::filesystem::path& path,
   std::stringstream ss;
   while (!s.AtEof()) {
     XLS_ASSIGN_OR_RETURN(Token t, s.Pop());
-    if (t.kind() != TokenKind::kComment) {
+    if (t.kind() == TokenKind::kBlockComment) {
+      // Keep tokens on either side of the comment separate.
+      ss << ' ';
+    } else if (t.kind() != TokenKind::kComment) {
       ss << t.ToString();
     }
   }

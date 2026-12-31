@@ -79,6 +79,7 @@ std::string ToHighlightStr(const Token& t) {
       return HandleKeyword(t.ToString());
     case TokenKind::kNumber:
       return HandleNumber(t.ToString());
+    case TokenKind::kBlockComment:
     case TokenKind::kComment:
       return HandleComment(t.ToString());
     case TokenKind::kIdentifier: {

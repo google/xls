@@ -46,8 +46,9 @@ language features. The full code is in
 
 ## Comments
 
-Just as in languages like Rust/C++, comments start with `//` and last through
-the end of the line.
+Line comments start with `//` and continue to the end of the line. Block comments
+start with `/*` and end with `*/`. They can span multiple lines and nest inside
+other block comments.
 
 ## DSLX Keywords
 

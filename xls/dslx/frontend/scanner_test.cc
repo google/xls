@@ -45,6 +45,36 @@ absl::StatusOr<std::vector<Token>> ToTokens(std::string text) {
 
 }  // namespace
 
+TEST(ScannerTest, BlockComments) {
+  FileTable file_table;
+  Scanner scanner(file_table, Fileno(0), "a/* outer\n/* inner */ */b/**//c");
+  XLS_ASSERT_OK_AND_ASSIGN(auto tokens, scanner.PopAll());
+  ASSERT_EQ(tokens.size(), 4);
+  EXPECT_TRUE(tokens[0].IsIdentifier("a"));
+  EXPECT_TRUE(tokens[1].IsIdentifier("b"));
+  EXPECT_EQ(tokens[1].span().start(), Pos(Fileno(0), 1, 14));
+  EXPECT_EQ(tokens[2].kind(), TokenKind::kSlash);
+  EXPECT_TRUE(tokens[3].IsIdentifier("c"));
+  ASSERT_EQ(scanner.comments().size(), 2);
+  EXPECT_EQ(scanner.comments()[0].text, "/* outer\n/* inner */ */");
+  EXPECT_EQ(scanner.comments()[1].text, "/**/");
+}
+
+TEST(ScannerTest, BlockCommentToken) {
+  FileTable file_table;
+  Scanner scanner(file_table, Fileno(0), "/* // */",
+                  /*include_whitespace_and_comments=*/true);
+  XLS_ASSERT_OK_AND_ASSIGN(Token token, scanner.Pop());
+  EXPECT_EQ(token.ToString(), "/* // */");
+  EXPECT_TRUE(scanner.AtEof());
+}
+
+TEST(ScannerTest, UnterminatedBlockComment) {
+  EXPECT_THAT(ToTokens("/* outer /* inner */"),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Unterminated block comment")));
+}
+
 TEST(ScannerTest, SimpleTokens) {
   XLS_ASSERT_OK_AND_ASSIGN(std::vector<Token> tokens, ToTokens("+ - ++ << >>"));
   ASSERT_EQ(5, tokens.size());
