@@ -187,12 +187,18 @@ class ChannelQueueManager {
   // Returns the queue associated with the channel with the given
   // ID/name. Returns an error if no such channel exists.
   absl::StatusOr<ChannelQueue*> GetQueueById(int64_t channel_id);
-  absl::StatusOr<ChannelQueue*> GetQueueByName(std::string_view name,
-                                               std::string_view proc_name = "");
+  // For proc-scoped channels, `direction` disambiguates distinct bindings
+  // with the same name in `proc_name`.
+  absl::StatusOr<ChannelQueue*> GetQueueByName(
+      std::string_view name, std::string_view proc_name = "",
+      std::optional<ChannelDirection> direction = std::nullopt);
 
-  // Return the queue associated with the boundary channel with the given name.
-  // For proc-scoped channels, boundary channels are scoped to the top proc.
-  absl::StatusOr<ChannelQueue*> GetBoundaryQueueByName(std::string_view name);
+  // Returns the queue for `name` in the elaborated top proc. Use `direction`
+  // to disambiguate same-name interfaces bound to distinct channels. For
+  // package-scoped channels, the name alone identifies the queue.
+  absl::StatusOr<ChannelQueue*> GetBoundaryQueueByName(
+      std::string_view name,
+      std::optional<ChannelDirection> direction = std::nullopt);
 
   const ProcElaboration& elaboration() const { return elaboration_; }
   Package* package() const { return elaboration_.package(); }

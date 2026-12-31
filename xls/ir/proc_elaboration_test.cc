@@ -34,6 +34,8 @@
 #include "xls/ir/channel_ops.h"
 #include "xls/ir/function_builder.h"
 #include "xls/ir/ir_test_base.h"
+#include "xls/ir/node.h"
+#include "xls/ir/nodes.h"
 #include "xls/ir/package.h"
 #include "xls/ir/proc.h"
 #include "xls/ir/proc_instantiation.h"
@@ -141,6 +143,9 @@ TEST_F(ElaborationTest, SingleProcMultipleChannels) {
   EXPECT_EQ(elab.channel_instances()[0]->channel->name(), "leaf_ch0");
   EXPECT_THAT(elab.top()->GetChannelInstance("leaf_ch0"),
               IsOkAndHolds(elab.channel_instances()[0]));
+  EXPECT_THAT(
+      elab.top()->GetChannelInstance("leaf_ch0", ChannelDirection::kSend),
+      StatusIs(absl::StatusCode::kNotFound));
   EXPECT_EQ(elab.channel_instances()[1]->channel->name(), "leaf_ch1");
   EXPECT_THAT(elab.top()->GetChannelInstance("leaf_ch1"),
               IsOkAndHolds(elab.channel_instances()[1]));
@@ -149,6 +154,41 @@ TEST_F(ElaborationTest, SingleProcMultipleChannels) {
               IsOkAndHolds(elab.channel_instances()[2]));
 
   EXPECT_EQ(elab.ToString(), "foo<leaf_ch0, leaf_ch1, leaf_ch2>");
+}
+
+TEST_F(ElaborationTest, OppositeDirectionInterfacesWithSameName) {
+  auto p = CreatePackage();
+  ProcBuilder pb(NewStyleProc(), "extend", p.get());
+  BReceiveChannel input = pb.AddInputChannel("data", p->GetBitsType(8));
+  BSendChannel output = pb.AddOutputChannel("data", p->GetBitsType(16));
+  BValue receive = pb.Receive(input, pb.AfterAll({}));
+  BValue send = pb.Send(output, pb.TupleIndex(receive, 0),
+                        pb.ZeroExtend(pb.TupleIndex(receive, 1), 16));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * top, pb.Build());
+  EXPECT_EQ(receive.node()->As<Receive>()->GetPayloadType(), input.GetType());
+  EXPECT_EQ(send.node()->As<Send>()->GetPayloadType(), output.GetType());
+
+  XLS_ASSERT_OK_AND_ASSIGN(ProcElaboration elab,
+                           ProcElaboration::Elaborate(top));
+  ChannelInstance* input_instance =
+      elab.top()->GetChannelBinding(input.channel_interface()).instance;
+  ChannelInstance* output_instance =
+      elab.top()->GetChannelBinding(output.channel_interface()).instance;
+  EXPECT_NE(input_instance, output_instance);
+  EXPECT_THAT(
+      elab.top()->GetChannelInstance("data", ChannelDirection::kReceive),
+      IsOkAndHolds(input_instance));
+  EXPECT_THAT(elab.top()->GetChannelInstance("data", ChannelDirection::kSend),
+              IsOkAndHolds(output_instance));
+  auto ambiguous =
+      StatusIs(absl::StatusCode::kInvalidArgument, HasSubstr("ambiguous"));
+  EXPECT_THAT(elab.top()->GetChannelInstance("data"), ambiguous);
+  EXPECT_THAT(elab.GetChannelInstance("data", "extend"), ambiguous);
+  EXPECT_THAT(elab.GetChannelInstance("data", *elab.top()->path()), ambiguous);
+  EXPECT_THAT(elab.GetInstancesOfChannelInterface(input.channel_interface()),
+              ElementsAre(input_instance));
+  EXPECT_THAT(elab.GetInstancesOfChannelInterface(output.channel_interface()),
+              ElementsAre(output_instance));
 }
 
 TEST_F(ElaborationTest, ProcInstantiatingProc) {
@@ -173,8 +213,14 @@ TEST_F(ElaborationTest, ProcInstantiatingProc) {
   EXPECT_EQ(elab.top()->channels().size(), 1);
 
   EXPECT_THAT(elab.GetProcInstance("top_proc"), IsOkAndHolds(elab.top()));
+  ChannelInstance* declared_channel = elab.top()->channels().front().get();
   EXPECT_THAT(elab.GetChannelInstance("the_ch", "top_proc"),
-              IsOkAndHolds(elab.top()->channels().front().get()));
+              IsOkAndHolds(declared_channel));
+  EXPECT_THAT(elab.top()->GetChannelInstance("the_ch", ChannelDirection::kSend),
+              IsOkAndHolds(declared_channel));
+  EXPECT_THAT(
+      elab.top()->GetChannelInstance("the_ch", ChannelDirection::kReceive),
+      IsOkAndHolds(declared_channel));
 
   EXPECT_TRUE(elab.IsTopInterfaceChannel(
       elab.GetChannelInstance("in_ch", "top_proc").value()));
@@ -407,6 +453,12 @@ TEST_F(ElaborationTest, ElaborateOldStyleMultiprocNetwork) {
   EXPECT_EQ(elab.channel_instances().size(), 3);
   EXPECT_EQ(elab.GetInstances(ch1).size(), 1);
   EXPECT_EQ(elab.GetInstances(ch1).front()->channel, ch1);
+  EXPECT_THAT(elab.GetInstances(proc1).front()->GetChannelInstance(
+                  "ch1", ChannelDirection::kSend),
+              IsOkAndHolds(elab.GetInstances(ch1).front()));
+  EXPECT_THAT(elab.GetInstances(proc2).front()->GetChannelInstance(
+                  "ch1", ChannelDirection::kReceive),
+              IsOkAndHolds(elab.GetInstances(ch1).front()));
   EXPECT_EQ(elab.GetInstances(ch2).size(), 1);
   EXPECT_EQ(elab.GetInstances(ch2).front()->channel, ch2);
   EXPECT_EQ(elab.GetInstances(ch3).size(), 1);

@@ -67,12 +67,12 @@ void RecordAssertion(InstanceContext* thiz, const char* msg,
 
 bool QueueReceiveWrapper(InstanceContext* thiz, int64_t queue_index,
                          uint8_t* buffer) {
-  return thiz->channel_queues[queue_index]->ReadRaw(buffer);
+  return thiz->channel_queues[queue_index].receive->ReadRaw(buffer);
 }
 
 void QueueSendWrapper(InstanceContext* thiz, int64_t queue_index,
                       const uint8_t* data) {
-  thiz->channel_queues[queue_index]->WriteRaw(data);
+  thiz->channel_queues[queue_index].send->WriteRaw(data);
 }
 
 void RecordActiveNextValue(InstanceContext* thiz, int64_t state_element_idx,

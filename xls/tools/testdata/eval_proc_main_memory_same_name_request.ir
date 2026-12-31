@@ -1,0 +1,29 @@
+package same_name_ram_request
+
+// The RAM rewrite configuration binds its queues to this proc by name.
+top proc __eval_proc_main_test_memory__test_proc_0_next<
+    mem_req: bits[32] in,
+    mem_req: (bits[2], bits[32], (), (), bits[1], bits[1]) out,
+    mem_resp: (bits[32]) in,
+    mem_write_completion: () in,
+    result: bits[32] out>() {
+  chan_interface mem_req(direction=receive, kind=streaming, strictness=total_order)
+  chan_interface mem_req(direction=send, kind=streaming, strictness=total_order)
+  chan_interface mem_resp(direction=receive, kind=streaming, strictness=total_order)
+  chan_interface mem_write_completion(direction=receive, kind=streaming, strictness=total_order)
+  chan_interface result(direction=send, kind=streaming, strictness=total_order)
+
+  start: token = after_all()
+  input: (token, bits[32]) = receive(start, channel=mem_req)
+  received: token = tuple_index(input, index=0)
+  data: bits[32] = tuple_index(input, index=1)
+  address: bits[2] = literal(value=0)
+  mask: () = tuple()
+  write_enable: bits[1] = literal(value=1)
+  read_enable: bits[1] = literal(value=0)
+  request: (bits[2], bits[32], (), (), bits[1], bits[1]) = tuple(address, data, mask, mask, write_enable, read_enable)
+  sent: token = send(received, request, channel=mem_req)
+  completion: (token, ()) = receive(sent, channel=mem_write_completion)
+  completed: token = tuple_index(completion, index=0)
+  done: token = send(completed, data, channel=result)
+}

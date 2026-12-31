@@ -95,9 +95,9 @@ absl::StatusOr<MultipleChannelOps> FindMultipleChannelOps(
     for (Node* node : proc_instance->proc()->nodes()) {
       if (node->Is<Send>()) {
         Send* send = node->As<Send>();
-        XLS_ASSIGN_OR_RETURN(
-            ChannelInstance * channel_instance,
-            proc_instance->GetChannelInstance(send->channel_name()));
+        XLS_ASSIGN_OR_RETURN(ChannelInstance * channel_instance,
+                             proc_instance->GetChannelInstance(
+                                 send->channel_name(), send->direction()));
         channel_sends[channel_instance->channel].insert(send);
         send_channels[send].insert(channel_instance->channel);
       }
@@ -105,7 +105,8 @@ absl::StatusOr<MultipleChannelOps> FindMultipleChannelOps(
         Receive* receive = node->As<Receive>();
         XLS_ASSIGN_OR_RETURN(
             ChannelInstance * channel_instance,
-            proc_instance->GetChannelInstance(receive->channel_name()));
+            proc_instance->GetChannelInstance(receive->channel_name(),
+                                              receive->direction()));
         channel_receives[channel_instance->channel].insert(receive);
         receive_channels[receive].insert(channel_instance->channel);
       }
