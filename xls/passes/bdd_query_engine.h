@@ -182,7 +182,7 @@ class BddQueryEngine
   absl::Status MergeWithGiven(BddVector& info,
                               const BddVector& given) const override;
 
-  void OnNodeDeleted(Node* node) override;
+  bool OnNodeDeleted(Node* node) override;
   void OnFunctionBaseChanged() override;
 
   absl::Status PerformGarbageCollection() override;
@@ -259,7 +259,7 @@ class BddQueryEngine
   }
 
   void EraseFromBddToBitLocs(const BddTree& tree) const;
-  void EraseBitVariablesFor(NodeRef node) const;
+  bool EraseBitVariablesFor(NodeRef node) const;
 
   // The maximum complexity of an expression in the BDD before truncating.
   int64_t complexity_limit_;

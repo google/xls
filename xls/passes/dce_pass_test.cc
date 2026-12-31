@@ -14,6 +14,7 @@
 
 #include "xls/passes/dce_pass.h"
 
+#include <cstdint>
 #include <string_view>
 #include <utility>
 
@@ -33,8 +34,10 @@
 #include "xls/ir/ir_matcher.h"
 #include "xls/ir/ir_test_base.h"
 #include "xls/ir/value.h"
+#include "xls/passes/bdd_query_engine.h"
 #include "xls/passes/optimization_pass.h"
 #include "xls/passes/pass_base.h"
+#include "xls/passes/query_engine.h"
 
 namespace xls {
 namespace {
@@ -198,6 +201,50 @@ TEST_F(DeadCodeEliminationPassTest, SideEffectingInvokeNotRemoved) {
   EXPECT_THAT(p->GetFunctionBases(),
               UnorderedElementsAre(m::Function("side_effecting"),
                                    m::Function("invoker")));
+}
+
+class CountingBddQueryEngine : public BddQueryEngine {
+ public:
+  using BddQueryEngine::BddQueryEngine;
+
+  int64_t gc_count() const { return gc_count_; }
+
+ protected:
+  absl::Status PerformGarbageCollection() override {
+    ++gc_count_;
+    return BddQueryEngine::PerformGarbageCollection();
+  }
+
+ private:
+  int64_t gc_count_ = 0;
+};
+
+TEST_F(DeadCodeEliminationPassTest, OnlyCollectsGarbageForMutatedFunction) {
+  auto p = CreatePackage();
+  FunctionBuilder fb1("f1", p.get());
+  BValue x = fb1.Param("x", p->GetBitsType(4));
+  fb1.Add(x, x);  // Dead node to trigger DCE.
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f1, fb1.BuildWithReturnValue(x));
+
+  FunctionBuilder fb2("f2", p.get());
+  BValue y = fb2.Param("y", p->GetBitsType(4));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f2, fb2.BuildWithReturnValue(y));
+
+  OptimizationContext context;
+  auto* qe1 = context.SharedQueryEngine<CountingBddQueryEngine>(
+      f1, BddQueryEngine::kDefaultComplexityLimit);
+  auto* qe2 = context.SharedQueryEngine<CountingBddQueryEngine>(
+      f2, BddQueryEngine::kDefaultComplexityLimit);
+  // Query both engines so both have needs_gc_ set.
+  ASSERT_TRUE(qe1->GetBddNode(TreeBitLocation(x.node(), 0)).has_value());
+  ASSERT_TRUE(qe2->GetBddNode(TreeBitLocation(y.node(), 0)).has_value());
+
+  PassResults results;
+  EXPECT_THAT(DeadCodeEliminationPass().RunOnFunctionBase(
+                  f1, OptimizationPassOptions(), &results, context),
+              IsOkAndHolds(true));
+  EXPECT_EQ(qe1->gc_count(), 1);
+  EXPECT_EQ(qe2->gc_count(), 0);
 }
 
 void IrFuzzDeadCodeElimination(FuzzPackageWithArgs fuzz_package_with_args) {

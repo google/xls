@@ -1389,25 +1389,32 @@ void BddQueryEngine::EraseFromBddToBitLocs(const BddTree& tree) const {
   }
 }
 
-void BddQueryEngine::EraseBitVariablesFor(NodeRef node) const {
+bool BddQueryEngine::EraseBitVariablesFor(NodeRef node) const {
   if (bit_variables_.empty()) {
-    return;
+    return false;
   }
   if (auto bit_it = bit_variables_.find(node); bit_it != bit_variables_.end()) {
     for (const auto& [_, bdd_node] : bit_it->second) {
       bdd_to_bit_locs_.erase(bdd_node);
     }
     bit_variables_.erase(bit_it);
+    return true;
   }
+  return false;
 }
 
-void BddQueryEngine::OnNodeDeleted(Node* node) {
+bool BddQueryEngine::OnNodeDeleted(Node* node) {
+  bool pruned = false;
   const NodeRef node_ref(node);
   if (auto it = node_variables_.find(node_ref); it != node_variables_.end()) {
     EraseFromBddToBitLocs(*it->second);
     node_variables_.erase(it);
+    pruned = true;
   }
-  EraseBitVariablesFor(node_ref);
+  if (EraseBitVariablesFor(node_ref)) {
+    pruned = true;
+  }
+  return pruned;
 }
 
 void BddQueryEngine::OnFunctionBaseChanged() {

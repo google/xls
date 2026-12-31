@@ -624,6 +624,12 @@ absl::StatusOr<std::vector<BddNodeIndex>> BinaryDecisionDiagram::GarbageCollect(
   if (static_cast<double>(cnt_live) / nodes_size_ >= gc_threshold ||
       cnt_live == nodes_size_) {
     VLOG(2) << "Skipping GC because insufficient dead nodes found.";
+    // Advance the watermark so callers gating GC on growth since the last GC
+    // attempt do not repeatedly mark-and-abort. The entry guard above returns
+    // early without updating `prev_nodes_size_`, so thrashing callers cannot
+    // ratchet this forward; the next full check runs once `nodes_size_` grows
+    // by another `1 / gc_threshold` factor (2x at default 0.5).
+    prev_nodes_size_ = nodes_size_;
     return std::vector<BddNodeIndex>();
   }
 

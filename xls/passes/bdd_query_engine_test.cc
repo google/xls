@@ -24,6 +24,7 @@
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "absl/container/btree_map.h"
+#include "absl/status/status.h"
 #include "xls/common/logging/scoped_vlog_level.h"
 #include "xls/common/status/matchers.h"
 #include "xls/data_structures/binary_decision_diagram.h"
@@ -40,7 +41,9 @@
 #include "xls/ir/nodes.h"
 #include "xls/ir/op.h"
 #include "xls/ir/package.h"
+#include "xls/ir/proc.h"
 #include "xls/ir/ternary.h"
+#include "xls/ir/value.h"
 #include "xls/passes/predicate_state.h"
 #include "xls/passes/query_engine.h"
 #include "xls/solvers/prover_matchers.h"
@@ -881,6 +884,57 @@ TEST_F(BddQueryEngineTest, GarbageCollectReclaimsSaturatedBitVariables) {
             live_sat_bit);
   EXPECT_THAT(query_engine.GetTreeBitLocation(*live_sat_bit),
               testing::Optional(TreeBitLocation(live_add.node(), 3)));
+}
+
+class CountingBddQueryEngine : public BddQueryEngine {
+ public:
+  using BddQueryEngine::BddQueryEngine;
+
+  int64_t gc_count() const { return gc_count_; }
+
+ protected:
+  absl::Status PerformGarbageCollection() override {
+    ++gc_count_;
+    return BddQueryEngine::PerformGarbageCollection();
+  }
+
+ private:
+  int64_t gc_count_ = 0;
+};
+
+TEST_F(BddQueryEngineTest, SkipsGcOnUncachedDeletionsAndOperandRemovals) {
+  auto p = CreatePackage();
+  ProcBuilder pb(TestName(), p.get());
+  BValue st = pb.StateRead(pb.StateElement("st", Value(UBits(0, 4))));
+  BValue pred = pb.Literal(UBits(1, 1));
+  BValue next_val = pb.Add(st, st);
+  BValue next = pb.Next(st, next_val, pred);
+  BValue uncached_dead = pb.Add(st, pb.Literal(UBits(1, 4)));
+  BValue cached_dead = pb.Add(st, pb.Literal(UBits(2, 4)));
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build());
+
+  CountingBddQueryEngine query_engine(BddQueryEngine::kDefaultComplexityLimit);
+  XLS_ASSERT_OK(query_engine.Populate(proc).status());
+
+  // No queries have occurred yet: deleting an uncached node or removing an
+  // optional operand cannot orphan any query-engine state.
+  XLS_ASSERT_OK(proc->RemoveNode(uncached_dead.node()));
+  XLS_ASSERT_OK(query_engine.MaybePerformGarbageCollection());
+  EXPECT_EQ(query_engine.gc_count(), 0);
+
+  XLS_ASSERT_OK(next.node()->As<Next>()->RemovePredicate());
+  XLS_ASSERT_OK(query_engine.MaybePerformGarbageCollection());
+  EXPECT_EQ(query_engine.gc_count(), 0);
+
+  // Caching a node and then deleting it must still mark GC needed.
+  ASSERT_TRUE(query_engine.GetBddNode(TreeBitLocation(cached_dead.node(), 0))
+                  .has_value());
+  XLS_ASSERT_OK(query_engine.MaybePerformGarbageCollection());
+  EXPECT_EQ(query_engine.gc_count(), 1);
+
+  XLS_ASSERT_OK(proc->RemoveNode(cached_dead.node()));
+  XLS_ASSERT_OK(query_engine.MaybePerformGarbageCollection());
+  EXPECT_EQ(query_engine.gc_count(), 2);
 }
 }  // namespace
 }  // namespace xls

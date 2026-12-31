@@ -334,5 +334,19 @@ TEST(BinaryDecisionDiagramTest,
               IsOkAndHolds(true));
 }
 
+TEST(BinaryDecisionDiagramTest, GarbageCollectUpdatesLastGcNodeSizeOnAbort) {
+  BinaryDecisionDiagram bdd;
+  std::vector<BddNodeIndex> vars = bdd.NewVariables(10);
+  // Create one dead node while keeping all 10 variables live (>50% live),
+  // forcing GarbageCollect to abort under the default 0.5 threshold.
+  bdd.Or(vars[0], vars[1]);
+
+  ASSERT_EQ(bdd.last_gc_node_size(), 2);
+  ASSERT_GT(bdd.size(), 10);
+  EXPECT_THAT(bdd.GarbageCollect(vars, /*gc_threshold=*/0.5),
+              IsOkAndHolds(testing::IsEmpty()));
+  EXPECT_EQ(bdd.last_gc_node_size(), bdd.size());
+}
+
 }  // namespace
 }  // namespace xls

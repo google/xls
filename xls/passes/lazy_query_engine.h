@@ -116,11 +116,15 @@ class LazyQueryEngine : public internal::CacheableQueryEngine {
       return info;
     }
 
-    // This is likely to render some parts of the query engine obsolete. Just
-    // mark a GC as requested.
+    // Only request GC if the deleted node actually had cached or engine-owned
+    // state; deleting uncached nodes cannot make any query engine data dead.
     void NodeDeleted(Node* node) override {
-      owner_->OnNodeDeleted(node);
-      owner_->MarkGcNeeded();
+      const bool was_cached =
+          this->cache().GetCacheState(node) != CacheState::kUnknown;
+      const bool owner_had_state = owner_->OnNodeDeleted(node);
+      if (was_cached || owner_had_state) {
+        owner_->MarkGcNeeded();
+      }
       LazyNodeInfo<Info>::NodeDeleted(node);
     }
 
@@ -136,13 +140,6 @@ class LazyQueryEngine : public internal::CacheableQueryEngine {
         owner_->OnFunctionBaseChanged();
       }
       return LazyNodeInfo<Info>::AttachWithGivens(f, std::move(givens));
-    }
-
-    // This is likely to render some parts of the query engine obsolete. Just
-    // mark a GC as requested.
-    void OperandRemoved(Node* node, Node* old_operand) override {
-      owner_->MarkGcNeeded();
-      LazyNodeInfo<Info>::OperandRemoved(node, old_operand);
     }
 
     // Allow direct access to the cache info to implement gc.
@@ -266,8 +263,9 @@ class LazyQueryEngine : public internal::CacheableQueryEngine {
   virtual absl::Status MergeWithGiven(Info& info, const Info& given) const = 0;
 
   // Called when `node` is deleted from the attached FunctionBase so subclasses
-  // can prune any per-node state.
-  virtual void OnNodeDeleted(Node* node) {}
+  // can prune any per-node state. Returns true if any subclass-owned state was
+  // removed (indicating that GC may reclaim resources).
+  virtual bool OnNodeDeleted(Node* node) { return false; }
 
   // Called when the attached FunctionBase is deleted or replaced by a different
   // FunctionBase.
