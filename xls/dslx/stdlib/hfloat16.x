@@ -96,6 +96,14 @@ pub fn lt_2(x: HF16, y: HF16) -> bool { apfloat::lt_2<HF16::EXP_SIZE, HF16::FRAC
 
 pub fn lte_2(x: HF16, y: HF16) -> bool { apfloat::lte_2<HF16::EXP_SIZE, HF16::FRACTION_SIZE>(x, y) }
 
+pub fn minimum(x: HF16, y: HF16) -> HF16 { apfloat::minimum(x, y) }
+
+pub fn maximum(x: HF16, y: HF16) -> HF16 { apfloat::maximum(x, y) }
+
+pub fn minimum_number(x: HF16, y: HF16) -> HF16 { apfloat::minimum_number(x, y) }
+
+pub fn maximum_number(x: HF16, y: HF16) -> HF16 { apfloat::maximum_number(x, y) }
+
 pub fn normalize
     (sign: u1, exp: uN[HF16::EXP_SIZE], fraction_with_hidden: uN[HF16::FRACTION_SIZE + u32:1])
     -> HF16 {
