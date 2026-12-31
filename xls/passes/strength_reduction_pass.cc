@@ -355,8 +355,9 @@ absl::StatusOr<bool> StrengthReduceNode(Node* node,
   //
   // TODO(meheff): Handle one-hot select here as well.
   auto is_one_bit_mux = [&] {
-    return node->Is<Select>() && node->GetType()->IsBits() &&
-           node->BitCountOrDie() == 1 && node->operand(0)->BitCountOrDie() == 1;
+    return node->Is<Select>() && node->operand_count() == 3 &&
+           node->GetType()->IsBits() && node->BitCountOrDie() == 1 &&
+           node->operand(0)->BitCountOrDie() == 1;
   };
   if (SplitsEnabled(opt_level) && is_one_bit_mux() &&
       (node->operand(1)->Is<Literal>() || node->operand(2)->Is<Literal>() ||

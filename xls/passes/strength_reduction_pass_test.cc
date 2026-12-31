@@ -15,6 +15,7 @@
 #include "xls/passes/strength_reduction_pass.h"
 
 #include <utility>
+#include <vector>
 
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
@@ -1243,6 +1244,16 @@ TEST_F(StrengthReductionPassTest, ZeroBitUmulSingleUnknownBitDoesNotCrash) {
   ASSERT_THAT(Run(f), IsOkAndHolds(true));
   EXPECT_THAT(f->return_value(), m::Select(m::Eq(m::Param("y"), m::Literal(0)),
                                            {m::Literal(0), m::Literal(0)}));
+}
+
+TEST_F(StrengthReductionPassTest, EmptyCasesSelectDoesNotCrash) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  BValue s = fb.Param("s", p->GetBitsType(1));
+  BValue d = fb.Param("d", p->GetBitsType(1));
+  fb.Select(s, std::vector<BValue>{}, d);
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  EXPECT_THAT(Run(f), IsOkAndHolds(false));
 }
 
 void IrFuzzStrengthReduction(FuzzPackageWithArgs fuzz_package_with_args) {
