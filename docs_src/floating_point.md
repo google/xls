@@ -415,6 +415,54 @@ pub fn lt_2<EXP_SZ: u32, FRACTION_SZ: u32>(
 Returns `true` if `x < y`. Denormals are Zero (DAZ). Always returns `false` if
 `x` or `y` is `NaN`.
 
+### `apfloat::minimum`
+
+```dslx-snippet
+pub fn minimum<EXP_SZ: u32, FRACTION_SZ: u32>(
+            x: APFloat<EXP_SZ, FRACTION_SZ>,
+            y: APFloat<EXP_SZ, FRACTION_SZ>) -> APFloat<EXP_SZ, FRACTION_SZ>
+```
+
+Returns the minimum of `x` and `y`, as IEEE 754-2019 `minimum` does. Returns a
+quiet `NaN` if `x` or `y` is `NaN`. `-0` is less than `+0`, and subnormals are
+not flushed to zero.
+
+### `apfloat::maximum`
+
+```dslx-snippet
+pub fn maximum<EXP_SZ: u32, FRACTION_SZ: u32>(
+            x: APFloat<EXP_SZ, FRACTION_SZ>,
+            y: APFloat<EXP_SZ, FRACTION_SZ>) -> APFloat<EXP_SZ, FRACTION_SZ>
+```
+
+Returns the maximum of `x` and `y`, as IEEE 754-2019 `maximum` does. Returns a
+quiet `NaN` if `x` or `y` is `NaN`. `-0` is less than `+0`, and subnormals are
+not flushed to zero.
+
+### `apfloat::minimum_number`
+
+```dslx-snippet
+pub fn minimum_number<EXP_SZ: u32, FRACTION_SZ: u32>(
+            x: APFloat<EXP_SZ, FRACTION_SZ>,
+            y: APFloat<EXP_SZ, FRACTION_SZ>) -> APFloat<EXP_SZ, FRACTION_SZ>
+```
+
+Returns the minimum of `x` and `y`, as IEEE 754-2019 `minimumNumber` does. If
+exactly one input is `NaN`, returns the other input. If both are `NaN`, returns
+a quiet `NaN`. `-0` is less than `+0`, and subnormals are not flushed to zero.
+
+### `apfloat::maximum_number`
+
+```dslx-snippet
+pub fn maximum_number<EXP_SZ: u32, FRACTION_SZ: u32>(
+            x: APFloat<EXP_SZ, FRACTION_SZ>,
+            y: APFloat<EXP_SZ, FRACTION_SZ>) -> APFloat<EXP_SZ, FRACTION_SZ>
+```
+
+Returns the maximum of `x` and `y`, as IEEE 754-2019 `maximumNumber` does. If
+exactly one input is `NaN`, returns the other input. If both are `NaN`, returns
+a quiet `NaN`. `-0` is less than `+0`, and subnormals are not flushed to zero.
+
 ### `apfloat::to_int`
 
 ```dslx-snippet

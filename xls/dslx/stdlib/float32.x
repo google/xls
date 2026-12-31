@@ -93,6 +93,14 @@ pub fn lt_2(x: F32, y: F32) -> bool { apfloat::lt_2<F32_EXP_SZ, F32_FRACTION_SZ>
 
 pub fn lte_2(x: F32, y: F32) -> bool { apfloat::lte_2<F32_EXP_SZ, F32_FRACTION_SZ>(x, y) }
 
+pub fn minimum(x: F32, y: F32) -> F32 { apfloat::minimum(x, y) }
+
+pub fn maximum(x: F32, y: F32) -> F32 { apfloat::maximum(x, y) }
+
+pub fn minimum_number(x: F32, y: F32) -> F32 { apfloat::minimum_number(x, y) }
+
+pub fn maximum_number(x: F32, y: F32) -> F32 { apfloat::maximum_number(x, y) }
+
 pub fn normalize
     (sign: u1, exp: uN[F32_EXP_SZ], fraction_with_hidden: uN[u32:1 + F32_FRACTION_SZ]) -> F32 {
     apfloat::normalize<F32_EXP_SZ, F32_FRACTION_SZ>(sign, exp, fraction_with_hidden)

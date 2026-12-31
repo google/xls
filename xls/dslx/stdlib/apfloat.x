@@ -1016,6 +1016,160 @@ pub fn lt_2<EXP_SZ: u32, FRACTION_SZ: u32>
     if !(is_nan(x) || is_nan(y)) { !gte_2(x, y) } else { false }
 }
 
+// Returns true if x orders before y, where -0 orders before +0 and subnormals are not flushed.
+// Neither x nor y may be NaN.
+fn is_ordered_before<EXP_SZ: u32, FRACTION_SZ: u32>
+    (x: APFloat<EXP_SZ, FRACTION_SZ>, y: APFloat<EXP_SZ, FRACTION_SZ>) -> bool {
+    // The exponent sits above the fraction, so magnitudes order like unsigned integers.
+    let x_magnitude = x.bexp ++ x.fraction;
+    let y_magnitude = y.bexp ++ y.fraction;
+    match (x.sign, y.sign) {
+        (0, 0) => x_magnitude < y_magnitude,
+        (0, 1) => false,
+        (1, 0) => true,
+        _ => x_magnitude > y_magnitude,
+    }
+}
+
+// Returns the minimum of x and y (IEEE 754-2019 `minimum`).
+// Returns a quiet NaN if x or y is NaN.
+// Treats -0 as less than +0, so the minimum of the two zeros is -0. Subnormals are not flushed.
+pub fn minimum<EXP_SZ: u32, FRACTION_SZ: u32>
+    (x: APFloat<EXP_SZ, FRACTION_SZ>, y: APFloat<EXP_SZ, FRACTION_SZ>)
+    -> APFloat<EXP_SZ, FRACTION_SZ> {
+    if is_nan(x) || is_nan(y) {
+        qnan<EXP_SZ, FRACTION_SZ>()
+    } else if is_ordered_before(x, y) {
+        x
+    } else {
+        y
+    }
+}
+
+// Returns the maximum of x and y (IEEE 754-2019 `maximum`).
+// Returns a quiet NaN if x or y is NaN.
+// Treats -0 as less than +0, so the maximum of the two zeros is +0. Subnormals are not flushed.
+pub fn maximum<EXP_SZ: u32, FRACTION_SZ: u32>
+    (x: APFloat<EXP_SZ, FRACTION_SZ>, y: APFloat<EXP_SZ, FRACTION_SZ>)
+    -> APFloat<EXP_SZ, FRACTION_SZ> {
+    if is_nan(x) || is_nan(y) {
+        qnan<EXP_SZ, FRACTION_SZ>()
+    } else if is_ordered_before(x, y) {
+        y
+    } else {
+        x
+    }
+}
+
+// Returns the minimum of x and y (IEEE 754-2019 `minimumNumber`).
+// If exactly one input is NaN, returns the other input. If both are NaN, returns a quiet NaN.
+// Treats -0 as less than +0, so the minimum of the two zeros is -0. Subnormals are not flushed.
+pub fn minimum_number<EXP_SZ: u32, FRACTION_SZ: u32>
+    (x: APFloat<EXP_SZ, FRACTION_SZ>, y: APFloat<EXP_SZ, FRACTION_SZ>)
+    -> APFloat<EXP_SZ, FRACTION_SZ> {
+    match (is_nan(x), is_nan(y)) {
+        (true, true) => qnan<EXP_SZ, FRACTION_SZ>(),
+        (true, false) => y,
+        (false, true) => x,
+        _ => if is_ordered_before(x, y) { x } else { y },
+    }
+}
+
+// Returns the maximum of x and y (IEEE 754-2019 `maximumNumber`).
+// If exactly one input is NaN, returns the other input. If both are NaN, returns a quiet NaN.
+// Treats -0 as less than +0, so the maximum of the two zeros is +0. Subnormals are not flushed.
+pub fn maximum_number<EXP_SZ: u32, FRACTION_SZ: u32>
+    (x: APFloat<EXP_SZ, FRACTION_SZ>, y: APFloat<EXP_SZ, FRACTION_SZ>)
+    -> APFloat<EXP_SZ, FRACTION_SZ> {
+    match (is_nan(x), is_nan(y)) {
+        (true, true) => qnan<EXP_SZ, FRACTION_SZ>(),
+        (true, false) => y,
+        (false, true) => x,
+        _ => if is_ordered_before(x, y) { y } else { x },
+    }
+}
+
+#[test]
+fn minimum_maximum_test() {
+    type F32 = APFloat<u32:8, u32:23>;
+    let one = one<u32:8, u32:23>(u1:0);
+    let neg_one = negate(one);
+    let two = F32 { sign: u1:0, bexp: u8:0x80, fraction: u23:0 };
+    let neg_two = negate(two);
+    let zero = zero<u32:8, u32:23>(u1:0);
+    let neg_zero = negate(zero);
+    let inf = inf<u32:8, u32:23>(u1:0);
+    let neg_inf = negate(inf);
+    let subnormal = F32 { sign: u1:0, bexp: u8:0, fraction: u23:1 };
+    let nan = qnan<u32:8, u32:23>();
+    let signaling_nan = F32 { sign: u1:1, bexp: u8:0xff, fraction: u23:1 };
+
+    // (x, y, minimum, maximum) without NaNs, where all of the operations agree with each other.
+    for (i, ()) in u32:0..u32:8 {
+        let (x, y, want_min, want_max) = [
+                                             (one, two, one, two),
+                                             (neg_one, neg_two, neg_two, neg_one),
+                                             (neg_two, one, neg_two, one), (one, one, one, one),
+                                             (neg_zero, zero, neg_zero, zero),
+                                             (neg_inf, inf, neg_inf, inf),
+                                             (zero, subnormal, zero, subnormal),
+                                             (inf, two, two, inf),
+                                         ][i];
+        assert_eq(minimum(x, y), want_min);
+        assert_eq(minimum(y, x), want_min);
+        assert_eq(maximum(x, y), want_max);
+        assert_eq(maximum(y, x), want_max);
+        assert_eq(minimum_number(x, y), want_min);
+        assert_eq(minimum_number(y, x), want_min);
+        assert_eq(maximum_number(x, y), want_max);
+        assert_eq(maximum_number(y, x), want_max);
+    }(());
+
+    // `minimum` and `maximum` propagate NaNs; the `_number` variants prefer the number.
+    assert_eq(minimum(one, nan), nan);
+    assert_eq(minimum(signaling_nan, one), nan);
+    assert_eq(maximum(one, nan), nan);
+    assert_eq(maximum(signaling_nan, one), nan);
+    assert_eq(minimum_number(one, nan), one);
+    assert_eq(minimum_number(signaling_nan, one), one);
+    assert_eq(maximum_number(neg_inf, nan), neg_inf);
+    assert_eq(maximum_number(signaling_nan, one), one);
+    assert_eq(minimum_number(nan, signaling_nan), nan);
+    assert_eq(maximum_number(signaling_nan, nan), nan);
+}
+
+// The value of a non-NaN e3m2 float in units of its smallest subnormal. Infinity maps to the value
+// that its encoding would have as a normal number, which is larger than every finite value.
+fn e3m2_to_fixed(x: APFloat<u32:3, u32:2>) -> s11 {
+    let magnitude = if x.bexp == u3:0 {
+        x.fraction as u10
+    } else {
+        (u1:1 ++ x.fraction) as u10 << (x.bexp - u3:1)
+    };
+    if x.sign { -(magnitude as s11) } else { magnitude as s11 }
+}
+
+// Checks every pair of e3m2 floats against comparisons of their exact values.
+#[quickcheck(exhaustive)]
+fn minimum_maximum_match_exact_values_e3m2(x: u6, y: u6) -> bool {
+    let x = unflatten<u32:3, u32:2>(x);
+    let y = unflatten<u32:3, u32:2>(y);
+    let nan = qnan<u32:3, u32:2>();
+    let x_value = e3m2_to_fixed(x);
+    let y_value = e3m2_to_fixed(y);
+    // Equal values have equal encodings, except for zeros, which the sign bit orders.
+    let x_first = x_value < y_value || (x_value == y_value && x.sign);
+    let (lesser, greater) = if x_first { (x, y) } else { (y, x) };
+    let (want_min, want_max, want_min_number, want_max_number) = match (is_nan(x), is_nan(y)) {
+        (true, true) => (nan, nan, nan, nan),
+        (true, false) => (nan, nan, y, y),
+        (false, true) => (nan, nan, x, x),
+        _ => (lesser, greater, lesser, greater),
+    };
+    minimum(x, y) == want_min && maximum(x, y) == want_max &&
+    minimum_number(x, y) == want_min_number && maximum_number(x, y) == want_max_number
+}
+
 // Helper to convert to a signed or unsigned integer.
 fn to_signed_or_unsigned_int<RESULT_SZ: u32, RESULT_SIGNED: bool, EXP_SZ: u32, FRACTION_SZ: u32>
     (x: APFloat<EXP_SZ, FRACTION_SZ>) -> xN[RESULT_SIGNED][RESULT_SZ] {

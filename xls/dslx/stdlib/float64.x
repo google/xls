@@ -92,6 +92,14 @@ pub fn lt_2(x: F64, y: F64) -> bool { apfloat::lt_2<F64_EXP_SZ, F64_FRACTION_SZ>
 
 pub fn lte_2(x: F64, y: F64) -> bool { apfloat::lte_2<F64_EXP_SZ, F64_FRACTION_SZ>(x, y) }
 
+pub fn minimum(x: F64, y: F64) -> F64 { apfloat::minimum(x, y) }
+
+pub fn maximum(x: F64, y: F64) -> F64 { apfloat::maximum(x, y) }
+
+pub fn minimum_number(x: F64, y: F64) -> F64 { apfloat::minimum_number(x, y) }
+
+pub fn maximum_number(x: F64, y: F64) -> F64 { apfloat::maximum_number(x, y) }
+
 pub fn normalize
     (sign: u1, exp: uN[F64_EXP_SZ], fraction_with_hidden: uN[u32:1 + F64_FRACTION_SZ]) -> F64 {
     apfloat::normalize<F64_EXP_SZ, F64_FRACTION_SZ>(sign, exp, fraction_with_hidden)
