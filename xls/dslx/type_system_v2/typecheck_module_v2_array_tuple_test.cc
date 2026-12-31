@@ -855,6 +855,18 @@ TEST(TypecheckV2Test, ZeroMacroArray) {
               TypecheckSucceeds(HasNodeWithType("Y", "uN[10][2]")));
 }
 
+TEST(TypecheckV2Test, ZeroMacroWrappedArrayDimension) {
+  EXPECT_THAT("const Y = zero!<u8[u32:4 - u32:5]>();",
+              TypecheckFails(HasSubstr("Dimension value is too large, high bit "
+                                       "is set: 0xffffffff")));
+}
+
+TEST(TypecheckV2Test, AllOnesMacroArrayDimensionHighBitSet) {
+  EXPECT_THAT("const Y = all_ones!<u8[0x8000_0000]>();",
+              TypecheckFails(HasSubstr("Dimension value is too large, high bit "
+                                       "is set: 0x80000000")));
+}
+
 TEST(TypecheckV2Test, ZeroMacroTuple) {
   EXPECT_THAT("const Y = zero!<(u10, u32)>();",
               TypecheckSucceeds(HasNodeWithType("Y", "(uN[10], uN[32])")));
