@@ -117,7 +117,8 @@ class Scanner {
   void DropIgnoredChars();
 
   char PeekCharOrDie() const;
-  char PeekChar2OrDie() const;
+  // Returns the character after the current one, or nullopt if there is none.
+  std::optional<char> PeekChar2() const;
   char PopCharOrDie();
   void DropCharOrDie() { (void)PopCharOrDie(); }
   Pos GetPos() const { return Pos{lineno_, colno_}; }

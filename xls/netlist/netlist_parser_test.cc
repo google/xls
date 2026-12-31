@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -446,6 +447,72 @@ endmodule)";
   EXPECT_EQ("a[3]", a3->name());
 
   TestAssignHelper(m);
+}
+
+// The scanner looks one character past a '/' or '(' to detect comments and
+// attributes. These tests cover inputs where that character does not exist.
+// See https://github.com/google/xls/issues/5563.
+TEST(NetlistScannerTest, SlashAtEndOfInputIsError) {
+  Scanner lone("/");
+  EXPECT_FALSE(lone.AtEof());
+  EXPECT_THAT(lone.Pop(), StatusIs(absl::StatusCode::kUnimplemented,
+                                   HasSubstr("Unsupported character: '/'")));
+
+  Scanner trailing("a /");
+  XLS_ASSERT_OK_AND_ASSIGN(Token name, trailing.Pop());
+  EXPECT_EQ(name.value, "a");
+  EXPECT_FALSE(trailing.AtEof());
+  EXPECT_THAT(trailing.Pop(),
+              StatusIs(absl::StatusCode::kUnimplemented,
+                       HasSubstr("Unsupported character: '/'")));
+}
+
+TEST(NetlistScannerTest, OpenParenAtEndOfInputIsToken) {
+  Scanner lone("(");
+  EXPECT_FALSE(lone.AtEof());
+  XLS_ASSERT_OK_AND_ASSIGN(Token lone_paren, lone.Pop());
+  EXPECT_EQ(lone_paren.kind, TokenKind::kOpenParen);
+  EXPECT_TRUE(lone.AtEof());
+
+  Scanner trailing("a (");
+  XLS_ASSERT_OK_AND_ASSIGN(Token name, trailing.Pop());
+  EXPECT_EQ(name.value, "a");
+  XLS_ASSERT_OK_AND_ASSIGN(Token trailing_paren, trailing.Pop());
+  EXPECT_EQ(trailing_paren.kind, TokenKind::kOpenParen);
+  EXPECT_TRUE(trailing.AtEof());
+}
+
+TEST(NetlistScannerTest, CommentOrAttributeAtEndOfInput) {
+  // None of these end with a newline, and some are not closed.
+  for (std::string_view text :
+       {"a //", "a // c", "a /*", "a /* c */", "a (*", "a (* c *)"}) {
+    Scanner scanner(text);
+    XLS_ASSERT_OK_AND_ASSIGN(Token token, scanner.Pop());
+    EXPECT_EQ(token.value, "a") << text;
+    EXPECT_TRUE(scanner.AtEof()) << text;
+  }
+}
+
+TEST(NetlistParserTest, SlashAtEndOfInputIsError) {
+  XLS_ASSERT_OK_AND_ASSIGN(CellLibrary cell_library, MakeFakeCellLibrary());
+  for (std::string_view netlist : {"/", "module main(); endmodule /"}) {
+    Scanner scanner(netlist);
+    EXPECT_THAT(Parser::ParseNetlist(&cell_library, &scanner),
+                StatusIs(absl::StatusCode::kUnimplemented,
+                         HasSubstr("Unsupported character: '/'")))
+        << netlist;
+  }
+}
+
+TEST(NetlistParserTest, OpenParenAtEndOfInputIsError) {
+  XLS_ASSERT_OK_AND_ASSIGN(CellLibrary cell_library, MakeFakeCellLibrary());
+  for (std::string_view netlist : {"(", "module main(); endmodule ("}) {
+    Scanner scanner(netlist);
+    EXPECT_THAT(Parser::ParseNetlist(&cell_library, &scanner),
+                StatusIs(absl::StatusCode::kInvalidArgument,
+                         HasSubstr("Want keyword 'module'")))
+        << netlist;
+  }
 }
 
 }  // namespace
