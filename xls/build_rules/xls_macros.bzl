@@ -498,6 +498,29 @@ def xls_synthesis_metrics(
         **kwargs
     )
 
+def xls_dslx_fmt_macro(name, src, **kwargs):
+    """Creates a build target with the formatted output of a DSLX source file.
+
+    The formatted file is written to the Bazel output tree. The source file in
+    the workspace is not modified.
+
+    Args:
+        name: Name of the generated target.
+        src: DSLX source file to format.
+    """
+    string_type_check("name", name)
+    string_type_check("src", src)
+    out = name + ".fmt.x"
+    cmd = "$(execpath %s) $< > $@" % Label(DEFAULT_DSLX_FMT_TARGET)
+    native.genrule(
+        name = name,
+        srcs = [src],
+        outs = [out],
+        tools = [Label(DEFAULT_DSLX_FMT_TARGET)],
+        cmd = cmd,
+        **kwargs
+    )
+
 def xls_dslx_fmt_test_macro(name, src, opportunistic_postcondition = False):
     """Creates a test target that confirms `src` is auto-formatted.
 

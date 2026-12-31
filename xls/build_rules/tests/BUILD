@@ -27,6 +27,7 @@ load(
     "xls_benchmark_verilog",
     "xls_dslx_cpp_type_library",
     "xls_dslx_fmt_test",
+    "xls_dslx_fmt",
     "xls_dslx_ir",
     "xls_dslx_library",
     "xls_dslx_opt_ir",
@@ -82,6 +83,16 @@ genrule(
           "echo 'fn main() -> u32 { VALUE }' >> $(OUTS) && " +
           "echo '#[test]' >> $(OUTS) && " +
           "echo 'fn test_value() { assert_eq(VALUE, u32:42) }' >> $(OUTS)",
+)
+
+xls_dslx_fmt(
+    name = "generated_x_fmt",
+    src = ":generated.x",
+)
+
+build_test(
+    name = "generated_x_fmt_build_test",
+    targets = [":generated_x_fmt"],
 )
 
 # Test with a checksum file generated with a genrule.
