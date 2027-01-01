@@ -1099,7 +1099,8 @@ static absl::Status VerifyBlockInstantiation(BlockInstantiation* instantiation,
   // (2) InputPorts on the instantiated Block.
   XLS_RETURN_IF_ERROR(VerifyPortsMatch(
       instantiated_block->GetInputPorts(),
-      instantiating_block->GetInstantiationInputs(instantiation),
+      absl::MakeConstSpan(
+          instantiating_block->GetInstantiationInputs(instantiation)),
       instantiation));
 
   // Verify a one-to-one correspondence between the following sets:
@@ -1107,7 +1108,8 @@ static absl::Status VerifyBlockInstantiation(BlockInstantiation* instantiation,
   // (2) OutputPorts on the instantiated Block.
   XLS_RETURN_IF_ERROR(VerifyPortsMatch(
       instantiated_block->GetOutputPorts(),
-      instantiating_block->GetInstantiationOutputs(instantiation),
+      absl::MakeConstSpan(
+          instantiating_block->GetInstantiationOutputs(instantiation)),
       instantiation));
 
   return absl::OkStatus();

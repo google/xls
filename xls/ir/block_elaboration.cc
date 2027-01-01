@@ -79,7 +79,7 @@ absl::StatusOr<std::optional<ElaboratedNode>> InputPortPredecessor(
                 instance->parent_instance().value()->block().has_value());
   Block* parent_block = *instance->parent_instance().value()->block();
 
-  absl::Span<InstantiationInput* const> inputs =
+  std::vector<InstantiationInput*> inputs =
       parent_block->GetInstantiationInputs(instantiation);
   auto iter =
       absl::c_find_if(inputs, [&input_port](const InstantiationInput* input) {
@@ -105,7 +105,7 @@ absl::StatusOr<std::optional<ElaboratedNode>> OutputPortSuccessor(
                 instance->parent_instance().value()->block().has_value());
   Block* parent_block = *instance->parent_instance().value()->block();
 
-  absl::Span<InstantiationOutput* const> outputs =
+  std::vector<InstantiationOutput*> outputs =
       parent_block->GetInstantiationOutputs(instantiation);
   auto iter = absl::c_find_if(
       outputs, [&output_port](const InstantiationOutput* output) {

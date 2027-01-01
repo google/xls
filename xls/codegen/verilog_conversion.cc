@@ -1060,10 +1060,11 @@ class BlockGenerator {
     std::vector<xls::Instantiation*> shuffled_instantiations;
     for (xls::Instantiation* instantiation : MaybeShuffle(
              block_->GetInstantiations(), shuffled_instantiations, rng())) {
+      const std::vector<InstantiationOutput*> inst_outputs =
+          block_->GetInstantiationOutputs(instantiation);
       std::vector<InstantiationOutput*> shuffled_outputs;
-      for (InstantiationOutput* output :
-           MaybeShuffle(block_->GetInstantiationOutputs(instantiation),
-                        shuffled_outputs, rng())) {
+      for (InstantiationOutput* output : MaybeShuffle(
+               absl::MakeConstSpan(inst_outputs), shuffled_outputs, rng())) {
         XLS_ASSIGN_OR_RETURN(
             node_exprs_[output],
             mb_.DeclareVariable(output->GetName(), output->GetType(),
@@ -1105,23 +1106,24 @@ class BlockGenerator {
     for (xls::Instantiation* instantiation : MaybeShuffle(
              block_->GetInstantiations(), shuffled_instantiations, rng())) {
       std::vector<Connection> connections;
+      const std::vector<InstantiationInput*> inst_inputs =
+          block_->GetInstantiationInputs(instantiation);
       std::vector<InstantiationInput*> shuffled_inputs;
-      for (InstantiationInput* input :
-           MaybeShuffle(block_->GetInstantiationInputs(instantiation),
-                        shuffled_inputs, rng())) {
-        XLS_RET_CHECK(input->operand_count() > 0);
-        const NodeRepresentation& expr = node_exprs_.at(input->operand(0));
+      for (InstantiationInput* input : MaybeShuffle(
+               absl::MakeConstSpan(inst_inputs), shuffled_inputs, rng())) {
+        Node* data = input->data();
+        const NodeRepresentation& expr = node_exprs_.at(data);
         XLS_RET_CHECK(std::holds_alternative<Expression*>(expr));
-        XLS_ASSIGN_OR_RETURN(
-            Expression * to_connect,
-            connection_expression(expr, input->operand(0)->GetType()));
+        XLS_ASSIGN_OR_RETURN(Expression * to_connect,
+                             connection_expression(expr, data->GetType()));
         connections.push_back(Connection{.port_name = input->port_name(),
                                          .expression = to_connect});
       }
+      const std::vector<InstantiationOutput*> inst_outputs =
+          block_->GetInstantiationOutputs(instantiation);
       std::vector<InstantiationOutput*> shuffled_outputs;
-      for (InstantiationOutput* output :
-           MaybeShuffle(block_->GetInstantiationOutputs(instantiation),
-                        shuffled_outputs, rng())) {
+      for (InstantiationOutput* output : MaybeShuffle(
+               absl::MakeConstSpan(inst_outputs), shuffled_outputs, rng())) {
         const NodeRepresentation& expr = node_exprs_.at(output);
         XLS_RET_CHECK(std::holds_alternative<Expression*>(expr));
         XLS_ASSIGN_OR_RETURN(Expression * to_connect,

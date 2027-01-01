@@ -1099,16 +1099,10 @@ absl::Status Block::ReplaceInstantiationWith(
 
 absl::Status Block::RemoveInstantiationAndConnections(
     Instantiation* instantiation) {
-  std::vector<InstantiationInput*> inputs(
-      GetInstantiationInputs(instantiation).begin(),
-      GetInstantiationInputs(instantiation).end());
-  for (InstantiationInput* input : inputs) {
+  for (InstantiationInput* input : GetInstantiationInputs(instantiation)) {
     XLS_RETURN_IF_ERROR(RemoveNode(input));
   }
-  std::vector<InstantiationOutput*> outputs(
-      GetInstantiationOutputs(instantiation).begin(),
-      GetInstantiationOutputs(instantiation).end());
-  for (InstantiationOutput* output : outputs) {
+  for (InstantiationOutput* output : GetInstantiationOutputs(instantiation)) {
     XLS_RETURN_IF_ERROR(RemoveNode(output));
   }
   return RemoveInstantiation(instantiation);
@@ -1145,7 +1139,7 @@ absl::StatusOr<Instantiation*> Block::GetInstantiation(
   return instantiations_.at(name).get();
 }
 
-absl::Span<InstantiationInput* const> Block::GetInstantiationInputs(
+std::vector<InstantiationInput*> Block::GetInstantiationInputs(
     Instantiation* instantiation) const {
   CHECK(IsOwned(instantiation))
       << absl::StreamFormat("Block %s does not have instantiation %s (%p)",
@@ -1153,7 +1147,7 @@ absl::Span<InstantiationInput* const> Block::GetInstantiationInputs(
   return instantiation_inputs_.at(instantiation);
 }
 
-absl::Span<InstantiationOutput* const> Block::GetInstantiationOutputs(
+std::vector<InstantiationOutput*> Block::GetInstantiationOutputs(
     Instantiation* instantiation) const {
   CHECK(IsOwned(instantiation))
       << absl::StreamFormat("Block %s does not have instantiation %s (%p)",
