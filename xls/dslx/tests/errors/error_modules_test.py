@@ -188,7 +188,7 @@ class ImportModuleWithTypeErrorTest(parameterized.TestCase):
     stderr = self._run(
         'xls/dslx/tests/errors/colon_ref_builtin.x',
     )
-    self.assertIn('String is not a BuiltinType: "update"', stderr)
+    self.assertIn('Invalid colon reference: `update::some_attribute`', stderr)
 
   def test_constant_without_type_annotation(self):
     stderr = self._run(

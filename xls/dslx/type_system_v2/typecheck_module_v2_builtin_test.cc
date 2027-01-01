@@ -2303,5 +2303,12 @@ fn make(depth: u32) -> ChannelConfig {
                           "FlowControl }"))));
 }
 
+TEST(TypecheckV2BuiltinTest, ColonRefOnBuiltinFunctionProducesPositionalError) {
+  EXPECT_THAT("fn f() -> u32 { range::FOO }",
+              TypecheckFails(
+                  AllOf(HasSubstr("TypeInferenceError: "),
+                        HasSubstr("Invalid colon reference: `range::FOO`"))));
+}
+
 }  // namespace
 }  // namespace xls::dslx
