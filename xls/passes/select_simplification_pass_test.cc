@@ -54,6 +54,7 @@ namespace {
 
 using ::absl_testing::IsOk;
 using ::absl_testing::IsOkAndHolds;
+using ::testing::Contains;
 using ::testing::Eq;
 
 enum class AnalysisType {
@@ -2031,6 +2032,55 @@ TEST_P(SelectSimplificationPassTest, EmptyCasesSelectConstantSelector) {
 
   EXPECT_THAT(Run(f), IsOkAndHolds(true));
   EXPECT_THAT(f->return_value(), m::Param("d"));
+}
+
+TEST_P(SelectSimplificationPassTest,
+       BinarySelectDepth1CommonCaseWithSelectBaseOnCase0) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  Type* u1 = p->GetBitsType(1);
+  Type* u4 = p->GetBitsType(4);
+  BValue sb = fb.Param("sb", u1);
+  BValue p0 = fb.Param("p0", u1);
+  BValue p1 = fb.Param("p1", u1);
+  BValue a = fb.Param("a", u4);
+  BValue b = fb.Param("b", u4);
+  BValue v = fb.Param("v", u4);
+  // Both case 0 (`base`) and case 1 (`inner`) are 2-way selects, and `inner`
+  // shares `base`. Previously, checking `case(0)` with `else if` skipped
+  // checking `case(1)`.
+  BValue base = fb.Select(sb, {a, b});
+  BValue inner = fb.Select(p1, {base, v});
+  fb.Select(p0, {base, inner});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent{f};
+
+  ASSERT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(),
+              m::Select(m::Nand(m::Param("p0"), m::Param("p1")),
+                        {m::Param("v"), base.node()}));
+}
+
+TEST_P(SelectSimplificationPassTest,
+       BinarySelectSameSelectorPrefersInPlaceCollapse) {
+  auto p = CreatePackage();
+  FunctionBuilder fb(TestName(), p.get());
+  Type* u1 = p->GetBitsType(1);
+  Type* u4 = p->GetBitsType(4);
+  BValue p0 = fb.Param("p0", u1);
+  BValue v = fb.Param("v", u4);
+  BValue a = fb.Param("a", u4);
+  // Same-selector collapse should run before depth-1 common-case folding so no
+  // redundant `Or(p0, p0)` selector is created.
+  BValue inner = fb.Select(p0, {v, a});
+  fb.Select(p0, {inner, a});
+  XLS_ASSERT_OK_AND_ASSIGN(Function * f, fb.Build());
+  solvers::ScopedVerifyEquivalence stays_equivalent{f};
+
+  ASSERT_THAT(Run(f), IsOkAndHolds(true));
+  EXPECT_THAT(f->return_value(),
+              m::Select(m::Param("p0"), {m::Param("v"), m::Param("a")}));
+  EXPECT_THAT(f->nodes(), Contains(m::Or()).Times(0));
 }
 
 INSTANTIATE_TEST_SUITE_P(SelectSimplificationPassTest,
