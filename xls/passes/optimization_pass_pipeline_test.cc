@@ -14,6 +14,7 @@
 
 #include "xls/passes/optimization_pass_pipeline.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -691,6 +692,84 @@ TEST_F(OptimizationPipelineTest,
   ASSERT_THAT(RunPipeline("optimize_for_equivalence_miter", p.get()),
               IsOkAndHolds(true));
   EXPECT_THAT(f->return_value(), m::Literal(UBits(1, 1)));
+}
+
+TEST_F(OptimizationPipelineTest,
+       StandardPipelineCollapsesStackedBinarySelectDiamondsInProc) {
+  auto p = CreatePackage();
+  TokenlessProcBuilder pb(NewStyleProc{}, TestName(), "tkn", p.get());
+  Type* u1 = p->GetBitsType(1);
+  Type* u8 = p->GetBitsType(8);
+  Type* state_ty = p->GetTupleType({u8, u1});
+  constexpr int64_t kIters = 10;
+
+  BReceiveChannel in = pb.AddInputChannel("in", p->GetBitsType(5 * kIters));
+  BSendChannel out = pb.AddOutputChannel("out", state_ty);
+  BValue state = pb.ReadStateElement(
+      "st", Value::Tuple({Value(UBits(0, 8)), Value(UBits(0, 1))}));
+  BValue bits = pb.Receive(in);
+
+  // Use distinct TupleIndex projections and small literals across stacked
+  // multi-level spines and parallel shared-base diamonds so the standard
+  // pipeline must combine CSE/dataflow with binary select diamond folding
+  // before NextValueOptimizationPass runs.
+  //
+  // Roughly, each of the `kIters` unrolled steps updates `(cur, cur_flag)` as:
+  //
+  //   let x3 = if g_inner {
+  //     if p1 { r1 } else if p0 { r0 } else { cur }
+  //   } else { base_ref };  // fresh state.0 projection on iter 0, else cur
+  //   let cur = if g_outer { if p2 { r2 } else { x3 } } else { base_ref };
+  //   let f0 = if p0 { true } else { cur_flag };
+  //   let f1 = if p1 { true } else { cur_flag };
+  //   let f2 = if g_inner { f1 } else { f0 };
+  //   let cur_flag = if g_outer { f2 } else { cur_flag };
+  BValue cur = pb.TupleIndex(state, 0);
+  BValue cur_flag = pb.TupleIndex(state, 1);
+  for (int64_t i = 0; i < kIters; ++i) {
+    BValue g_outer = pb.BitSlice(bits, 5 * i + 0, 1);
+    BValue g_inner = pb.BitSlice(bits, 5 * i + 1, 1);
+    BValue p0 = pb.BitSlice(bits, 5 * i + 2, 1);
+    BValue p1 = pb.BitSlice(bits, 5 * i + 3, 1);
+    BValue p2 = pb.BitSlice(bits, 5 * i + 4, 1);
+    BValue r0 = pb.Literal(UBits((1 + 3 * i) & 0xff, 8));
+    BValue r1 = pb.Literal(UBits((2 + 3 * i) & 0xff, 8));
+    BValue r2 = pb.Literal(UBits((3 + 3 * i) & 0xff, 8));
+
+    BValue base_ref = (i == 0) ? pb.TupleIndex(state, 0) : cur;
+    BValue x1 = pb.Select(p0, {cur, r0});
+    BValue x2 = pb.Select(p1, {x1, r1});
+    BValue x3 = pb.Select(g_inner, {base_ref, x2});
+    BValue x4 = pb.Select(p2, {x3, r2});
+    cur = pb.Select(g_outer, {base_ref, x4});
+
+    BValue f0 = pb.Select(p0, {cur_flag, pb.Literal(UBits(1, 1))});
+    BValue f1 = pb.Select(p1, {cur_flag, pb.Literal(UBits(1, 1))});
+    BValue f2 = pb.Select(g_inner, {f0, f1});
+    cur_flag = pb.Select(g_outer, {cur_flag, f2});
+  }
+  BValue next_state = pb.Tuple({cur, cur_flag});
+  pb.Send(out, next_state);
+  XLS_ASSERT_OK(pb.SetAsTop());
+  XLS_ASSERT_OK_AND_ASSIGN(Proc * proc, pb.Build({next_state}));
+
+  ScopedVerifyProcEquivalence stays_equivalent(
+      proc, /*activation_count=*/2, /*include_state=*/false, kProverTimeout);
+  ASSERT_THAT(RunOptimizationPassPipeline(p.get(), kMaxOptLevel,
+                                          /*debug_optimizations=*/true),
+              IsOkAndHolds(true));
+  // Without diamond folding, NextValueOptimizationPass splits exponentially
+  // across the stacked diamonds (hundreds to thousands of Next nodes, timing
+  // out optimization). With linear spine folding, each remaining state element
+  // has at most O(kIters) Next nodes.
+  EXPECT_LE(proc->next_values().size(),
+            4 * kIters * std::max<int64_t>(1, proc->StateElements().size()))
+      << "state_elements=" << proc->StateElements().size()
+      << " next_values=" << proc->next_values().size();
+  for (StateElement* se : proc->StateElements()) {
+    EXPECT_LE(proc->next_values(se).size(), 3 * kIters + 1)
+        << "state_element=" << se->name();
+  }
 }
 
 void PipelineFinishes(std::string_view pipeline_spec,
