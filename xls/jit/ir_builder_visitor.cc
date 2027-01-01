@@ -3191,9 +3191,10 @@ absl::Status IrBuilderVisitor::HandleStateRead(StateRead* state_read) {
         type_converter()->ConvertToLlvmType(state_read->GetType()), nullptr,
         "predicate_off_ptr");
     node_context.entry_builder().CreateStore(llvm_unpred, alloca_unpred);
+    llvm::Value* predicate =
+        node_context.LoadOperand(*state_read->predicate_operand_number());
     llvm::Value* is_on = node_context.entry_builder().CreateICmpNE(
-        node_context.LoadOperand(0),
-        llvm::ConstantInt::get(node_context.LoadOperand(0)->getType(), 0));
+        predicate, llvm::ConstantInt::get(predicate->getType(), 0));
     result =
         node_context.entry_builder().CreateSelect(is_on, result, alloca_unpred);
   }

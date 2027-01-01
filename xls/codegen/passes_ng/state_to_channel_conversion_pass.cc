@@ -123,13 +123,13 @@ absl::StatusOr<bool> StateToChannelConversionPass::RunOnProcInternal(
     XLS_RET_CHECK_OK(from->ReplaceUsesWith(to));
   }
 
+  for (Node* n : to_remove) {
+    XLS_RETURN_IF_ERROR(proc->RemoveNode(n));
+  }
+
   // State elements not needed anymore.
   for (int64_t i = proc->GetStateElementCount() - 1; i >= 0; --i) {
     XLS_RETURN_IF_ERROR(proc->RemoveStateElement(i));
-  }
-
-  for (Node* n : to_remove) {
-    XLS_RETURN_IF_ERROR(proc->RemoveNode(n));
   }
 
   return !to_remove.empty();
