@@ -75,7 +75,13 @@ to provide to the channels of the proc/ports of the block and a list of expected
 outputs. One can also specify how many cycles to simulate the block/proc for,
 including simulating to input exhaustion. Port naming options like those of
 [`codegen_main`](#codegen-main) are also present to encode how to translate
-channel names into the block ready/valid/data ports.
+channel names into the block ready/valid/data ports. For the JIT backends,
+`--llvm_opt_level` sets the default LLVM optimization level for both IR and
+machine code (0 through 3, default 3). `--llvm_middle_end_opt_level` overrides
+the level for LLVM IR, and `--llvm_codegen_opt_level` overrides the level for
+machine code. For example, `--llvm_opt_level=1 --llvm_codegen_opt_level=0`
+uses IR level 1 and machine code level 0. The CLI warns when an explicitly set
+common level differs from a stage-specific override.
 
 ### Node Coverage {#node-coverage}
 

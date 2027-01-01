@@ -154,7 +154,8 @@ absl::StatusOr<std::unique_ptr<FunctionJit>> FunctionJit::CreateInternal(
   XLS_ASSIGN_OR_RETURN(auto orc_jit,
                        OrcJit::Create(jit_options.opt_level(),
                                       jit_options.include_observer_callbacks(),
-                                      jit_options.jit_observer()));
+                                      jit_options.jit_observer(),
+                                      jit_options.codegen_opt_level()));
   XLS_ASSIGN_OR_RETURN(llvm::DataLayout data_layout,
                        orc_jit->CreateDataLayout());
   auto jit_runtime =

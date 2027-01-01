@@ -334,7 +334,8 @@ absl::StatusOr<std::unique_ptr<ProcJit>> ProcJit::Create(
   XLS_ASSIGN_OR_RETURN(std::unique_ptr<OrcJit> orc_jit,
                        OrcJit::Create(jit_options.opt_level(),
                                       jit_options.include_observer_callbacks(),
-                                      jit_options.jit_observer()));
+                                      jit_options.jit_observer(),
+                                      jit_options.codegen_opt_level()));
   auto jit = absl::WrapUnique(
       new ProcJit(proc, jit_runtime, queue_mgr, std::move(orc_jit),
                   jit_options.include_observer_callbacks(), options));

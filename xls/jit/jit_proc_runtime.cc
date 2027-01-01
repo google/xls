@@ -237,9 +237,10 @@ absl::StatusOr<std::unique_ptr<SerialProcRuntime>> CreateRuntime(
   // We use the compiler to know the data layout.
   XLS_ASSIGN_OR_RETURN(
       std::unique_ptr<OrcJit> comp,
-      OrcJit::Create(
-          jit_options.opt_level(),
-          /*include_observer_callbacks=*/options.support_observers()));
+      OrcJit::Create(jit_options.opt_level(),
+                     /*include_observer_callbacks=*/options.support_observers(),
+                     /*jit_observer=*/nullptr,
+                     jit_options.codegen_opt_level()));
   XLS_ASSIGN_OR_RETURN(llvm::DataLayout layout, comp->CreateDataLayout());
   // Create a queue manager for the queues. This factory verifies that there an
   // receive only queue for every receive only channel.

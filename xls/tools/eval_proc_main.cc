@@ -119,8 +119,14 @@ ABSL_FLAG(std::string, backend, "serial_jit",
           " * block_interpreter: Interpret a block generated from a proc.\n"
           " * block_jit: JIT-backed block execution generated from a proc.");
 ABSL_FLAG(int64_t, llvm_opt_level, xls::LlvmCompiler::kDefaultOptLevel,
-          "The optimization level of the LLVM JIT. Valid values are from 0 "
-          "(no optimizations) to 3 (maximum optimizations).");
+          "Default LLVM optimization level for IR and machine code, from 0 "
+          "to 3.");
+ABSL_FLAG(std::optional<int64_t>, llvm_middle_end_opt_level, std::nullopt,
+          "Override the LLVM IR optimization level, from 0 to 3. Defaults "
+          "to --llvm_opt_level.");
+ABSL_FLAG(std::optional<int64_t>, llvm_codegen_opt_level, std::nullopt,
+          "Override the LLVM machine code optimization level, from 0 to 3. "
+          "Defaults to --llvm_opt_level.");
 ABSL_FLAG(std::string, block_signature_proto, "",
           "Path to textproto file containing signature from codegen");
 ABSL_FLAG(int64_t, max_cycles_no_output, 100,
@@ -308,14 +314,12 @@ struct EvaluateProcsOptions {
   std::vector<int64_t> ticks = {-1};
   std::optional<std::string> top = std::nullopt;
   ScopedObserver observer;
-  int64_t llvm_opt_level = LlvmCompiler::kDefaultOptLevel;
+  JitEvaluatorOptions jit_options;
 };
 
 static absl::StatusOr<std::unique_ptr<SerialProcRuntime>> GetRuntime(
     Package* package, bool use_jit, EvaluatorOptions evaluator_options,
-    int64_t llvm_opt_level) {
-  JitEvaluatorOptions jit_options;
-  jit_options.set_opt_level(llvm_opt_level);
+    const JitEvaluatorOptions& jit_options) {
   if (package->ChannelsAreProcScoped()) {
     XLS_RET_CHECK(package->HasTop());
     XLS_ASSIGN_OR_RETURN(Proc * top, package->GetTopAsProc());
@@ -352,7 +356,7 @@ absl::Status EvaluateProcs(
   evaluator_options.set_support_observers(uses_observers);
   XLS_ASSIGN_OR_RETURN(runtime,
                        GetRuntime(package, options.use_jit, evaluator_options,
-                                  options.llvm_opt_level));
+                                  options.jit_options));
   if (options.use_jit) {
     XLS_ASSIGN_OR_RETURN(auto jit_queue, runtime->GetJitChannelQueueManager());
     jit = &jit_queue->runtime();
@@ -744,7 +748,7 @@ struct EvaluateBlockOptions {
   bool show_trace;
   bool fail_on_assert;
   ScopedObserver observer;
-  int64_t llvm_opt_level = LlvmCompiler::kDefaultOptLevel;
+  JitEvaluatorOptions jit_options;
 };
 
 // Helper to hold various commonly needed port names for a particular ram.
@@ -894,7 +898,8 @@ absl::Status EvaluateBlock(
 
   bool needs_observer = !options.observer.empty();
   JitBlockEvaluator jit_block_evaluator(
-      /*supports_observer=*/needs_observer, options.llvm_opt_level);
+      /*supports_observer=*/needs_observer, options.jit_options.opt_level(),
+      options.jit_options.codegen_opt_level());
   const BlockEvaluator& continuation_factory =
       options.use_jit
           ? static_cast<const BlockEvaluator&>(jit_block_evaluator)
@@ -1258,7 +1263,8 @@ absl::Status RealMain(
     const std::string& expected_proto_outputs_for_all_channels,
     const int random_seed, const double prob_input_valid_assert,
     bool show_trace, std::string_view output_stats_path, bool fail_on_assert,
-    bool random_inputs, ScopedObserver&& observer) {
+    bool random_inputs, ScopedObserver&& observer,
+    const JitEvaluatorOptions& jit_options) {
   auto timeout = StartTimeoutTimer();
   // Don't waste time and memory parsing more input than can possibly be
   // consumed.
@@ -1326,7 +1332,7 @@ absl::Status RealMain(
         .prob_input_valid_assert = prob_input_valid_assert,
         .show_trace = show_trace,
         .fail_on_assert = fail_on_assert,
-        .llvm_opt_level = absl::GetFlag(FLAGS_llvm_opt_level)};
+        .jit_options = jit_options};
     if (backend == "block_jit") {
       block_options.use_jit = true;
     } else if (backend == "block_interpreter") {
@@ -1348,7 +1354,7 @@ absl::Status RealMain(
       .ticks = ticks,
       .top = absl::GetFlag(FLAGS_top),
       .observer = std::move(observer),
-      .llvm_opt_level = absl::GetFlag(FLAGS_llvm_opt_level),
+      .jit_options = jit_options,
   };
 
   if (backend == "serial_jit") {
@@ -1398,10 +1404,31 @@ int main(int argc, char* argv[]) {
       backend != "block_interpreter" && backend != "block_jit") {
     LOG(QFATAL) << "Unrecognized backend choice.";
   }
-  QCHECK_GE(absl::GetFlag(FLAGS_llvm_opt_level), 0)
-      << "--llvm_opt_level must be between 0 and 3";
-  QCHECK_LE(absl::GetFlag(FLAGS_llvm_opt_level), 3)
-      << "--llvm_opt_level must be between 0 and 3";
+  auto checked_opt_level = [](std::string_view flag, int64_t level) {
+    QCHECK(level >= 0 && level <= 3) << flag << " must be between 0 and 3";
+    return level;
+  };
+  const int64_t llvm_opt_level = checked_opt_level(
+      "--llvm_opt_level", absl::GetFlag(FLAGS_llvm_opt_level));
+  const bool llvm_opt_level_specified =
+      FLAGS_llvm_opt_level.IsSpecifiedOnCommandLine();
+  auto resolve_stage_level = [&](std::string_view flag,
+                                 std::optional<int64_t> stage_level) {
+    const int64_t level =
+        checked_opt_level(flag, stage_level.value_or(llvm_opt_level));
+    if (llvm_opt_level_specified && level != llvm_opt_level) {
+      std::cerr << "Warning: " << flag << "=" << level
+                << " overrides --llvm_opt_level=" << llvm_opt_level
+                << " for this stage.\n";
+    }
+    return level;
+  };
+  xls::JitEvaluatorOptions jit_options;
+  jit_options.set_opt_level(
+      resolve_stage_level("--llvm_middle_end_opt_level",
+                          absl::GetFlag(FLAGS_llvm_middle_end_opt_level)));
+  jit_options.set_codegen_opt_level(resolve_stage_level(
+      "--llvm_codegen_opt_level", absl::GetFlag(FLAGS_llvm_codegen_opt_level)));
 
   if ((backend == "block_interpreter" || backend == "block_jit") &&
       absl::GetFlag(FLAGS_block_signature_proto).empty()) {
@@ -1489,7 +1516,7 @@ int main(int argc, char* argv[]) {
       absl::GetFlag(FLAGS_prob_input_valid_assert),
       absl::GetFlag(FLAGS_show_trace), absl::GetFlag(FLAGS_output_stats_path),
       absl::GetFlag(FLAGS_fail_on_assert), absl::GetFlag(FLAGS_random_inputs),
-      std::move(observer));
+      std::move(observer), jit_options);
 
   return xls::ExitStatus(status);
 }

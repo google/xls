@@ -163,6 +163,34 @@ absl::StatusOr<Value> RunJitNoEvents(FunctionJit* jit,
   return InterpreterResultToStatusOrValue(result);
 }
 
+TEST(FunctionJitTest, WideAddWithIndependentCodegenOptimizationLevel) {
+  Package p("wide_add");
+  FunctionBuilder b("wide_add", &p);
+  BValue x = b.Param("x", p.GetBitsType(129));
+  BValue y = b.Param("y", p.GetBitsType(129));
+  XLS_ASSERT_OK_AND_ASSIGN(Function * function,
+                           b.BuildWithReturnValue(b.Add(x, y)));
+  for (int64_t ir_level : {0, 3}) {
+    for (int64_t codegen_level : {0, 1, 2, 3}) {
+      SCOPED_TRACE(ir_level);
+      SCOPED_TRACE(codegen_level);
+      XLS_ASSERT_OK_AND_ASSIGN(
+          auto jit,
+          FunctionJit::Create(function, EvaluatorOptions(),
+                              JitEvaluatorOptions()
+                                  .set_opt_level(ir_level)
+                                  .set_codegen_opt_level(codegen_level)));
+      for (const Bits& x_value :
+           {UBits(0, 129), UBits(42, 129), bits_ops::Not(UBits(0, 129))}) {
+        XLS_ASSERT_OK_AND_ASSIGN(
+            Value result,
+            RunJitNoEvents(jit.get(), {Value(x_value), Value(UBits(1, 129))}));
+        EXPECT_EQ(result, Value(bits_ops::Add(x_value, UBits(1, 129))));
+      }
+    }
+  }
+}
+
 TEST(FunctionJitTest, MsanCatchesUninitializedInputs) {
 #ifndef ABSL_HAVE_MEMORY_SANITIZER
   GTEST_SKIP() << "Msan is not linked";
