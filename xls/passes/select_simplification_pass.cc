@@ -33,6 +33,7 @@
 #include "absl/algorithm/container.h"
 #include "absl/container/fixed_array.h"
 #include "absl/container/flat_hash_set.h"
+#include "absl/container/inlined_vector.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/log/vlog_is_on.h"
@@ -1424,6 +1425,340 @@ absl::StatusOr<PrioritySelect*> SimplifyPrioritySelectDuplicateCases(
 
 namespace {
 
+// Bounded BFS limits for folding multi-level binary select spines into linear
+// chains.
+constexpr int64_t kMaxNestedSelectSpineDepth = 8;
+constexpr int64_t kMaxNestedSelectSearchVisits = 16;
+
+// A single 2-way binary `Select` node along a spine, paired with which arm
+// continues toward the shared base.
+struct BinarySelectSpineLink {
+  Select* select = nullptr;
+  // True if the spine continues along `select->get_case(0)` (so the off-spine
+  // leaf is `select->get_case(1)`), false if along `select->get_case(1)`.
+  bool spine_is_c0 = false;
+};
+
+// Returned and consumed in base-to-root order (`spine[0]` is closest to the
+// shared base); built root-to-parent during BFS before reversing.
+using BinarySelectSpine =
+    absl::InlinedVector<BinarySelectSpineLink, kMaxNestedSelectSpineDepth>;
+
+// Searches a bounded BFS prefix of 2-way binary `Select` nodes rooted at `root`
+// for a spine ending at `base`, returning immediately on the first match. Using
+// BFS prevents a deep unrelated select subtree on one arm from exhausting the
+// visit budget before inspecting a shallow spine on the sibling arm.
+std::optional<BinarySelectSpine> FindBinarySelectSpine(Node* root, Node* base) {
+  if (!IsBinarySelectTwoCases(root)) {
+    return std::nullopt;
+  }
+  // Each entry pairs a candidate `Select` with its root-to-parent path.
+  std::deque<std::pair<Select*, BinarySelectSpine>> worklist;
+  worklist.push_back({root->As<Select>(), {}});
+  absl::flat_hash_set<Node*> visited = {root};
+  while (!worklist.empty()) {
+    auto [sel, path] = std::move(worklist.front());
+    worklist.pop_front();
+    for (int64_t case_idx = 0; case_idx < 2; ++case_idx) {
+      const bool spine_is_c0 = case_idx == 0;
+      Node* child = sel->get_case(case_idx);
+      if (child == base) {
+        path.push_back({.select = sel, .spine_is_c0 = spine_is_c0});
+        absl::c_reverse(path);
+        return path;
+      }
+      if (path.size() + 1 < kMaxNestedSelectSpineDepth &&
+          visited.size() < kMaxNestedSelectSearchVisits &&
+          IsBinarySelectTwoCases(child) && visited.insert(child).second) {
+        BinarySelectSpine next_path = path;
+        next_path.push_back({.select = sel, .spine_is_c0 = spine_is_c0});
+        worklist.push_back({child->As<Select>(), std::move(next_path)});
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+// Counts consecutive selects from the root of `spine` toward its base that are
+// solely used along the spine (and thus will become dead after replacing
+// `outer_sel`).
+int64_t CountSingleUseSpinePrefix(absl::Span<const BinarySelectSpineLink> spine,
+                                  Select* outer_sel) {
+  int64_t count = 0;
+  Node* expected_user = outer_sel;
+  for (auto it = spine.rbegin(); it != spine.rend(); ++it) {
+    Select* link_sel = it->select;
+    if (!HasSingleUse(link_sel) ||
+        expected_user->OperandInstanceCount(link_sel) != 1) {
+      break;
+    }
+    ++count;
+    expected_user = link_sel;
+  }
+  return count;
+}
+
+// Rewrites `outer_eff ? spine_root : acc_init` into a linear chain rooted at
+// `acc_init` (where `acc_init` evaluates to the spine's base whenever
+// `outer_eff` is true) along an arbitrary-polarity binary select spine.
+absl::StatusOr<Node*> RebuildBinarySelectSpine(
+    FunctionBase* fb, const SourceInfo& loc, Node* cond, bool fold_on_true,
+    absl::Span<const BinarySelectSpineLink> spine, Node* acc_init) {
+  Node* outer_eff = nullptr;
+  Node* acc = acc_init;
+  for (const BinarySelectSpineLink& link : spine) {
+    Node* leaf = link.select->get_case(link.spine_is_c0 ? 1 : 0);
+    if (leaf == acc) {
+      continue;
+    }
+    if (outer_eff == nullptr) {
+      if (fold_on_true) {
+        outer_eff = cond;
+      } else {
+        XLS_ASSIGN_OR_RETURN(outer_eff,
+                             fb->MakeNode<UnOp>(loc, cond, Op::kNot));
+      }
+    }
+    Node* step_cond = nullptr;
+    if (link.select->selector() == cond && fold_on_true == link.spine_is_c0) {
+      // `outer_eff` and `link_cond` represent the same 1-bit predicate
+      // (both `cond`, or both `not(cond)`), so `outer_eff & link_cond`
+      // simplifies directly to `outer_eff` without allocating a duplicate Not.
+      step_cond = outer_eff;
+    } else {
+      Node* link_cond = link.select->selector();
+      if (!link.spine_is_c0) {
+        XLS_ASSIGN_OR_RETURN(link_cond,
+                             fb->MakeNode<UnOp>(loc, link_cond, Op::kNot));
+      }
+      XLS_ASSIGN_OR_RETURN(
+          step_cond,
+          fb->MakeNode<NaryOp>(loc, std::vector<Node*>{outer_eff, link_cond},
+                               Op::kAnd));
+    }
+    XLS_ASSIGN_OR_RETURN(
+        acc, fb->MakeNode<Select>(loc, step_cond, std::vector<Node*>{acc, leaf},
+                                  /*default_value=*/std::nullopt));
+  }
+  return acc;
+}
+
+// Collapses depth-1 consecutive 2-way selects that share a common case,
+// combining their selectors with `or`/`nand`/`not`.
+absl::StatusOr<bool> TryFoldDepth1CommonCaseSelect(Select* sel0) {
+  FunctionBase* fb = sel0->function_base();
+  Node* p0 = sel0->selector();
+  Node* c0 = sel0->get_case(0);
+  Node* c1 = sel0->get_case(1);
+  Node* x = nullptr;
+  Node* y = nullptr;
+  Node* p_x = nullptr;
+  if (IsBinarySelectTwoCases(c0)) {
+    Select* sel1 = c0->As<Select>();
+    Node* p1 = sel1->selector();
+    if (c1 == sel1->get_case(0)) {
+      //       x   y
+      //        \ /
+      //  p1 -> sel1   x
+      //           \   /
+      //      p0 -> sel0
+      //
+      // p_x = p0 | !p1
+      x = c1;
+      y = sel1->get_case(1);
+      XLS_ASSIGN_OR_RETURN(Node * not_p1,
+                           fb->MakeNode<UnOp>(sel0->loc(), p1, Op::kNot));
+      XLS_ASSIGN_OR_RETURN(
+          p_x, fb->MakeNode<NaryOp>(sel0->loc(), std::vector<Node*>{p0, not_p1},
+                                    Op::kOr));
+    } else if (c1 == sel1->get_case(1)) {
+      //         y   x
+      //          \ /
+      //   p1 -> sel1   x
+      //            \   /
+      //       p0 -> sel0
+      //
+      // p_x = p0 | p1
+      x = c1;
+      y = sel1->get_case(0);
+      XLS_ASSIGN_OR_RETURN(
+          p_x, fb->MakeNode<NaryOp>(sel0->loc(), std::vector<Node*>{p0, p1},
+                                    Op::kOr));
+    }
+  }
+  if (x == nullptr && IsBinarySelectTwoCases(c1)) {
+    Select* sel1 = c1->As<Select>();
+    Node* p1 = sel1->selector();
+    if (c0 == sel1->get_case(0)) {
+      //  x    x   y
+      //   \    \ /
+      //    \  sel1 <- p1
+      //     \  /
+      //      sel0 <- p0
+      //
+      // p_x = nand(p0, p1)
+      x = c0;
+      y = sel1->get_case(1);
+      XLS_ASSIGN_OR_RETURN(
+          p_x, fb->MakeNode<NaryOp>(sel0->loc(), std::vector<Node*>{p0, p1},
+                                    Op::kNand));
+    } else if (c0 == sel1->get_case(1)) {
+      //  x    y   x
+      //   \    \ /
+      //    \  sel1 <- p1
+      //     \  /
+      //      sel0 <- p0
+      //
+      // p_x = !p0 | p1
+      x = c0;
+      y = sel1->get_case(0);
+      XLS_ASSIGN_OR_RETURN(Node * not_p0,
+                           fb->MakeNode<UnOp>(sel0->loc(), p0, Op::kNot));
+      XLS_ASSIGN_OR_RETURN(
+          p_x, fb->MakeNode<NaryOp>(sel0->loc(), std::vector<Node*>{not_p0, p1},
+                                    Op::kOr));
+    }
+  }
+  if (x == nullptr) {
+    return false;
+  }
+  VLOG(2) << absl::StreamFormat(
+      "Consecutive binary select with common cases: %s", sel0->ToString());
+  XLS_RETURN_IF_ERROR(
+      sel0->ReplaceUsesWithNew<Select>(p_x, std::vector<Node*>{y, x},
+                                       /*default_value=*/std::nullopt)
+          .status());
+  return true;
+}
+
+// Collapses a depth-(1, 1) parallel equal-leaf binary select diamond by merging
+// the two 1-bit selectors into a single 2-way select driven by `sel0`'s
+// selector (`sel(cond, [sel(b, [base, v]), sel(a, [base, v])])` ->
+// `sel(sel(cond, [b, a]), [base, v])`, handling arbitrary polarities).
+absl::StatusOr<bool> TryFoldParallelEqualLeafSelect(Select* sel0) {
+  Node* c0 = sel0->get_case(0);
+  Node* c1 = sel0->get_case(1);
+  if (!IsBinarySelectTwoCases(c0) || !IsBinarySelectTwoCases(c1)) {
+    return false;
+  }
+  FunctionBase* fb = sel0->function_base();
+  Select* ts = c1->As<Select>();
+  Select* fs = c0->As<Select>();
+  Node* c0_t = ts->get_case(0);
+  Node* c1_t = ts->get_case(1);
+  Node* c0_f = fs->get_case(0);
+  Node* c1_f = fs->get_case(1);
+
+  const bool same_order = c0_t == c0_f && c1_t == c1_f;
+  const bool swapped_order = !same_order && c0_t == c1_f && c1_t == c0_f;
+  if (!same_order && !swapped_order) {
+    return false;
+  }
+
+  if (same_order && ts->selector() == fs->selector()) {
+    VLOG(2) << absl::StreamFormat(
+        "Parallel binary select with equivalent arms: %s", sel0->ToString());
+    XLS_RETURN_IF_ERROR(sel0->ReplaceUsesWith(ts));
+    return true;
+  }
+
+  Node* a_sel = ts->selector();
+  Node* b_sel = fs->selector();
+  if (swapped_order) {
+    XLS_ASSIGN_OR_RETURN(b_sel,
+                         fb->MakeNode<UnOp>(sel0->loc(), b_sel, Op::kNot));
+  }
+  XLS_ASSIGN_OR_RETURN(Node * merged_sel,
+                       fb->MakeNode<Select>(sel0->loc(), sel0->selector(),
+                                            std::vector<Node*>{b_sel, a_sel},
+                                            /*default_value=*/std::nullopt));
+  VLOG(2) << absl::StreamFormat("Parallel binary select with equal leaves: %s",
+                                sel0->ToString());
+  XLS_RETURN_IF_ERROR(sel0->ReplaceUsesWithNew<Select>(
+                              merged_sel, std::vector<Node*>{c0_t, c1_t},
+                              /*default_value=*/std::nullopt)
+                          .status());
+  return true;
+}
+
+// Collapses a multi-level single-arm arbitrary-polarity binary select spine
+// rooted at `spine_root` ending at `base`. Only folds when enough spine-prefix
+// links are single-use that folding introduces no extra data-path muxes.
+absl::StatusOr<bool> TryFoldSingleArmBinarySelectSpine(Select* sel0,
+                                                       Node* spine_root,
+                                                       Node* base,
+                                                       bool fold_on_true) {
+  std::optional<BinarySelectSpine> spine =
+      FindBinarySelectSpine(spine_root, base);
+  if (!spine.has_value()) {
+    return false;
+  }
+  if (CountSingleUseSpinePrefix(*spine, sel0) < spine->size() - 1) {
+    return false;
+  }
+  VLOG(2) << absl::StreamFormat(
+      "Multi-level binary select spine on %s arm (depth %d): %s",
+      fold_on_true ? "true" : "false", spine->size(), sel0->ToString());
+  XLS_ASSIGN_OR_RETURN(
+      Node * replacement,
+      RebuildBinarySelectSpine(sel0->function_base(), sel0->loc(),
+                               sel0->selector(), fold_on_true, *spine, base));
+  XLS_RETURN_IF_ERROR(sel0->ReplaceUsesWith(replacement));
+  return true;
+}
+
+// Collapses consecutive and diamond-shaped 2-way binary `Select` nodes:
+//   1. Consecutive selects sharing a selector (`sel(p, [sel(p, [a, b]), c])`).
+//   2. Depth-1 consecutive selects sharing a common case (combining selectors
+//      with `or`/`nand`/`not`).
+//   3. Depth-(1, 1) parallel equal-leaf diamonds (merging 1-bit selectors).
+//   4. Multi-level single-arm arbitrary-polarity spines ending at the sibling
+//      arm (`sel(cond, [base, spine(base)])` and symmetric).
+absl::StatusOr<bool> TrySimplifyNestedBinarySelect(Select* sel0) {
+  Node* c0 = sel0->get_case(0);
+  Node* c1 = sel0->get_case(1);
+  if (!IsBinarySelectTwoCases(c0) && !IsBinarySelectTwoCases(c1)) {
+    return false;
+  }
+
+  // Consecutive selects which share a selector can be collapsed into a single
+  // select (`sel(p, [sel(p, [a, b]), c]) => sel(p, [a, c])`, and symmetric).
+  // TODO(meheff): Generalize this to multi-way selects and possibly
+  // one-hot-selects.
+  if (IsBinarySelectTwoCases(c0) &&
+      sel0->selector() == c0->As<Select>()->selector()) {
+    XLS_RETURN_IF_ERROR(
+        sel0->ReplaceOperandNumber(1, c0->As<Select>()->get_case(0)));
+    return true;
+  }
+  if (IsBinarySelectTwoCases(c1) &&
+      sel0->selector() == c1->As<Select>()->selector()) {
+    XLS_RETURN_IF_ERROR(
+        sel0->ReplaceOperandNumber(2, c1->As<Select>()->get_case(1)));
+    return true;
+  }
+
+  XLS_ASSIGN_OR_RETURN(bool folded_depth1, TryFoldDepth1CommonCaseSelect(sel0));
+  if (folded_depth1) {
+    return true;
+  }
+
+  XLS_ASSIGN_OR_RETURN(bool folded_equal_leaf,
+                       TryFoldParallelEqualLeafSelect(sel0));
+  if (folded_equal_leaf) {
+    return true;
+  }
+
+  XLS_ASSIGN_OR_RETURN(
+      bool folded_true_spine,
+      TryFoldSingleArmBinarySelectSpine(sel0, c1, c0, /*fold_on_true=*/true));
+  if (folded_true_spine) {
+    return true;
+  }
+  return TryFoldSingleArmBinarySelectSpine(sel0, c0, c1,
+                                           /*fold_on_true=*/false);
+}
+
 absl::StatusOr<bool> SimplifyNode(Node* node, const QueryEngine& query_engine,
                                   BitProvenanceAnalysis& provenance,
                                   int64_t opt_level, bool range_analysis) {
@@ -2113,153 +2448,11 @@ absl::StatusOr<bool> SimplifyNode(Node* node, const QueryEngine& query_engine,
     }
   }
 
-  // Collapse consecutive two-ways selects which have share a common case. For
-  // example:
-  //
-  //   s1 = select(p1, [y, x])
-  //   s0 = select(p0, [s_1, x])
-  //
-  // In this case, 'x' is a common case between the two selects and the above
-  // can be replaced with:
-  //
-  //   p' = or(p0, p1)
-  //   s0 = select(p', [x, y])
-  //
-  // There are four different cases to consider depending upon whether the
-  // common case is on the LHS or RHS of the selects.
-  auto is_2way_select = [](Node* n) {
-    return n->Is<Select>() &&
-           n->As<Select>()->selector()->BitCountOrDie() == 1 &&
-           n->As<Select>()->cases().size() == 2;
-  };
-  if (is_2way_select(node)) {
-    //  The variable names correspond to the names of the nodes in the
-    //  diagrams below.
-    Select* sel0 = node->As<Select>();
-    Node* p0 = sel0->selector();
-    // The values below are by each matching cases below.
-    Node* x = nullptr;
-    Node* y = nullptr;
-    // The predicate to select the common case 'x' in the newly constructed
-    // select.
-    Node* p_x = nullptr;
-    if (is_2way_select(sel0->get_case(0))) {
-      Select* sel1 = sel0->get_case(0)->As<Select>();
-      Node* p1 = sel1->selector();
-      if (sel0->get_case(1) == sel1->get_case(0)) {
-        //       x   y
-        //        \ /
-        //  p1 -> sel1   x
-        //           \   /
-        //      p0 -> sel0
-        //
-        // p_x = p0 | !p1
-        x = sel0->get_case(1);
-        y = sel1->get_case(1);
-        XLS_ASSIGN_OR_RETURN(
-            Node * not_p1,
-            sel0->function_base()->MakeNode<UnOp>(sel0->loc(), p1, Op::kNot));
-        XLS_ASSIGN_OR_RETURN(
-            p_x, sel0->function_base()->MakeNode<NaryOp>(
-                     sel0->loc(), std::vector<Node*>{p0, not_p1}, Op::kOr));
-      } else if (sel0->get_case(1) == sel1->get_case(1)) {
-        //         y   x
-        //          \ /
-        //   p1 -> sel1   x
-        //            \   /
-        //       p0 -> sel0
-        //
-        // p_x = p0 | p1
-        x = sel0->get_case(1);
-        y = sel1->get_case(0);
-        XLS_ASSIGN_OR_RETURN(
-            p_x, sel0->function_base()->MakeNode<NaryOp>(
-                     sel0->loc(), std::vector<Node*>{p0, p1}, Op::kOr));
-      }
-    } else if (is_2way_select(sel0->get_case(1))) {
-      Select* sel1 = sel0->get_case(1)->As<Select>();
-      Node* p1 = sel1->selector();
-      if (sel0->get_case(0) == sel1->get_case(0)) {
-        //  x    x   y
-        //   \    \ /
-        //    \  sel1 <- p1
-        //     \  /
-        //      sel0 <- p0
-        //
-        // p_x = nand(p0, p1)
-        x = sel0->get_case(0);
-        y = sel1->get_case(1);
-        XLS_ASSIGN_OR_RETURN(
-            p_x, sel0->function_base()->MakeNode<NaryOp>(
-                     sel0->loc(), std::vector<Node*>{p0, p1}, Op::kNand));
-      } else if (sel0->get_case(0) == sel1->get_case(1)) {
-        //  x    y   x
-        //   \    \ /
-        //    \  sel1 <- p1
-        //     \  /
-        //      sel0 <- p0
-        //
-        // p_x = !p0 | p1
-        x = sel0->get_case(0);
-        y = sel1->get_case(0);
-        XLS_ASSIGN_OR_RETURN(
-            Node * not_p0,
-            sel0->function_base()->MakeNode<UnOp>(sel0->loc(), p0, Op::kNot));
-        XLS_ASSIGN_OR_RETURN(
-            p_x, sel0->function_base()->MakeNode<NaryOp>(
-                     sel0->loc(), std::vector<Node*>{not_p0, p1}, Op::kOr));
-      }
-    }
-    if (x != nullptr) {
-      VLOG(2) << absl::StrFormat(
-          "Consecutive binary select with common cases: %s", node->ToString());
-      XLS_ASSIGN_OR_RETURN(p_x, sel0->ReplaceUsesWithNew<Select>(
-                                    p_x, std::vector<Node*>{y, x},
-                                    /*default_value=*/std::nullopt));
+  if (IsBinarySelectTwoCases(node)) {
+    XLS_ASSIGN_OR_RETURN(bool folded_nested_select,
+                         TrySimplifyNestedBinarySelect(node->As<Select>()));
+    if (folded_nested_select) {
       return true;
-    }
-  }
-
-  // Consecutive selects which share a selector can be collapsed into a single
-  // select. If sel0 selects sel1 on when p is false:
-  //
-  //  a   b
-  //   \ /
-  //   sel1 ----+-- p       a   c
-  //    |       |       =>   \ /
-  //    |  c    |            sel -- p
-  //    | /     |             |
-  //   sel0 ----+
-  //    |
-  //
-  // If sel0 selects sel1 on when p is true:
-  //
-  //    a   b
-  //     \ /
-  //     sel1 -+-- p       c   b
-  //      |    |       =>   \ /
-  //   c  |    |            sel -- p
-  //    \ |    |             |
-  //     sel0 -+
-  //      |
-  //
-  // TODO(meheff): Generalize this to multi-way selects and possibly
-  // one-hot-selects.
-  if (is_2way_select(node)) {
-    Select* sel0 = node->As<Select>();
-    if (is_2way_select(sel0->get_case(0))) {
-      Select* sel1 = sel0->get_case(0)->As<Select>();
-      if (sel0->selector() == sel1->selector()) {
-        XLS_RETURN_IF_ERROR(sel0->ReplaceOperandNumber(1, sel1->get_case(0)));
-        return true;
-      }
-    }
-    if (is_2way_select(sel0->get_case(1))) {
-      Select* sel1 = sel0->get_case(1)->As<Select>();
-      if (sel0->selector() == sel1->selector()) {
-        XLS_RETURN_IF_ERROR(sel0->ReplaceOperandNumber(2, sel1->get_case(1)));
-        return true;
-      }
     }
   }
 
