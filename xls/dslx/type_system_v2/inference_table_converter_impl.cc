@@ -347,16 +347,23 @@ class InferenceTableConverterImpl : public InferenceTableConverter,
     return absl::OkStatus();
   }
 
-  // Make sure binding and parametric match - both values or both types
+  // Checks that each explicit parametric has a binding of the right kind.
   absl::Status ValidateParametricsAgainstBindings(
-      const std::vector<ParametricBinding*>& formal_bindings,
-      const std::vector<ExprOrType>& explicit_parametrics) {
-    int i = 0;
-    for (ExprOrType parametric : explicit_parametrics) {
+      const Instantiation* instantiation,
+      const std::vector<ParametricBinding*>& formal_bindings) {
+    const std::vector<ExprOrType>& explicit_parametrics =
+        instantiation->explicit_parametrics();
+    for (int i = 0; i < explicit_parametrics.size(); ++i) {
       if (i >= formal_bindings.size()) {
-        break;
+        return ArgCountMismatchErrorStatus(
+            instantiation->span(),
+            absl::Substitute(
+                "Too many parametric values supplied; limit: $0 given: $1",
+                formal_bindings.size(), explicit_parametrics.size()),
+            file_table_);
       }
-      const ParametricBinding* binding = formal_bindings.at(i);
+      ExprOrType parametric = explicit_parametrics[i];
+      const ParametricBinding* binding = formal_bindings[i];
       bool formal_is_type_parametric =
           binding->type_annotation()->IsAnnotation<GenericTypeAnnotation>();
       if (formal_is_type_parametric) {
@@ -379,7 +386,11 @@ class InferenceTableConverterImpl : public InferenceTableConverter,
                              type->ToString()),
             file_table_);
       }
-      i++;
+    }
+    // In `(f<1>)(x)`, the parametrics belong to the callee reference.
+    if (const auto* ref =
+            dynamic_cast<const FunctionRef*>(instantiation->callee())) {
+      return ValidateParametricsAgainstBindings(ref, formal_bindings);
     }
     return absl::OkStatus();
   }
@@ -633,6 +644,9 @@ class InferenceTableConverterImpl : public InferenceTableConverter,
         break;
       }
     }
+
+    XLS_RETURN_IF_ERROR(ValidateParametricsAgainstBindings(
+        invocation, function->parametric_bindings()));
 
     // Note that functions in procs are treated as if they are parametric (as in
     // v1), because there needs to be a `TypeInfo` with separate const-exprs per
@@ -890,22 +904,6 @@ class InferenceTableConverterImpl : public InferenceTableConverter,
       std::optional<const Function*> caller,
       std::vector<const Expr*> actual_args, bool convert_callee) {
     const Function* function = function_and_target_object.function;
-    XLS_RETURN_IF_ERROR(ValidateParametricsAgainstBindings(
-        function->parametric_bindings(), invocation->explicit_parametrics()));
-
-    // If we get here, we are dealing with a parametric function. First let's
-    // make sure a valid number of parametrics and regular arguments are being
-    // passed in.
-    if (invocation->explicit_parametrics().size() >
-        function->parametric_bindings().size()) {
-      return ArgCountMismatchErrorStatus(
-          invocation->span(),
-          absl::Substitute(
-              "Too many parametric values supplied; limit: $0 given: $1",
-              function->parametric_bindings().size(),
-              invocation->explicit_parametrics().size()),
-          file_table_);
-    }
     const int formal_param_count_without_self =
         (function->params().size() - (function->IsMethod() ? 1 : 0));
     if (invocation->args().size() != formal_param_count_without_self) {
@@ -1232,6 +1230,10 @@ class InferenceTableConverterImpl : public InferenceTableConverter,
       XLS_ASSIGN_OR_RETURN(const FunctionAndTargetObject arg_fn_and_target,
                            function_resolver_->ResolveFunction(
                                actual_args[i], caller, caller_context));
+      if (const auto* ref = dynamic_cast<const FunctionRef*>(actual_args[i])) {
+        XLS_RETURN_IF_ERROR(ValidateParametricsAgainstBindings(
+            ref, arg_fn_and_target.function->parametric_bindings()));
+      }
 
       // For lambdas, there may be an implicit return type, so mark the return
       // type from the function in the table for the lambda return.

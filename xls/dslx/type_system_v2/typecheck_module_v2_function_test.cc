@@ -309,6 +309,27 @@ const Y = X(1);
               TypecheckFails(HasSubstr("callee `X` is not a function")));
 }
 
+TEST(TypecheckV2FunctionTest, NonParametricFunctionCallWithParametricsFails) {
+  EXPECT_THAT(
+      R"(
+fn id(x: u8) -> u8 { x }
+const_assert!(id<1>(u8:3) == u8:3);
+)",
+      TypecheckFails(
+          HasSubstr("Too many parametric values supplied; limit: 0 given: 1")));
+}
+
+TEST(TypecheckV2FunctionTest,
+     ParenthesizedNonParametricCalleeWithParametricsFails) {
+  EXPECT_THAT(
+      R"(
+fn id(x: u8) -> u8 { x }
+fn main(x: u8) -> u8 { (id<u8>)(x) }
+)",
+      TypecheckFails(
+          HasSubstr("Too many parametric values supplied; limit: 0 given: 1")));
+}
+
 TEST(TypecheckV2FunctionTest,
      ParametricFunctionCallWithTooManyParametricsFails) {
   EXPECT_THAT(R"(
@@ -1902,6 +1923,28 @@ fn main() -> u32 {
 }
 )",
       TypecheckFails(HasSubstr("Expected 1 argument(s) but got 2.")));
+}
+
+TEST(TypecheckV2FunctionTest, FunctionalParamCalledWithParametricsFails) {
+  EXPECT_THAT(
+      R"(
+fn apply(f: fn(u8) -> u8, x: u8) -> u8 {
+  f<1>(x)
+}
+)",
+      TypecheckFails(
+          HasSubstr("Too many parametric values supplied; limit: 0 given: 1")));
+}
+
+TEST(TypecheckV2FunctionTest, NonParametricFunctionArgWithParametricsFails) {
+  EXPECT_THAT(
+      R"(
+fn id(x: u8) -> u8 { x }
+fn apply(f: fn(u8) -> u8, x: u8) -> u8 { f(x) }
+fn main(x: u8) -> u8 { apply(id<1>, x) }
+)",
+      TypecheckFails(
+          HasSubstr("Too many parametric values supplied; limit: 0 given: 1")));
 }
 
 TEST(TypecheckV2FunctionTest, FunctionalParamCalledWithWrongArgType) {
