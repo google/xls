@@ -810,7 +810,7 @@ proc ZstdDecoderTest {
 
             // configure input buffer address
             let tok = send(tok, csr_axi_aw_s, axi::AxiAw {
-                addr: csr_addr<TEST_AXI_ADDR_W>(zstd_dec::Csr::INPUT_BUFFER),
+                addr: csr_addr(zstd_dec::Csr::INPUT_BUFFER),
                 ..addr_req
             });
             let tok = send(tok, csr_axi_w_s, axi::AxiW {
@@ -820,7 +820,7 @@ proc ZstdDecoderTest {
             let (tok, _) = recv(tok, csr_axi_b_r);
             // configure output buffer address
             let tok = send(tok, csr_axi_aw_s, axi::AxiAw {
-                addr: csr_addr<TEST_AXI_ADDR_W>(zstd_dec::Csr::OUTPUT_BUFFER),
+                addr: csr_addr(zstd_dec::Csr::OUTPUT_BUFFER),
                 ..addr_req
             });
             let tok = send(tok, csr_axi_w_s, axi::AxiW {
@@ -830,7 +830,7 @@ proc ZstdDecoderTest {
             let (tok, _) = recv(tok, csr_axi_b_r);
             // start decoder
             let tok = send(tok, csr_axi_aw_s, axi::AxiAw {
-                addr: csr_addr<TEST_AXI_ADDR_W>(zstd_dec::Csr::START),
+                addr: csr_addr(zstd_dec::Csr::START),
                 ..addr_req
             });
             let tok = send(tok, csr_axi_w_s, axi::AxiW {

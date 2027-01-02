@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#![feature(channel_attributes)]
+
 // This file contains a proc responsible for decoding probability frequencies
 // to probability distribution, as described in:
 // https://datatracker.ietf.org/doc/html/rfc8878#section-4.1.1
@@ -122,10 +124,8 @@ pub proc FseInputBuffer<DATA_WIDTH: u32, LENGTH_WIDTH: u32> {
         ctrl_r: chan<BufferCtrl> in,
         out_s: chan<RefillingBufferOutput> out,
     ) {
-        const CHANNEL_DEPTH = u32:1;
-
-        let (buff_data_s, buff_data_r) = chan<BufferInput, CHANNEL_DEPTH>("buff_in_data");
-        let (buff_data_out_s, buff_data_out_r) = chan<BufferOutput, CHANNEL_DEPTH>("buff_out_data");
+        let (buff_data_s, buff_data_r) = #[channel(depth=1, bypass=true, register_push_outputs=true, register_pop_outputs=false)] chan<BufferInput>("buff_in_data");
+        let (buff_data_out_s, buff_data_out_r) = #[channel(depth=1, bypass=true, register_push_outputs=true, register_pop_outputs=false)] chan<BufferOutput>("buff_out_data");
 
         spawn shift_buffer::ShiftBuffer<DATA_WIDTH, LENGTH_WIDTH>(
             ctrl_r, buff_data_r, buff_data_out_s);
@@ -221,10 +221,10 @@ pub proc FseProbaFreqDecoder<
         wr_req_s: chan<RamWriteReq> out,
         wr_resp_r: chan<RamWriteResp> in
     ) {
-        const CHANNEL_DEPTH = u32:1;
-
-        let (resp_in_s, resp_in_r) = chan<bool, CHANNEL_DEPTH>("resp_in");
-        let (resp_out_s, resp_out_r) = chan<SymbolCount, CHANNEL_DEPTH>("resp_out");
+        // Break the combinational valid loop through RamWrRespHandler. Two
+        // entries let the registered FIFO accept consecutive writes.
+        let (resp_in_s, resp_in_r) = #[channel(depth=2, bypass=false, register_push_outputs=true, register_pop_outputs=false)] chan<bool>("resp_in");
+        let (resp_out_s, resp_out_r) = #[channel(depth=1, bypass=true, register_push_outputs=true, register_pop_outputs=false)] chan<SymbolCount>("resp_out");
 
         spawn ram_wr::RamWrRespHandler<SYMBOL_COUNT_WIDTH>(
             resp_in_r, resp_out_s, wr_resp_r
